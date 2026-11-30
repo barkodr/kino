@@ -9990,6 +9990,15 @@ async def offline_make(r):
     OFFLINE_RUN[r["id"]] = proc
     dur = float(pr.get("duration") or 0) or 1
     t0, last = time.time(), 0.0
+
+    async def err_tail():
+        # Read while it runs, keeping the end. Read only after the progress was done, a damaged file's errors filled the pipe
+        # and ffmpeg sat waiting for them to be read, so the copy stood still for ever
+        buf = b""
+        while chunk := await proc.stderr.read(65536):
+            buf = (buf + chunk)[-2000:]
+        return buf
+    errt = asyncio.create_task(err_tail())
     try:
         async for line in proc.stdout:
             line = line.decode("utf-8", "ignore").strip()
@@ -10002,9 +10011,10 @@ async def offline_make(r):
                     last = time.time()
                     el = last - t0
                     db().q("UPDATE offline_jobs SET progress = ?, eta = ?, updated = ? WHERE id = ?", (done, int(el / done - el) if done > 0.02 else None, last, r["id"]))
-        err = (await proc.stderr.read()).decode("utf-8", "ignore")[-300:]
+        err = (await errt).decode("utf-8", "ignore")[-300:]
         await proc.wait()
     finally:
+        errt.cancel()
         OFFLINE_RUN.pop(r["id"], None)
     if proc.returncode != 0:
         part.unlink(missing_ok=True)

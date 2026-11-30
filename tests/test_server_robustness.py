@@ -2,6 +2,8 @@ import asyncio
 import importlib.util
 import json
 import os
+import random
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -122,6 +124,42 @@ def test_profile_prefs_that_are_not_an_object_are_a_400(fid):
         await c.aclose()
         return r.status_code
     assert 400 <= asyncio.run(go()) < 500
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_offline_copy_of_a_damaged_file_does_not_hang(tmp_path):
+    """offline_make read ffmpeg's progress to the end before it read any of its errors. A damaged file gives more errors than
+    the pipe holds (64 KB), ffmpeg then waits for its errors to be read and the copy stood still for ever"""
+    folder = kino.MEDIA_DIR / "Movies" / "Broken (2021)"
+    folder.mkdir(parents=True, exist_ok=True)
+    clean, bad = tmp_path / "clean.ts", folder / "Broken (2021).ts"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25", "-t", "120", "-c:v", "libx264",
+                    "-preset", "ultrafast", "-f", "mpegts", str(clean)], check=True)
+    b = bytearray(clean.read_bytes())
+    rnd = random.Random(1)
+    for _ in range(30000):
+        b[rnd.randrange(1000, len(b) - 10)] ^= 0xFF
+    bad.write_bytes(bytes(b))
+    # The file has to be damaged enough for ffmpeg to say more than a pipe holds, or this tests nothing
+    err = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(bad), "-f", "null", "-"], capture_output=True).stderr
+    assert len(err) > 256 * 1024, len(err)
+    files, titles = kino.scan_fs()
+    kino.LIB.update(files=files, titles=titles)
+    bid = next(k for k, f in files.items() if f["path"] == str(bad))
+    kino.OFFLINE_DIR.mkdir(parents=True, exist_ok=True)
+    job = {"id": "hangtest", "file_id": bid, "quality": "720p", "audio": 0, "subs": "[]"}
+
+    async def go():
+        try:
+            return await asyncio.wait_for(kino.offline_make(job), 90)
+        except RuntimeError:
+            return "ffmpeg gave up on it, fine, it did not hang"
+    try:
+        assert asyncio.run(go())
+    finally:
+        for f in kino.OFFLINE_DIR.glob("hangtest*"):
+            f.unlink()
+        shutil.rmtree(folder)
 
 
 def load_watchdog(tmp_path):
