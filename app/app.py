@@ -11982,7 +11982,10 @@ async def rec_start(r):
 async def rec_worker():
     # Anything that was recording when Kino stopped keeps what it got
     for r in db().q("SELECT * FROM recordings WHERE state = 'recording'"):
-        size = Path(r["path"]).stat().st_size if r["path"] and Path(r["path"]).exists() else 0
+        try:
+            size = Path(r["path"]).stat().st_size if r["path"] and Path(r["path"]).exists() else 0
+        except OSError:
+            size = 0  # the Storage Box is down (or the path is odd), this used to end the whole worker so nothing recorded again
         db().q("UPDATE recordings SET state = ?, size = ?, error = ? WHERE id = ?", ("stopped" if size else "failed", size, "Kino restarted while this was recording", r["id"]))
     while True:
         try:
