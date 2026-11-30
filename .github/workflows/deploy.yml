@@ -37,6 +37,8 @@ jobs:
 
       - name: App starts and answers
         run: |
+          # The runner's package list goes stale (404s on old versions), so it is refreshed first
+          sudo apt-get update -qq >/dev/null
           sudo apt-get install -y -qq ffmpeg >/dev/null
           python3 -m venv /tmp/venv
           /tmp/venv/bin/pip install -q -r app/requirements.txt
