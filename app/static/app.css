@@ -9,6 +9,7 @@
   --label: #ffffff;
   --label-2: rgba(235, 235, 245, 0.6);
   --label-3: rgba(235, 235, 245, 0.3);
+  --label-3t: rgba(235, 235, 245, 0.5);  /* tertiary text, label-3 itself was too faint to read (2.3 to 1) */
   --sep: rgba(84, 84, 88, 0.6);
   --fill: rgba(118, 118, 128, 0.24);
   --fill-2: rgba(118, 118, 128, 0.36);
@@ -45,8 +46,9 @@ html { background: var(--page-bg); color-scheme: dark; -webkit-text-size-adjust:
   --bg-3: #e9e9ee;
   --bg-4: #dcdce1;
   --label: #000000;
-  --label-2: rgba(60, 60, 67, 0.62);
+  --label-2: rgba(60, 60, 67, 0.72);  /* 0.62 was under 4.5 to 1 on white */
   --label-3: rgba(60, 60, 67, 0.32);
+  --label-3t: rgba(60, 60, 67, 0.72);
   --sep: rgba(60, 60, 67, 0.22);
   --fill: rgba(120, 120, 128, 0.12);
   --fill-2: rgba(120, 120, 128, 0.2);
@@ -69,8 +71,9 @@ html { background: var(--page-bg); color-scheme: dark; -webkit-text-size-adjust:
   --bg-3: #e9e9ee;
   --bg-4: #dcdce1;
   --label: #000000;
-  --label-2: rgba(60, 60, 67, 0.62);
+  --label-2: rgba(60, 60, 67, 0.72);  /* 0.62 was under 4.5 to 1 on white */
   --label-3: rgba(60, 60, 67, 0.32);
+  --label-3t: rgba(60, 60, 67, 0.72);
   --sep: rgba(60, 60, 67, 0.22);
   --fill: rgba(120, 120, 128, 0.12);
   --fill-2: rgba(120, 120, 128, 0.2);
@@ -95,6 +98,7 @@ html { background: var(--page-bg); color-scheme: dark; -webkit-text-size-adjust:
   --label: #ffffff;
   --label-2: rgba(235, 235, 245, 0.6);
   --label-3: rgba(235, 235, 245, 0.3);
+  --label-3t: rgba(235, 235, 245, 0.5);  /* tertiary text, label-3 itself was too faint to read (2.3 to 1) */
   --sep: rgba(84, 84, 88, 0.6);
   --fill: rgba(118, 118, 128, 0.24);
   --fill-2: rgba(118, 118, 128, 0.36);
@@ -117,7 +121,7 @@ a { color: inherit; text-decoration: none; }
 img { display: block; }
 :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; border-radius: 8px; }
 .secondary { color: var(--label-2); }
-.tertiary { color: var(--label-3); }
+.tertiary { color: var(--label-3t); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 [hidden] { display: none !important; }
 svg.i { width: 1em; height: 1em; fill: currentColor; flex: none; }
@@ -293,7 +297,7 @@ svg.i { width: 1em; height: 1em; fill: currentColor; flex: none; }
 .search input { background: none; border: 0; outline: 0; flex: 1; font-size: 16px; color: var(--label); min-width: 0; }
 .search input { align-self: stretch; }  /* the whole pill is the target, not just the line of text in it */
 @media (pointer: coarse) { .search:not(.big) { height: 44px; } }  /* fingers need 44px, mice are fine with 38 */
-.search input::placeholder { color: var(--label-3); }
+.search input::placeholder { color: var(--label-3t); }
 select.plain { background: var(--fill); border: 0; border-radius: 10px; height: 38px; padding: 0 12px; font-size: 15px; }
 
 /* ---------- cards for sync and server */
@@ -744,7 +748,7 @@ input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webki
 .page.under-hero { min-height: 0; padding-bottom: 72px; }
 
 /* ---- v4 stremio addons */
-.section-title .from { font-size: 13px; font-weight: 500; color: var(--label-3); margin-left: 6px; letter-spacing: 0; }
+.section-title .from { font-size: 13px; font-weight: 500; color: var(--label-3t); margin-left: 6px; letter-spacing: 0; }
 .tile.ext .art { opacity: 0.92; }
 .not-lib { display: inline-flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 12px; font-size: 14px; color: var(--label-2); margin-top: 6px; max-width: 520px; }
 .not-lib svg { flex: none; width: 18px; height: 18px; }
@@ -758,7 +762,7 @@ input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webki
 .addon-logo { width: 44px; height: 44px; border-radius: 10px; background: var(--fill); display: grid; place-items: center; overflow: hidden; flex: none; font-size: 22px; color: var(--label-2); }
 .addon-logo img { width: 100%; height: 100%; object-fit: contain; }
 .addon-tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.badge.dim { color: var(--label-3); box-shadow: inset 0 0 0 1px var(--sep); }
+.badge.dim { color: var(--label-3t); box-shadow: inset 0 0 0 1px var(--sep); }
 .badge.warn { color: #ffd60a; box-shadow: inset 0 0 0 1px rgba(255, 214, 10, 0.5); }
 .addon-cats summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--label-2); padding: 4px 0; }
 .addon-cats .set-row:first-of-type { border-top: 0.5px solid var(--sep); }
@@ -1298,7 +1302,7 @@ body.tv .gate-old summary { padding: 6px 0; }
 /* text boxes with the plain class (the invite forms, the invite link box) had no style and showed as the browser's own boxes, one with a hard border and the focused one
    with a double ring. They match the other fields now: no border, soft fill, round corners, one blue ring when focused */
 input.plain { height: 46px; box-sizing: border-box; border: 0; border-radius: 12px; padding: 0 14px; background: var(--fill-2); color: var(--label); font: inherit; font-size: 16px; outline: none; -webkit-appearance: none; appearance: none; transition: box-shadow 0.15s; }
-input.plain::placeholder { color: var(--label-3); }
+input.plain::placeholder { color: var(--label-3t); }
 input.plain:focus, input.plain:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.65); }
 input.plain[readonly] { color: var(--label-2); }
 .invite-form input.plain { width: 100%; min-width: 0; height: 46px; box-sizing: border-box; }
@@ -1409,7 +1413,7 @@ html.lite .hero-slide.on .hero-content > * { animation-duration: 0.4s; }
 .row.posters.grid { grid-template-columns: repeat(auto-fill, minmax(clamp(132px, 13.5vw, 190px), 1fr)); grid-auto-columns: auto; }
 .row.wide.grid { grid-template-columns: repeat(auto-fill, minmax(clamp(250px, 24vw, 360px), 1fr)); grid-auto-columns: auto; }
 .srow { margin-top: 30px; }
-.srow .section-title .from { font-size: 15px; font-weight: 500; color: var(--label-3); }
+.srow .section-title .from { font-size: 15px; font-weight: 500; color: var(--label-3t); }
 .see-all { font-size: 15px; font-weight: 600; color: var(--blue) !important; padding: 4px 2px; }
 .s-note { margin-top: 28px; font-size: 15px; }
 .s-more { display: flex; align-items: center; gap: 10px; margin-top: 30px; color: var(--label-2); font-size: 15px; }
@@ -1476,7 +1480,7 @@ html.lite .pl-bg img { filter: none; }
 .chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: -4px calc(-1 * var(--gutter)) 26px; padding: 4px var(--gutter); }
 .chips::-webkit-scrollbar { display: none; }
 .chip { flex: none; height: 36px; padding: 0 15px; border-radius: 999px; font-size: 15px; font-weight: 500; background: var(--fill-2); color: var(--label); white-space: nowrap; transition: background 0.2s ease, color 0.2s ease, transform 0.25s var(--spring); }
-.chip span { color: var(--label-3); font-size: 13px; margin-left: 2px; }
+.chip span { color: var(--label-3t); font-size: 13px; margin-left: 2px; }
 .chip:hover { background: var(--hover); }
 .chip.on { background: var(--label); color: var(--page-bg); }
 .chip.on span { color: inherit; opacity: 0.6; }
@@ -1549,7 +1553,7 @@ body.tv #sres > .srow:first-child { margin-top: 40px; }
 .hist-body > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hist-name { font-size: 17px; font-weight: 600; color: var(--label); text-decoration: none; }
 .hist-body .secondary { font-size: 14px; }
-.hist-body .tertiary { font-size: 13px; color: var(--label-3); }
+.hist-body .tertiary { font-size: 13px; color: var(--label-3t); }
 .hist-act { display: flex; gap: 8px; flex: none; }
 @media (max-width: 560px) { .hist-art { width: 110px; } .hist { gap: 12px; padding: 8px 0; } }
 .backups { margin-bottom: 18px; padding: 22px; }
@@ -1662,7 +1666,7 @@ body.tv #backups, body.tv #appLog { margin-top: 16px; }
 .int-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 14px; }
 .int-chip { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px 0 14px; border-radius: 999px; background: var(--fill-2); color: var(--label); font-size: 15px; font-weight: 500; }
 .int-chip .i { width: 14px; height: 14px; opacity: 0.55; }
-.int-chip .int-kind { font-size: 12px; color: var(--label-3); }
+.int-chip .int-kind { font-size: 12px; color: var(--label-3t); }
 .int-chip.auto { box-shadow: inset 0 0 0 1px var(--blue); }
 .int-chip.auto .int-kind { color: var(--blue); }
 .int-chip.sugg { padding: 0 14px 0 10px; background: transparent; box-shadow: inset 0 0 0 1px var(--sep); color: var(--label-2); }
@@ -1710,7 +1714,7 @@ body.tv .search input:focus, body.tv .sheet .search input:focus { outline: none;
 .ch-name, .ch-now, .ch-next { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ch-name { font-size: 15px; }
 .ch-now { font-size: 13px; color: var(--label-2); }
-.ch-next { font-size: 12px; color: var(--label-3); }
+.ch-next { font-size: 12px; color: var(--label-3t); }
 .ch-bar { height: 3px; border-radius: 2px; background: var(--fill); overflow: hidden; margin: 2px 0; }
 .ch-bar i { display: block; height: 100%; background: var(--label); }
 .tile-live { position: absolute; left: 10px; top: 10px; z-index: 2; padding: 3px 8px; border-radius: 6px; background: #e5383b; color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
@@ -1735,7 +1739,7 @@ body.tv .search input:focus, body.tv .sheet .search input:focus { outline: none;
 .g-prog b { font-size: 14px; }
 .g-prog span { font-size: 12px; color: var(--label-2); }
 .g-prog:hover, .g-ch:hover { filter: brightness(1.25); }
-.g-none { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-size: 13px; color: var(--label-3); }
+.g-none { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-size: 13px; color: var(--label-3t); }
 .g-now { position: absolute; top: 32px; bottom: 0; width: 2px; background: #e5383b; z-index: 2; pointer-events: none; }
 @media (max-width: 700px) { .guide { --g-ch: 110px; } .g-ch img { display: none; } .ch-grid { grid-template-columns: 1fr; } }
 /* the player for live tv: no timeline, the 10 second buttons change channel */
@@ -2107,3 +2111,55 @@ body.with-side .page { padding-right: max(var(--gutter), env(safe-area-inset-rig
 .sheet:has(#dlGo) .dl-opt { padding: 9px 12px; }
 .sheet:has(#dlGo) .dl-info { font-size: 12px; margin: 8px 0; }
 .sheet:has(#dlGo) .actions.end { position: sticky; bottom: 0; margin: 0 -18px; padding: 12px 18px calc(12px + env(safe-area-inset-bottom)); background: var(--bg-2); box-shadow: 0 -1px 0 var(--sep); }
+
+/* ======================================================= ux sweep (Nov 2026), found with tools/ux-sweep */
+
+/* Phones held upright: the player buttons didn't fit on one line and full screen was cut off the right edge.
+   They wrap now, play controls on top and the tools under them, both centred. Menus open above both rows */
+@media (max-width: 560px) {
+  body:not(.tv) .player-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px; }
+  body:not(.tv) .player-row .ctl-r { flex-wrap: wrap; justify-content: center; }
+  body:not(.tv) .player .menu, body:not(.tv) .ctl-r .menu, body:not(.tv) .ctl-l .menu { bottom: 116px; }
+}
+/* the left group only has mute and volume, and touch screens hide both */
+@media (max-width: 560px) and (hover: none) and (pointer: coarse) { body:not(.tv) .player-row .ctl-l { display: none; } }
+
+/* The storage and mount notices scroll away with the page. Fixed, they sat on top of rows and posters the whole time */
+.banner { position: absolute; }
+
+/* A wrapped facts line (Movie, 2021, Drama ...) started its new line with a lone dot. Every item has its dot in front
+   and the line is pulled left by one dot, so the dot at the start of each line falls outside and is clipped away */
+.hero-meta { margin-left: -13px; clip-path: inset(-24px -40px -24px 13px); }
+.hero-meta > span:first-child::before { content: ""; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--label-3); vertical-align: middle; margin-right: 10px; }
+
+/* Episode cards on touch screens: four 44px buttons squeezed "S1, E1 · 2 min" onto two lines. The cards are a bit
+   wider there, and long episode names stop after two lines like the description under them */
+@media (hover: none) and (pointer: coarse) { body:not(.tv) .episodes { grid-auto-columns: clamp(312px, 30vw, 380px); } }
+@media (hover: none) and (pointer: coarse) and (max-width: 360px) { body:not(.tv) .episodes { grid-auto-columns: 84vw; } }
+.ep > .cap { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Settings on a phone: the profile description was squeezed into a narrow column between the picture and Edit */
+@media (max-width: 560px) {
+  .set-profile { flex-wrap: wrap; }
+  .set-profile .av.lg { width: 64px; height: 64px; }
+  .set-profile .grow { flex: 1 1 150px; min-width: 0; }
+}
+
+/* A shelf the server sends with nothing in it (Recently Added when everything new is already in other rows) showed
+   just its title over a blank gap. It is left out. The server still sends it, that is for whoever builds the rows */
+.shelf:has(> .row:empty) { display: none; }
+
+/* Sync page: the card is one column when there is no poster to show */
+.now-card:not(:has(> .post)) { grid-template-columns: 1fr; }
+
+/* Touch screens: the floating Back button was 40px and a History title was a 23px tall link, both are 44px to tap now */
+@media (hover: none) and (pointer: coarse) {
+  body:not(.tv) .page-back { width: 44px; height: 44px; }
+  body:not(.tv) .hist-name { display: inline-block; padding: 10px 0; margin: -10px 0; }
+}
+/* tv: the Kids badge on the profile picker was 11px, too small to read from the sofa */
+body.tv .who-kids { font-size: 14px; }
+
+/* Title page facts are h3 now (they came straight after an h2 as h4) */
+.facts h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+body.tv .facts h3 { font-size: 16px; }
