@@ -172,10 +172,12 @@ class Sandbox:
         return env
 
     def make_library(self):
-        """A small Storage Box: one film and three episodes of a show, as hard links to the short test video"""
+        """A small Storage Box, as hard links to the test video: a film, and three shows that are in My List with new episodes"""
         src = self.videos / "episode.mp4"
         items = [("torrents/Glass Orchard (2018)/Glass.Orchard.2018.1080p.WEB-DL.mp4",)] + \
-                [(f"torrents/Little.Foxes.S01.1080p.WEB-DL/Little.Foxes.S01E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3)]
+                [(f"torrents/Little.Foxes.S01.1080p.WEB-DL/Little.Foxes.S01E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3)] + \
+                [(f"torrents/Ridge.Patrol.S02.1080p.WEB-DL/Ridge.Patrol.S02E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2)] + \
+                [(f"torrents/Mercy.Bay.S03.1080p.WEB-DL/Mercy.Bay.S03E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3, 4)]
         for (rel,) in items:
             p = self.media / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -199,8 +201,33 @@ class Sandbox:
                 c.post("/api/mylist", json={"kind": kind, "id": mid})
             for tid, v in (("ext:movie/tt9900009", 2), ("ext:series/tt9900101", 1), ("ext:movie/tt9900005", -1)):
                 c.post("/api/rate", json={"title_id": tid, "value": v})
+            self.make_new_episodes(c)
         finally:
             c.close()
+
+    def make_new_episodes(self, c):
+        """The New Episodes in My List row: the Storage Box shows go in My List as if added a week ago, so their files (made just now)
+        count as new episodes"""
+        want = {"Little Foxes", "Ridge Patrol", "Mercy Bay"}
+        end = time.time() + 60
+        ids = {}
+        while time.time() < end and len(ids) < len(want):
+            for t in c.get("/api/library").json().get("titles", []):
+                if t.get("name") in want and t.get("id") and t.get("kind") == "series":
+                    ids[t["name"]] = t["id"]
+            if len(ids) < len(want):
+                time.sleep(1)
+        for name in ("Mercy Bay", "Ridge Patrol", "Little Foxes"):
+            if name in ids:
+                c.post("/api/mylist", json={"title_id": ids[name]})
+        import sqlite3
+        db = sqlite3.connect(str(self.data / "kino.db"), timeout=10)
+        try:
+            db.execute("UPDATE mylist SET added = added - 7 * 86400, checked = checked - 7 * 86400 WHERE title_id IS NOT NULL")
+            db.commit()
+        finally:
+            db.close()
+        self.new_episode_shows = sorted(ids)
 
     # ---- helpers for tests
     def client(self, profile=1, admin=False):

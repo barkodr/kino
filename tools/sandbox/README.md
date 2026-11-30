@@ -34,7 +34,11 @@ Kino flags 27 to 33 s and 100 to 140 s files, and anything under 35% of the runt
 
 ### Seeded data (`seed.py`, `fakes/world.py`)
 
-Profile **Sam** (id 1, plus a Kid profile), the three addons installed, an interest (Drama), four My List titles, three thumbs, a small Storage Box (Glass Orchard, Little Foxes S1E1-3).
+Profile **Sam** (id 1, plus a Kid profile), the three addons installed, an interest (Drama), My List, three thumbs, a small Storage Box (Glass Orchard, Little Foxes S1E1-3, Ridge Patrol S2E1-2, Mercy Bay S3E1-4).
+
+Home starts (after the hero) with **New Episodes in My List**: Little Foxes (3 new), Ridge Patrol (2 new), Mercy Bay (4 new). They are Storage Box shows put in My List "a week ago" (`Sandbox.make_new_episodes`), so their files count as new.
+Banners (backgrounds) and episode stills have NO title in the picture, like most real art. Posters and logos do.
+
 Continue Watching, in order:
 
 | # | Card | Why it is there |
@@ -143,15 +147,21 @@ Assert what should happen, not what happens today. Put what you saw in `record` 
 
 ## Baseline (main at 1377b8d, 30 Nov and 1 Dec 2026)
 
+Last full browser run (`run_all.sh`, 1 Dec): 6 passed, 4 xfailed, 18 xpassed, 5 skipped (emulator), 6 minutes.
+
 Artifacts of these runs are local only (gitignored). Times are from the press of OK.
 
 | Scenario | Where | Result | What was seen |
 |---|---|---|---|
 | self-tests (5) | browser | pass | fakes, control, pictures, seeded Home, remote and visibility checker, playback in Edge (resume landed at 10:00) |
-| (a) Down from Continue Watching, tv 960x540 weak | browser | **not reproduced** (XPASS) | one Down: Night Shift card -> Top Picks for Sam, Paper Harbor, fully visible (fraction 1), row heading visible, scrollY 358 -> 665 |
-| (a) same, tv 960x540 with card trailers | browser | not reproduced | the card had grown (tile-open, 259 -> 357 px wide). One Down -> Top Picks, but on card 2 (Copper Valley), not card 1: the grown card moves the measured centre |
-| (a) same, 1920x1080 with trailers | browser | not reproduced | same as above, lands on Copper Valley, fully visible |
-| (a) same (`test_e_emulator`, passed) | emulator, real app | not reproduced | one adb DPAD_DOWN: Night Shift -> Top Picks, Paper Harbor, fully visible. Note: after picking a profile focus is on body, the first Down goes to the hero Play button |
+| (a) Down from **New Episodes in My List** (Little Foxes card), tv 960x540, weak and with trailers | browser | **not reproduced** (XPASS) | the card is 520x260 (556x278 while focused, scaled). One Down -> Continue Watching, Night Shift, fully visible, heading visible, scrollY 388 -> 698. A second Down -> Top Picks |
+| (a) same, 1920x1080 with trailers | browser | not reproduced | card 624x312 (668x334 focused). One Down -> Continue Watching, fully visible |
+| (a) Down from **Continue Watching** (Night Shift), tv 960x540 weak | browser | not reproduced (XPASS) | one Down -> Top Picks for Sam, Paper Harbor, fully visible (fraction 1), heading visible, scrollY 698 -> 1005 |
+| (a) same, tv 960x540 and 1920x1080 with card trailers | browser | not reproduced | the card had grown (tile-open, 259 -> 357 px wide at 960x540). One Down -> Top Picks, but on card 2 (Ridge Patrol), not card 1: the grown card moves the measured centre |
+| (a) New Episodes and Continue Watching (`test_e_emulator`, both passed) | emulator, real app | not reproduced | one adb DPAD_DOWN: Little Foxes (556x278) -> Continue Watching Night Shift, and Night Shift -> Top Picks Paper Harbor, both fully visible. Note: after picking a profile focus is on body, the first Down goes to the hero Play button |
+| (e) card sizes, tv 960x540 | browser | **fails (xfail): New Episodes cards too big** | viewport 960x540. New Episodes card 520x260 = 48% of the screen height, 2 cards in view. Continue Watching 259x201 (37%), 4 in view. Poster rows 132x254 (47%, card with caption), 6 in view. New Episodes is 1.29x the height of a Continue Watching card. Screenshot `e-card-sizes-tv/new-episodes.png` |
+| (e) card sizes, 1920x1080 | browser | passes the suggested limits | New Episodes 624x312 (29%), Continue Watching 480x337 (31%), posters 235x419 (39%). At 1080 the TV layout is not scaled up, so 960x540 (what the real WebView reports) is the one that matters |
+| (f) a readable name on every Continue Watching and New Episodes card, tv 960x540 and 1920x1080 | browser | not reproduced (XPASS) | Continue Watching: 11 of 11 cards show the name as the caption under the card (fully visible, not cut, contrast 21:1 on the black page). New Episodes: 3 of 3 (Little Foxes and Mercy Bay as their logo picture, Ridge Patrol as text, contrast 16.5:1 measured from the screenshot). The banners themselves have no title. If the TV shows anonymous cards, the difference is outside what this Home has (caption cut by real long names, missing logos on real art, a different row) |
 | (b) Next episode S2E5: instant, slow 12 s, fail once, 429 twice | browser | not reproduced | one loading screen each time, words only added lines ("Finding S2, E5 / Getting the file ready / Connecting to the source", slow adds "Still waiting, the source may be getting it ready"), played from 0:00 |
 | (b) Next episode, never ready | browser | not reproduced | one loading screen, tries the 720p source ("That source didn't work, trying one from Torrentio (0 left)"), then the message "This copy won't play here. The source says it is still getting this one ready..." within about 4 s |
 | (b) Resume Harbor Lights: instant, slow 20 s; Long Watch at 20:00; Evergreen S7E13 | browser | not reproduced | one loading screen, played from 600 s / 1200 s / 0 |
@@ -160,14 +170,14 @@ Artifacts of these runs are local only (gitignored). Times are from the press of
 | (b) Resume Night Shift S2E5 (23:41 left), slow 20 s, manual `play_check.py` on a sandbox that had been in use for 15 minutes | emulator | **reproduced: closes without a word** | native "Direct play · buffering" on black for about 20 s, then at about 23 s the player closed back to Home with no message. TorBox gave the link at 20.0 s and the player had just asked for bytes 1506545- when it closed |
 | (b) Next episode Night Shift S2E5, instant (`test_e_emulator`) | emulator | plays (XPASS) | the native player is in front within about 2 s, the picture moves |
 | (b) Next episode, never ready (`test_e_emulator`, and Evergreen S7E13 by hand) | emulator | message (XPASS) | "Direct play · 2.4 Mbps", "Direct play · buffering" for about 19 s, then "This won't play here ... (io bad http status 503) ... Try Android Player", and it stays there |
-| (c) rows from Cinemeta, every poster with a banner | browser + API | fails (xfail) | 12 rows below Continue Watching. Only 4 are Cinemeta catalogs (Popular Movies, Popular Shows, Featured Movies, Featured Shows). Kino's own rows: Top Picks for Sam, My List, Because You Like Drama, Recently Added, Movies, TV Shows, Loved by the Family, Critically Acclaimed. Poster cards whose banner does not load: Little Foxes, Northern Static, Orbit of Ash, Static Bloom, The Last Lantern (Cinemeta has no background, Kino falls back to a metahub address that 404s). Every title is a Cinemeta title |
+| (c) rows from Cinemeta, every poster with a banner | browser + API | fails (xfail) | 14 rows besides Continue Watching. Only 4 are Cinemeta catalogs (Popular Movies, Popular Shows, Featured Movies, Featured Shows). Kino's own rows: New Episodes in My List, Top Picks for Sam, My List, Because You Like Drama, Recently Added, Movies, TV Shows, Loved by the Family, Critically Acclaimed, Drama. Poster cards whose banner does not load: Little Foxes, Northern Static, Orbit of Ash, Static Bloom, The Last Lantern (Cinemeta has no background, Kino falls back to a metahub address that 404s). Every title is a Cinemeta title |
 | (d) Harbor Lights seasons | browser + API | pass | 4 seasons in `/api/external` and on the page |
 | (d) Tracker seasons | browser + API | fails (xfail) | Cinemeta 3, TMDB addon 4. Kino: `season_list [1, 2, 3]`, page picker "Season 1 (10 episodes)" to "Season 3". `meta_lookup` uses Cinemeta and only asks the addons when Cinemeta fails |
 | (d) Tracker next episode after S3E10 | API | fails (xfail) | Continue Watching only has Tracker as a "recent" card S3E10, no S4E1 |
 
 `test_e_emulator.py` (`KINO_SANDBOX_EMULATOR=1`), 1 Dec: 1 passed (Down on the real app), 1 xfailed (slow 20 s), 2 xpassed.
 
-What this means for the fixes: the TV bug in (b) shows on the native player path when TorBox is slow (about 20 s), not in the web player, which waits and plays. The browser harness is still the quick check for the page part. (a) does not show with this Home; it may need the real Home's rows or a state like coming Back from the player. Try more variants with `s.walk` before changing nav().
+What this means for the fixes: the TV bug in (b) shows on the native player path when TorBox is slow (about 20 s), not in the web player, which waits and plays. The browser harness is still the quick check for the page part. (a) does not show with this Home, neither from New Episodes nor from Continue Watching, in the browser or on the emulator; it may need the real Home's rows, real long names, or a state like coming Back from the player. Try more variants with `s.walk` before changing nav(). The New Episodes cards are measurably big at 960x540 (48% of the screen height), (e) gives the numbers to shrink against.
 
 ## Troubleshooting
 

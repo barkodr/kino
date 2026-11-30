@@ -30,19 +30,20 @@ def device_app(video_cache):
         yield sb
 
 
-def test_emulator_down_from_continue_watching(device_app, record):
+@pytest.mark.parametrize("row,below", [("New Episodes", "Continue Watching"), ("Continue Watching", "Top Picks")], ids=["new-episodes", "continue"])
+def test_emulator_down_from_big_row(device_app, record, row, below):
     from android.cdp import attach
     from android.play_check import to_home
-    with attach(name="e-emulator-down") as s:
+    from helpers import to_row_card
+    with attach(name=f"e-emulator-down-{row.replace(' ', '-')}") as s:
         to_home(s)
-        for _ in range(4):
-            if (s.focused().get("shelf") or "").startswith("Continue Watching"):
-                break
-            s.remote.press("Down")
+        to_row_card(s, row)
+        record["start"] = s.summarize({"key": None, "focus": s.focused()})
+        record["card_rect"] = s.focused()["rect"]
         steps = s.walk(["Down"], name="down-once", shots=True)
         f = steps[-1]["focus"]
         record.update(walk=[s.summarize(x) for x in steps], screenshot=s.screencap("after-down"))
-        assert f["shelf"] == "Top Picks for Sam" and f["vis"]["fully_visible"], s.summarize(steps[-1])
+        assert (f["shelf"] or "").startswith(below) and f["vis"]["fully_visible"], s.summarize(steps[-1])
 
 
 CASES = [("next-ep-instant", 0, {"mode": "instant"}), ("resume-slow20", 1, {"mode": "slow", "seconds": 20}),

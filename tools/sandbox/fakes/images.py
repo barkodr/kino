@@ -25,6 +25,14 @@ def draw(kind, key, text):
         im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         d = ImageDraw.Draw(im)
         d.text((10, 40), text.upper(), fill=(255, 255, 255, 255), font=font(44))
+    elif kind in ("background", "thumb"):
+        # Like most real banner art and episode stills: a picture with NO title in it, so a card that relies on it alone looks anonymous
+        im = Image.new("RGB", (w, h), hue_color(key))
+        d = ImageDraw.Draw(im)
+        light = hue_color(key, True)
+        for i in range(0, w + h, 60):
+            d.line([(i, 0), (i - h, h)], fill=light, width=14)
+        d.ellipse([w * 0.55, h * 0.15, w * 0.9, h * 0.8], fill=(240, 240, 240))
     else:
         im = Image.new("RGB", (w, h), hue_color(key))
         d = ImageDraw.Draw(im)

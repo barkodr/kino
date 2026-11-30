@@ -47,3 +47,16 @@ def loader_story(s, since):
             if x["shown"] and x["text"] and x["text"] not in texts:
                 texts.append(x["text"])
     return {"names": shown_names, "loading_screen_appearances": appear, "loading_screen_texts": texts}
+
+
+def to_row_card(s, title_start, n=0):
+    """From where Home starts, the remote down to the first row whose title starts with title_start, then right to card n"""
+    for _ in range(8):
+        if (s.focused().get("shelf") or "").startswith(title_start):
+            break
+        s.remote.press("Down")
+    for _ in range(n):
+        s.remote.press("Right")
+    f = s.focused()
+    assert (f.get("shelf") or "").startswith(title_start), f"focus never reached {title_start}: {s.summarize({'key': None, 'focus': f})}"
+    return f

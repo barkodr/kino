@@ -36,6 +36,9 @@ SERIES = [
     ("tt9900106", "Static Bloom", 2020, ["Sci-Fi", "Drama"], "6.8", False, False, 2, 2, 8, False),
     ("tt9900107", "The Long Watch", 2022, ["Documentary", "History"], "8.3", True, True, 1, 1, 6, True),
     ("tt9900108", "Little Foxes", 2023, ["Animation", "Family"], "7.0", False, True, 2, 2, 10, False),
+    # On the Storage Box and in My List with episodes newer than when they were added: the "New Episodes in My List" row
+    ("tt9900109", "Ridge Patrol", 2022, ["Action", "Drama"], "7.3", True, False, 2, 2, 8, False),
+    ("tt9900110", "Mercy Bay", 2021, ["Drama", "Romance"], "7.1", True, True, 3, 3, 8, False),
 ]
 
 EP_NAMES = ["Arrival", "Undertow", "The Ledger", "Lights Out", "Crossing", "Small Hours", "Fault Line", "Open Water", "Signals",

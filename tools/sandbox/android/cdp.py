@@ -87,6 +87,9 @@ def attach(base_url=None, name="android", artifacts=None, wait=60):
                 if not pid:
                     time.sleep(1)
                     continue
+                if f"webview_devtools_remote_{pid}" not in adb("shell", "cat", "/proc/net/unix", check=False):
+                    time.sleep(1)  # the WebView hasn't opened its debug socket yet (cold start)
+                    continue
                 adb("forward", f"tcp:{CDP_PORT}", f"localabstract:webview_devtools_remote_{pid}", check=False)
                 try:
                     b = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP_PORT}", timeout=5000)
