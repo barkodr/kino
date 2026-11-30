@@ -8394,7 +8394,8 @@ async def ext_play(fid: str, name: str, request: Request):
         raise HTTPException(403, "This link ran out or was made for another device, open it from Kino again")
     if fid.startswith("s"):
         return await stream_proxy(stream_row(fid), request)
-    return await range_response(file_or_404(fid)["path"], request)
+    # Counted like a direct play, or the sync and the background jobs would not make way for a film playing in VLC
+    return count_direct(await range_response(file_or_404(fid)["path"], request))
 
 
 GATE_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
