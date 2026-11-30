@@ -527,7 +527,7 @@
         <span class="side-pill" id="sidePill" aria-hidden="true"></span>
         <nav class="side-nav" aria-label="Sections">${main.map(([k, l, i]) => item(k, l, i, k === "live" && !isAdmin() ? `<span class="side-badge soon"><span class="txt">Soon</span></span>` : "")).join("")}</nav>
         <div class="side-group ${open ? "open" : ""}" id="sideGroup">
-          <button class="side-head" id="sideHead" aria-expanded="${open}"><span class="side-lbl">Settings</span>${ic("chevron")}</button>
+          <button class="side-head" id="sideHead" aria-expanded="${open}" aria-label="Settings"><span class="side-lbl">Settings</span>${ic("chevron")}</button>
           <div class="side-sub"><div class="side-sub-in">${group.map(([k, l, i]) => item(k, l, i, k === "admin" ? `<span class="side-badge" id="syncChip"><span class="dot"></span><span class="txt"></span></span>` : "")).join("")}</div></div>
         </div>
       </div>
@@ -1442,7 +1442,7 @@
     const heroes = h.hero;
     app.innerHTML = topbar("home") + `
       ${!h.mounted ? `<div class="banner" role="status">The Storage Box isn't connected right now, it's being reconnected automatically.</div>` : ""}
-      ${h.storage && h.storage.warn && isAdmin() ? `<a class="banner warn" href="#/server" role="status">${ic("info")} The Storage Box is ${Math.round(h.storage.pct)}% full, ${bytes(h.storage.free)} left. <b>Review what to clear</b></a>` : ""}
+      ${h.storage && h.storage.warn && isAdmin() ? `<a class="banner warn" href="#/server" aria-live="polite">${ic("info")} The Storage Box is ${Math.round(h.storage.pct)}% full, ${bytes(h.storage.free)} left. <b>Review what to clear</b></a>` : ""}
       <section class="hero" id="hero" aria-roledescription="carousel" aria-label="Featured">
         ${heroes.map((t, i) => heroSlide(t, i)).join("")}
         ${heroes.length > 1 ? `<div class="hero-dots glass" role="tablist">${heroes.map((t, i) => `<button role="tab" aria-selected="${i === 0}" aria-label="Show ${esc(t.name)}" data-dot="${i}"><i></i></button>`).join("")}</div>` : ""}

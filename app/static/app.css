@@ -46,7 +46,7 @@ html { background: var(--page-bg); color-scheme: dark; -webkit-text-size-adjust:
   --bg-3: #e9e9ee;
   --bg-4: #dcdce1;
   --label: #000000;
-  --label-2: rgba(60, 60, 67, 0.72);  /* 0.62 was under 4.5 to 1 on white */
+  --label-2: rgba(60, 60, 67, 0.78);  /* 0.62 was under 4.5 to 1 on white and on the grey cards */
   --label-3: rgba(60, 60, 67, 0.32);
   --label-3t: rgba(60, 60, 67, 0.72);
   --sep: rgba(60, 60, 67, 0.22);
@@ -71,7 +71,7 @@ html { background: var(--page-bg); color-scheme: dark; -webkit-text-size-adjust:
   --bg-3: #e9e9ee;
   --bg-4: #dcdce1;
   --label: #000000;
-  --label-2: rgba(60, 60, 67, 0.72);  /* 0.62 was under 4.5 to 1 on white */
+  --label-2: rgba(60, 60, 67, 0.78);  /* 0.62 was under 4.5 to 1 on white and on the grey cards */
   --label-3: rgba(60, 60, 67, 0.32);
   --label-3t: rgba(60, 60, 67, 0.72);
   --sep: rgba(60, 60, 67, 0.22);
