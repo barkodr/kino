@@ -1031,14 +1031,14 @@
     };
   }
 
-  // Season dropdown, with how many episodes each one has
-  function seasonPick(seasons, cur, eps, more = [], soon = []) {
-    const n = (s) => eps.filter((e) => (e.season ?? 0) === s).length;
-    // "more" are seasons with no file in the library, they open the all episodes page where the addons find sources. "soon" are the ones of
-    // those with nothing out yet
-    return `<label class="season-pick"><span class="sr">Season</span><select class="plain" id="seasonPick">${seasons.map((s) =>
-      `<option value="${s}" ${s === cur ? "selected" : ""}>${s ? `Season ${s}` : "Extras"} (${n(s)} episode${n(s) === 1 ? "" : "s"})</option>`).join("")}${more.map((s) =>
-      `<option value="more${s}">Season ${s} (${soon.includes(s) ? "coming soon" : "from addons"})</option>`).join("")}</select></label>`;
+  // Season dropdown. Every season reads the same way, "Season 2 · 10 episodes", wherever its episodes come from (the server's season_info).
+  // A season with nothing out yet says when it comes out, or "coming soon"
+  const seasonName = (s) => (s ? `Season ${s}` : "Extras");
+  const seasonText = (r) => `${seasonName(r.season)} · ${r.episodes ? `${r.episodes} episode${r.episodes === 1 ? "" : "s"}`
+    : r.date ? `coming ${new Date(r.date + "T12:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}` : "coming soon"}`;
+  function seasonPick(info, cur) {
+    return `<label class="season-pick"><span class="sr">Season</span><select class="plain" id="seasonPick">${info.map((r) =>
+      `<option value="${r.season}" ${r.season === cur ? "selected" : ""}>${esc(seasonText(r))}</option>`).join("")}</select></label>`;
   }
 
   // ---------------------------------------------------------- tiles
@@ -2158,9 +2158,10 @@
     const allBadges = [...new Set(t.files.flatMap((f) => f.badges))];
     const resume = up && up.progress && up.progress.dur && up.progress.pos > 30;
     const playLabel = resume ? `Resume${t.kind === "series" ? " " + epLabel(up.season, up.episode) : ""}` : t.kind === "series" && up ? `Play ${epLabel(up.season, up.episode)}` : "Play";
-    const seasons = [...new Set(t.files.map((f) => f.season ?? 0))].sort((a, b) => a - b);
-    // Play can point at an episode from the addons in a season that isnt in the Library (so isnt in the picker), the page then shows the last
-    // Library season before it instead of an empty list with Season 1 in the picker
+    // One list of seasons with how many episodes each has, the Library's and the ones Play finds a source for alike (season_info from the server)
+    const info = t.season_info || [...new Set(t.files.map((f) => f.season ?? 0))].sort((a, b) => a - b).map((s) => ({ season: s, episodes: t.files.filter((f) => (f.season ?? 0) === s).length, date: null }));
+    const seasons = info.map((r) => r.season);
+    // Play points at a season that isnt in the list (an older answer without season_info): the page shows the last season before it
     let curSeason = up ? up.season ?? 0 : seasons[0];
     if (!seasons.includes(curSeason)) curSeason = seasons.filter((x) => x <= curSeason).pop() ?? seasons[seasons.length - 1];
     // A season you picked by hand stays when the page redraws (closing the player, marking an episode) or you come back to it with Back, as long
@@ -2207,7 +2208,7 @@
       </section>
       <main class="page under-hero" style="padding-top:12px">
         ${t.kind === "series" ? `<section class="section" style="margin-top:0">
-          <div class="seasons">${seasonPick(seasons, curSeason, [...t.files, ...(t.missing || [])], t.pd_streams && t.imdb ? t.more_seasons || [] : [], t.upcoming_seasons || [])}${offlineAvail() ? `<button class="btn secondary small" id="dlSeason" type="button">${ic("download")} Download season</button>` : ""}</div>
+          <div class="seasons">${seasonPick(info, curSeason)}${offlineAvail() ? `<button class="btn secondary small" id="dlSeason" type="button" aria-describedby="dlWhy">${ic("download")} Download season</button><span class="dl-why" id="dlWhy" hidden></span>` : ""}</div>
           <div class="episodes" id="eps"></div>
           ${t.pd_streams ? `<a class="btn secondary small pd-more" href="#/discover/series/${encodeURIComponent(t.imdb)}?all=1">${ic("globe")} More Episodes</a>` : ""}</section>` : ""}
         ${t.kind === "movie" && t.files.length > 1 ? `<section class="section"><h2 class="section-title">Versions</h2><div class="versions">${t.files.map((f) => `
@@ -2227,9 +2228,9 @@
 
     const drawEps = (season) => {
       const eps = t.files.filter((f) => (f.season ?? 0) === season);
-      // Episodes that aren't in the Library (only part of the season was saved) sit in their place and play from the addons
+      // Episodes that aren't in the Library sit in their place, Play finds a source for them. The list doesn't say where each one comes from
       const gone = (t.missing || []).filter((m) => m.season === season).map((m) => ({ n: m.episode, html: `<div class="ep"><button class="tile landscape" data-playaddon="${esc(m.video_id)}" aria-label="Play ${esc(epLabel(m.season, m.episode))} ${esc(m.ep_name || "")}"><div class="art">${m.thumbnail ? `<img loading="lazy" decoding="async" src="${img(m.thumbnail, 0, WW())}" alt="" data-fallback="ph">` : `<div class="ph" style="--h:${hue(t.name)}">${esc(epLabel(m.season, m.episode))}</div>`}<span class="tile-play">${ic("play")}</span></div></button>
-          <div class="ep-row"><div class="num">${esc(epLabel(m.season, m.episode))} · from addons</div></div>
+          <div class="ep-row"><div class="num">${esc(epLabel(m.season, m.episode))}</div></div>
           <div class="cap">${esc(nice(m.ep_name) || epLabel(m.season, m.episode))}</div>${m.ep_overview ? `<div class="ov">${esc(m.ep_overview)}</div>` : ""}</div>` }));
       $("#eps").innerHTML = [...eps.map((f) => ({ n: f.episode ?? 0, html: (() => {
         const p = f.progress && f.progress.dur ? f.progress.pos / f.progress.dur : null;
@@ -2241,7 +2242,12 @@
             <button class="ep-mark" data-epwatch="${f.id}" data-state="${f.watched ? 1 : 0}" aria-label="${f.watched ? "Mark as unwatched" : "Mark as watched"}" title="${f.watched ? "Watched, click to unmark" : "Mark as watched"}">${ic(f.watched ? "check" : "plus")}</button>
             ${t.is_admin ? `<button class="ep-mark" data-delfile="${f.id}" aria-label="Delete this episode" title="Delete this episode">${ic("trash")}</button>` : ""}</div>
           <div class="cap">${esc(nice(f.ep_name) || f.name)}</div>${f.ep_overview ? `<div class="ov">${esc(f.ep_overview)}</div>` : ""}</div>`;
-      })() })), ...gone].sort((x, y) => x.n - y.n).map((x) => x.html).join("");
+      })() })), ...gone].sort((x, y) => x.n - y.n).map((x) => x.html).join("") || (() => {
+        // A season with nothing out yet
+        const r = info.find((x) => x.season === season) || {};
+        const day = r.date ? new Date(r.date + "T12:00:00").toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : "";
+        return `<p class="secondary ep-none">${esc(seasonName(season))} isn't out yet.${day ? ` The first episode comes out ${esc(day)}.` : ""}</p>`;
+      })();
       wireFileButtons();
     };
     const wireFileButtons = () => {
@@ -2264,16 +2270,34 @@
       }));
     };
     if (t.kind === "series") {
-      let shownSeason = curSeason;
+      // Download season stays next to the dropdown for every season and always downloads the one picked. Before, a season with no file in
+      // the Library sent you to another page that had no button, so it looked like it vanished. Now it is greyed out with a short reason
       const dls = $("#dlSeason");
-      if (dls) dls.onclick = () => { const f = t.files.find((x) => (x.season ?? 0) === shownSeason); if (f) offlineSheet(f.id, t, "season"); else toast("Nothing in the Library for this season yet"); };
+      const syncDl = (season) => {
+        if (!dls) return;
+        const has = t.files.some((f) => (f.season ?? 0) === season);
+        const r = info.find((x) => x.season === season);
+        const why = has ? "" : r && !r.episodes ? "Nothing to download yet" : "Can't download this season yet";
+        dls.disabled = !has;
+        dls.dataset.season = String(season);
+        dls.setAttribute("aria-label", `Download ${seasonName(season)}`);
+        const w = $("#dlWhy");
+        w.textContent = why;
+        w.hidden = !why;
+      };
+      if (dls) dls.onclick = () => {
+        const s = Number(dls.dataset.season);
+        const f = t.files.find((x) => (x.season ?? 0) === s);
+        if (f) offlineSheet(f.id, t, "season");
+      };
       $("#seasonPick").onchange = (e) => {
-        const v = e.target.value;
-        if (!v.startsWith("more")) { shownSeason = Number(v); SEASON_PICK = { tid: t.id, up: upKey, season: shownSeason }; }
-        if (v.startsWith("more")) { location.hash = `#/discover/series/${encodeURIComponent(t.imdb)}?all=1&season=${v.slice(4)}`; return; }
-        drawEps(Number(v));
+        const s = Number(e.target.value);
+        SEASON_PICK = { tid: t.id, up: upKey, season: s };
+        drawEps(s);
+        syncDl(s);
       };
       drawEps(curSeason);
+      syncDl(curSeason);
     } else wireFileButtons();
 
     const pm = $("#playMain");
@@ -2423,7 +2447,7 @@
       if (shown || n !== ROUTE_N || !$("#eps")) return;
       shown = true;
       $("#eps").removeAttribute("aria-busy");
-      $("#extSeasons").innerHTML = seasonPick(t.season_list, target.season, t.videos);
+      $("#extSeasons").innerHTML = seasonPick(t.season_info || t.season_list.map((s) => ({ season: s, episodes: t.videos.filter((v) => v.season === s && !v.upcoming).length, date: null })), target.season);
       $("#seasonPick").onchange = (e) => drawEps(Number(e.target.value));
       drawEps(target.season);
     };

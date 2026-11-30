@@ -4818,6 +4818,22 @@ async def rank_by_popularity(items):
         i["rating"] = i.get("rating") or m.get("rating")
 
 
+def season_rows(have, videos):
+    """The season picker's list: [{season, episodes, date}] sorted by season. `have` is a set of (season, episode) that can be played now,
+    `videos` the episodes the details know about. A season with nothing out yet has 0 episodes and the day its first one comes out (or None)"""
+    count = collections.Counter(s for s, _ in have)
+    out = {s: {"season": s, "episodes": n, "date": None} for s, n in count.items()}
+    for v in videos:
+        s = v.get("season")
+        if not s or count.get(s):
+            continue
+        row = out.setdefault(s, {"season": s, "episodes": 0, "date": None})
+        day = str(v.get("released") or "")[:10]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and (not row["date"] or day < row["date"]):
+            row["date"] = day
+    return [out[s] for s in sorted(out)]
+
+
 @app.get("/api/title/{tid}")
 async def title(tid: str, request: Request, p=Depends(current_profile)):
     t = LIB["titles"].get(tid)
@@ -4857,9 +4873,10 @@ async def title(tid: str, request: Request, p=Depends(current_profile)):
     # Aired episodes of the seasons that do have files but not all of them (a season downloaded in part): they stay on the page and play from the addons
     got = {(f["season"], f["episode"]) for f in files}
     pd_ok = bool(meta and t["kind"] == "series" and any(supports(a["m"], "stream", "series", meta["id"] + ":1:1") for a in addon_rows()))
+    # Every aired episode that isn't in the Library, in any season: the page lists them in their place and Play finds a source for them
     missing = [{"season": v["season"], "episode": v["episode"], "video_id": ep_video_id(meta["id"], v), "ep_name": v.get("name"), "ep_overview": v.get("overview"), "thumbnail": v.get("thumbnail")}
                for v in sorted((meta or {}).get("videos", []), key=lambda v: (v.get("season") or 0, v.get("episode") or 0))
-               if pd_ok and v.get("season") in have and v.get("episode") and (v["season"], v["episode"]) not in got and str(v.get("released") or "9999")[:10] <= today]
+               if pd_ok and v.get("season") and v.get("episode") and (v["season"], v["episode"]) not in got and str(v.get("released") or "9999")[:10] <= today]
     # Every aired episode that isn't in the Library, whatever the season, so "what to play next" can carry on past what is saved
     future = [{"season": v["season"], "episode": v["episode"], "video_id": ep_video_id(meta["id"], v), "ep_name": v.get("name")}
               for v in sorted((meta or {}).get("videos", []), key=lambda v: (v.get("season") or 0, v.get("episode") or 0))
@@ -4874,6 +4891,9 @@ async def title(tid: str, request: Request, p=Depends(current_profile)):
                      progress={"pos": w["pos"], "dur": w["dur"], "updated": w["updated"]} if w and not w["watched"] else None)
     lk = list_key_for(t, meta)
     mylist_checked(p["id"], lk)
+    # The season picker: one row per season with how many episodes it has, the Library's and the ones played from a source alike
+    keys = {(f["season"] or 0, f["episode"] if f["episode"] is not None else f["id"]) for f in files}
+    out["season_info"] = season_rows(keys | {(m_["season"], m_["episode"]) for m_ in missing}, vids if pd_ok else [])
     out.update(more_seasons=more, upcoming_seasons=upcoming, missing=missing, future=future, in_list=in_list(p["id"], lk), list_key=lk, kids_key=kid_key((meta or {}).get("id"), t["id"]),
                kids_allowed=kids_ok((meta or {}).get("genres"), kid_key((meta or {}).get("id"), t["id"])), files=files, cast=(meta or {}).get("cast", []), director=(meta or {}).get("director"),
                guess_name=t["guess_name"], is_admin=bool(admin_user(request)),
@@ -7039,7 +7059,8 @@ async def external_title(kind: str, mid: str, stay: int = 0, name: str = "", p=D
             videos.append({**v, "id": vid, "progress": prog.get(vid), "upcoming": not aired(v.get("released"))})
         videos.sort(key=lambda v: (v["season"], v["episode"] or 0))
     return {"in_list": in_list(p["id"], mid), "list_key": mid, "rate_key": f"ext:{kind}/{mid}" if EXT_RATE_RX.fullmatch(f"ext:{kind}/{mid}") else None,
-            "my_rating": rating_map(p["id"]).get(f"ext:{kind}/{mid}", 0), "videos": videos, "season_list": seasons,**ext_preview({**m, "id": mid, "imdbRating": m.get("rating")}, kind), "poster": m.get("poster") or ext_poster({"id": mid}),
+            "my_rating": rating_map(p["id"]).get(f"ext:{kind}/{mid}", 0), "videos": videos, "season_list": seasons,
+            "season_info": season_rows({(v["season"], v["episode"]) for v in videos if not v["upcoming"]}, videos), **ext_preview({**m, "id": mid, "imdbRating": m.get("rating")}, kind), "poster": m.get("poster") or ext_poster({"id": mid}),
             "background": m.get("background"), "logo": m.get("logo"), "runtime": m.get("runtime"), "cast": m.get("cast") or [],
             "director": m.get("director"), "seasons": len(seasons), "episodes": len(m.get("videos") or [])}
 

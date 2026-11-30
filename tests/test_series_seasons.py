@@ -4,7 +4,7 @@ import time
 from starlette.requests import Request
 
 from conftest import PROFILE, add_addon, run
-from helpers import DAY, episodes, meta_addon_manifest, series_meta, stream_addon_manifest
+from helpers import DAY, episodes, iso, meta_addon_manifest, series_meta, stream_addon_manifest
 
 
 def req():
@@ -209,6 +209,32 @@ def test_tracker_in_the_library_offers_season_four(k, stub):
     eps = k.series_eps(k.LIB["titles"]["libtracker"], mid, wm, {}, k.addon_rows())
     i = next(n for n, e in enumerate(eps) if e[2] == "libtracker-3-22")
     assert (eps[i + 1][0], eps[i + 1][1]) == (4, 1)
+
+
+def test_tracker_season_picker_counts_every_episode_the_same_way(k, stub):
+    """One season list for the picker: S3 half in the Library still counts all 22, S4 (not in the Library) counts its 8 aired episodes,
+    a season with nothing out yet has 0 and the day it starts"""
+    mid = "tt13875494"
+    old, s4 = tracker_seasons(mid)
+    s5 = [{"id": f"{mid}:5:1", "season": 5, "episode": 1, "released": iso(time.time() + 60 * DAY)}]
+    add_addon(k, stub.base + "/streams", stream_addon_manifest())
+    t = lib_show(k, "libtracker", mid, "Tracker", {1: 13, 2: 20, 3: 10}, old + s4 + s5)
+    r = run(k.title(t["id"], req(), PROFILE))
+    rows = {x["season"]: x for x in r["season_info"]}
+    assert [x["season"] for x in r["season_info"]] == [1, 2, 3, 4, 5]
+    assert [rows[s]["episodes"] for s in (1, 2, 3, 4)] == [13, 20, 22, 8]
+    assert rows[5]["episodes"] == 0 and rows[5]["date"] == iso(time.time() + 60 * DAY)[:10]
+    # S4 episodes are listed on the page like any other
+    assert sorted(m["episode"] for m in r["missing"] if m["season"] == 4) == list(range(1, 9))
+
+
+def test_season_picker_without_a_source_addon_only_has_library_seasons(k, stub):
+    """No addon can play episodes: only the seasons with files are offered, counted by their files"""
+    mid, t0 = "tt0000111", time.time() - 400 * DAY
+    old = episodes(mid, 1, 3, t0) + episodes(mid, 2, 5, t0 + 100 * DAY)
+    t = lib_show(k, "lib111", mid, "Show K", {1: 3, 2: 2}, old)
+    r = run(k.title(t["id"], req(), PROFILE))
+    assert r["season_info"] == [{"season": 1, "episodes": 3, "date": None}, {"season": 2, "episodes": 2, "date": None}]
 
 
 # ---- Continue Watching
