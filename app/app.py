@@ -4879,12 +4879,12 @@ def set_watched(pid, fids, watched):
 async def watched(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     if b.get("title_id"):
-        t = LIB["titles"].get(b["title_id"])
+        t = LIB["titles"].get(str(b["title_id"]))  # str: a list or object as the id was a 500 (unhashable)
         if not t:
             raise HTTPException(404, "Unknown title")
         fids = t["files"]
     else:
-        fids = [x for x in [b.get("file_id")] if x in LIB["files"]]
+        fids = [x for x in [str(b.get("file_id"))] if x in LIB["files"]]
         if not fids:
             raise HTTPException(404, "Unknown file")
     set_watched(p["id"], fids, bool(b.get("watched")))
@@ -4910,7 +4910,7 @@ EXT_RATE_RX = re.compile(r"ext:(movie|series)/(tt\d{5,10})")
 async def rate(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     try:
-        tid, v = b.get("title_id"), int(b.get("value") or 0)
+        tid, v = str(b.get("title_id")), int(b.get("value") or 0)
     except (TypeError, ValueError):
         raise HTTPException(400, "The rating has to be a number")
     # A title in the library, or one from an addon (kept as ext:movie/tt1234567)
@@ -8110,7 +8110,7 @@ async def alerts_dismiss(request: Request, p=Depends(current_profile)):
 async def mylist_add(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     if b.get("title_id"):
-        t = LIB["titles"].get(b["title_id"])
+        t = LIB["titles"].get(str(b["title_id"]))
         if not t:
             raise HTTPException(404, "Unknown title")
         m = meta_for(t) or {}
@@ -8557,7 +8557,7 @@ def resolve_saved(p, rows, summ):
 async def search_recent_add(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     if b.get("title_id"):
-        t = LIB["titles"].get(b["title_id"])
+        t = LIB["titles"].get(str(b["title_id"]))
         if not t:
             raise HTTPException(404, "Unknown title")
         m = meta_for(t) or {}
@@ -8796,7 +8796,7 @@ async def match_episode_undo(fid: str, admin=Depends(require_admin)):
 @app.post("/api/admin/match")
 async def match_set(request: Request, admin=Depends(require_admin)):
     b = await json_obj(request)
-    t = LIB["titles"].get(b.get("title_id"))
+    t = LIB["titles"].get(str(b.get("title_id")))
     kind, imdb = b.get("kind"), str(b.get("imdb_id") or "")
     if not t or kind not in ("movie", "series") or not re.fullmatch(r"[A-Za-z0-9:_.-]{2,80}", imdb):
         raise HTTPException(400, "Pick a title from the search results")
@@ -8870,7 +8870,7 @@ async def delete_title(tid: str, admin=Depends(require_admin)):
 @app.post("/api/admin/intro")
 async def intro_set(request: Request, admin=Depends(require_admin)):
     b = await json_obj(request)
-    t = LIB["titles"].get(b.get("title_id"))
+    t = LIB["titles"].get(str(b.get("title_id")))
     start, end = float(b.get("start") or 0), float(b.get("end") or 0)
     if not t or b.get("season") is None or not 0 <= start < end or end - start > 300:
         raise HTTPException(400, "The intro has to be under 5 minutes and end after it starts")
