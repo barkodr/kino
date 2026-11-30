@@ -1032,12 +1032,13 @@
   }
 
   // Season dropdown, with how many episodes each one has
-  function seasonPick(seasons, cur, eps, more = []) {
+  function seasonPick(seasons, cur, eps, more = [], soon = []) {
     const n = (s) => eps.filter((e) => (e.season ?? 0) === s).length;
-    // "more" are seasons with no file in the library, they open the all episodes page where the addons find sources
+    // "more" are seasons with no file in the library, they open the all episodes page where the addons find sources. "soon" are the ones of
+    // those with nothing out yet
     return `<label class="season-pick"><span class="sr">Season</span><select class="plain" id="seasonPick">${seasons.map((s) =>
       `<option value="${s}" ${s === cur ? "selected" : ""}>${s ? `Season ${s}` : "Extras"} (${n(s)} episode${n(s) === 1 ? "" : "s"})</option>`).join("")}${more.map((s) =>
-      `<option value="more${s}">Season ${s} (from addons)</option>`).join("")}</select></label>`;
+      `<option value="more${s}">Season ${s} (${soon.includes(s) ? "coming soon" : "from addons"})</option>`).join("")}</select></label>`;
   }
 
   // ---------------------------------------------------------- tiles
@@ -1477,6 +1478,14 @@
       playCont(c);
     }));
     app.querySelectorAll("[data-heroplay]").forEach((b) => (b.onclick = async () => {
+      // The hero is made from the catalogs now, so most slides are addon titles: a film plays straight from its sources, a show opens its
+      // page (that works out which episode to start)
+      const x = b.dataset.heroext ? heroes.find((h) => h.ext === b.dataset.heroext) : null;
+      if (x) {
+        if (x.kind === "movie") return playEpisode(x.imdb, null, "movie", { art: { background: x.background, logo: x.logo }, name: x.name });
+        location.hash = extHref(x);
+        return;
+      }
       const tok = splashUp(null, "", "Getting the file ready");
       const t = await api(`/api/title/${b.dataset.heroplay}`).catch((er) => { if (tok === PLAY_N) splashOff(); toast(er.message, 5000); return null; });
       if (!t || tok !== PLAY_N) return;
@@ -1565,7 +1574,7 @@
         <div class="hero-meta">${metaLine(t).map((m, j) => `<span class="${j ? "dot-sep" : ""}">${esc(m)}</span>`).join("")}</div>
         ${t.description ? `<p class="hero-desc">${esc(t.description)}</p>` : ""}
         <div class="actions">
-          <button class="btn primary" data-heroplay="${esc(t.id)}" ${tab}>${ic("play")} Play</button>
+          <button class="btn primary" data-heroplay="${esc(t.id || "")}" ${t.external ? `data-heroext="${esc(t.ext)}"` : ""} ${tab}>${ic("play")} Play</button>
           <a class="btn secondary glass-btn-lg" href="${link}" ${tab}>More Info</a>
         </div>
       </div></div>`;
@@ -1696,7 +1705,7 @@
         <select class="plain" id="sort" aria-label="Sort"><option value="added">Recently Added</option><option value="name">Name</option><option value="year">Newest</option><option value="old">Oldest</option><option value="rating">Rating</option></select>
         <select class="plain" id="decade" aria-label="Decade"><option value="">Any Year</option>${(first.decades || []).map((d) => `<option value="${d}">${d}s</option>`).join("")}</select>
         <select class="plain" id="minr" aria-label="Rating"><option value="">Any Rating</option><option value="6">6+ on IMDb</option><option value="7">7+ on IMDb</option><option value="8">8+ on IMDb</option></select>
-        ${first.has_ext ? `<select class="plain" id="src" aria-label="Where"><option value="">Library and Addons</option><option value="lib">In Your Library</option><option value="ext">From Addons</option></select>` : ""}
+        ${first.has_ext ? `<select class="plain" id="src" aria-label="Where"><option value="">All Titles</option><option value="lib">In Your Library</option></select>` : ""}
         <span class="secondary" id="count" style="font-size:15px"></span>
       </div>
       ${genres.length ? `<div class="chips" role="group" aria-label="Genres"><button class="chip on" data-g="" aria-pressed="true">All Genres</button>${genres.map((g) => `<button class="chip" data-g="${esc(g)}" aria-pressed="false">${esc(g)}</button>`).join("")}</div>` : ""}
@@ -2198,7 +2207,7 @@
       </section>
       <main class="page under-hero" style="padding-top:12px">
         ${t.kind === "series" ? `<section class="section" style="margin-top:0">
-          <div class="seasons">${seasonPick(seasons, curSeason, [...t.files, ...(t.missing || [])], t.pd_streams && t.imdb ? t.more_seasons || [] : [])}${offlineAvail() ? `<button class="btn secondary small" id="dlSeason" type="button">${ic("download")} Download season</button>` : ""}</div>
+          <div class="seasons">${seasonPick(seasons, curSeason, [...t.files, ...(t.missing || [])], t.pd_streams && t.imdb ? t.more_seasons || [] : [], t.upcoming_seasons || [])}${offlineAvail() ? `<button class="btn secondary small" id="dlSeason" type="button">${ic("download")} Download season</button>` : ""}</div>
           <div class="episodes" id="eps"></div>
           ${t.pd_streams ? `<a class="btn secondary small pd-more" href="#/discover/series/${encodeURIComponent(t.imdb)}?all=1">${ic("globe")} More Episodes</a>` : ""}</section>` : ""}
         ${t.kind === "movie" && t.files.length > 1 ? `<section class="section"><h2 class="section-title">Versions</h2><div class="versions">${t.files.map((f) => `
@@ -2399,7 +2408,7 @@
         return `<div class="ep"><button class="tile landscape ${v.progress && v.progress.watched ? "is-watched" : ""}" data-playep="${esc(v.id)}" aria-label="Play ${esc(epLabel(v.season, v.episode))} ${esc(v.name || "")}"><div class="art">${art}${pr != null ? `<div class="bar"><i style="width:${Math.min(100, pr * 100)}%"></i></div>` : ""}${v.progress && v.progress.watched ? `<span class="tile-check">${ic("check")}</span>` : ""}<span class="tile-play">${ic("play")}</span></div></button>
           <div class="ep-row"><div class="num">${esc(epLabel(v.season, v.episode))}</div>
             ${isAdmin() ? `<button class="ep-mark" data-saveep="${esc(v.id)}" aria-label="Save to Library" title="Save to Library">${ic("download")}</button>` : ""}</div>
-          <div class="cap">${esc(nice(v.name) || epLabel(v.season, v.episode))}</div>${v.overview ? `<div class="ov">${esc(v.overview)}</div>` : ""}</div>`;
+          <div class="cap">${esc(nice(v.name) || epLabel(v.season, v.episode))}</div>${v.upcoming ? `<div class="ov">${v.released ? `Comes out ${esc(new Date(v.released).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }))}` : "Not out yet"}</div>` : v.overview ? `<div class="ov">${esc(v.overview)}</div>` : ""}</div>`;
       }).join("");
       $$("[data-playep]").forEach((b) => (b.onclick = () => playEpisode(b.dataset.playep, t.videos.find((v) => v.id === b.dataset.playep), "series", { art: t && { background: t.background, logo: t.logo }, name: t && t.name })));
       $$("[data-saveep]").forEach((b) => (b.onclick = () => saveEpisode(b.dataset.saveep, t)));
@@ -4511,6 +4520,7 @@
       ${up ? `<section class="card span-12"><h3>Source Hosts</h3>
         <div class="note" style="margin:2px 0 10px">What the server asked other hosts for in the last hour. A host that says "too many requests" is left alone for as long as it asks.
           ${up.merged ? `${up.merged} identical request${up.merged === 1 ? " was" : "s were"} merged into one. ` : ""}${up.stale ? `${up.stale} time${up.stale === 1 ? "" : "s"} an older answer was used. ` : ""}${up.ips.length ? `Leaving from ${up.ips.length} addresses.` : "Leaving from one address (set OUTBOUND_IPS to spread it)."}</div>
+        ${up.banners ? `<div class="note" style="margin:0 0 10px">${up.banners.on ? `Titles without a banner picture are hidden from Home, browse and search: ${up.banners.dropped} left out since the server started, ${up.banners.missing} known without one and ${up.banners.with} with one.${up.banners.pending ? ` ${up.banners.pending} were still being checked.` : ""}${up.banners.errors ? ` ${up.banners.errors} checks couldn't reach the picture host (those titles stay).` : ""}` : "Titles without a banner picture are shown (HIDE_NO_BANNER=0)."}</div>` : ""}
         ${up.hosts.length ? `<div class="list">${up.hosts.map((h) => `<div class="li"><span class="grow"><b>${esc(h.host)}</b> <span class="secondary">${h.list} data, ${h.check} checks, ${h.play} video · ${h.open} open now, most at once ${h.peak}</span>
           ${h.last.length ? `<span class="addon-desc secondary">Said too many requests ${h.last.map((l) => `${l.ago < 90 ? l.ago + "s" : Math.round(l.ago / 60) + " min"} ago with ${l.open} open and ${l.recent} requests in the minute before`).join(", ")}</span>` : ""}</span>
           <span class="r">${h.wait ? `<span class="badge warn">Waiting ${h.wait}s</span>` : h.limited ? `<span class="badge warn">${h.limited} limited</span>` : `<span class="badge">Fine</span>`}</span></div>`).join("")}</div>` : `<div class="secondary">Nothing asked yet.</div>`}</section>` : ""}
