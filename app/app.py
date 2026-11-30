@@ -286,6 +286,8 @@ def migrate():
         d.q("ALTER TABLE channels ADD COLUMN lang TEXT")  # the languages a channel is in, like "eng" or "eng,fra" (iptv-org's database, or a guess from the name)
     if "relay" not in [r["name"] for r in d.q("PRAGMA table_info(iptv_lists)")]:
         d.q("ALTER TABLE iptv_lists ADD COLUMN relay INTEGER DEFAULT 0")  # 1 = its channels play through the UK server (UK_PROXY)
+    if "headers" not in [r["name"] for r in d.q("PRAGMA table_info(streams)")]:
+        d.q("ALTER TABLE streams ADD COLUMN headers TEXT")  # behaviorHints.proxyHeaders.request from the addon, sent when the server opens the source
     if "src_prio" not in [r["name"] for r in d.q("PRAGMA table_info(addons)")]:
         d.q("ALTER TABLE addons ADD COLUMN src_prio INTEGER DEFAULT 0")  # 1 = its sources are tried first, 2 next, and so on, 0 = normal
     if "profile_id" not in [r["name"] for r in d.q("PRAGMA table_info(sessions)")]:
@@ -6198,6 +6200,32 @@ async def fetch_json_now(url, timeout, old):
     return j
 
 
+def addon_error_text(e):
+    """A short plain reason an addon request failed, for the admin. Never the address, it can hold the addon's key"""
+    if isinstance(e, HTTPException):
+        return str(e.detail)
+    if isinstance(e, httpx.TimeoutException):
+        return "It took too long to answer"
+    if isinstance(e, (httpx.ConnectError, socket.gaierror)):
+        return "Couldn't connect to it"
+    if isinstance(e, httpx.HTTPError):
+        return f"The connection failed ({type(e).__name__})"
+    return str(e) or type(e).__name__
+
+
+async def fetch_manifest(url):
+    """The addon's manifest, checked to be one. Network failures come back as a clear 502 and not a server error"""
+    try:
+        j = await fetch_json(url, ttl=0)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't get the addon: {addon_error_text(e)}")
+    if not isinstance(j, dict) or not j.get("id") or not isinstance(j.get("resources"), list):
+        raise HTTPException(400, "That link didn't return a Stremio addon manifest")
+    return j
+
+
 def addon_base(url):
     url = str(url or "").strip()
     if url.startswith("stremio://"):
@@ -6269,6 +6297,8 @@ def manifest_summary(a):
             "uses": {"catalogs": bool(cats), "meta": "meta" in res, "subtitles": "subtitles" in res,
                      "events": bool(res & {"player", "library"}), "streams": "stream" in res},
             "configurable": bool((m.get("behaviorHints") or {}).get("configurable")),
+            # Stremio's Configure button opens /configure next to the manifest, the page the addon gives a new link on
+            "configure_url": a["base"] + "/configure" if (m.get("behaviorHints") or {}).get("configurable") or (m.get("behaviorHints") or {}).get("configurationRequired") else None,
             "config_required": bool((m.get("behaviorHints") or {}).get("configurationRequired")), "catalogs": cats}
 
 
@@ -6363,25 +6393,35 @@ def cat_timeout(c):
 
 async def refresh_catalogs():
     if CAT_STATE["refreshing"]:
+        # An addon installed or changed while a run is going is not in that run's list, so one more run follows it
+        CAT_STATE["again"] = True
         return
     CAT_STATE["refreshing"] = True
     try:
-        # A few at a time, so one slow addon (youtubio can take a minute) doesnt hold every other row up
-        gate = asyncio.Semaphore(4)
-
-        async def one(a, c):
-            u = catalog_url(a, c)
-            async with gate:
-                try:
-                    j = await fetch_json(u, ttl=3600, timeout=cat_timeout(c))
-                    CAT_ERR.pop(u, None) if (j.get("metas") if isinstance(j, dict) else None) else CAT_ERR.__setitem__(u, "The addon sent an empty list")
-                except Exception as e:
-                    CAT_ERR[u] = "Took too long to answer" if isinstance(e, httpx.TimeoutException) else f"Failed: {str(e)[:80] or type(e).__name__}"
-                    log.info("catalog %s/%s failed: %s", a["m"].get("name"), c.get("id"), e)
-        await asyncio.gather(*(one(a, c) for a, c in home_catalogs()))
-        await asyncio.to_thread(purge_notices)
+        CAT_STATE["again"] = False
+        await refresh_catalogs_once()
+        while CAT_STATE.get("again"):
+            CAT_STATE["again"] = False
+            await refresh_catalogs_once()
     finally:
         CAT_STATE["refreshing"] = False
+
+
+async def refresh_catalogs_once():
+    # A few at a time, so one slow addon (youtubio can take a minute) doesnt hold every other row up
+    gate = asyncio.Semaphore(4)
+
+    async def one(a, c):
+        u = catalog_url(a, c)
+        async with gate:
+            try:
+                j = await fetch_json(u, ttl=3600, timeout=cat_timeout(c))
+                CAT_ERR.pop(u, None) if (j.get("metas") if isinstance(j, dict) else None) else CAT_ERR.__setitem__(u, "The addon sent an empty list")
+            except Exception as e:
+                CAT_ERR[u] = "Took too long to answer" if isinstance(e, httpx.TimeoutException) else f"Failed: {addon_error_text(e)[:80]}"
+                log.info("catalog %s/%s failed: %s", a["m"].get("name"), c.get("id"), e)
+    await asyncio.gather(*(one(a, c) for a, c in home_catalogs()))
+    await asyncio.to_thread(purge_notices)
 
 
 async def catalog_worker():
@@ -6647,9 +6687,9 @@ async def addons_list(admin=Depends(require_admin)):
 async def addons_add(request: Request, admin=Depends(require_admin)):
     b = await json_obj(request)
     url, base = addon_base(b.get("url"))
-    j = await fetch_json(url, ttl=0)
-    if not isinstance(j, dict) or not j.get("id") or not isinstance(j.get("resources"), list):
-        raise HTTPException(400, "That link didn't return a Stremio addon manifest")
+    if db().q("SELECT 1 FROM addons WHERE url = ?", (url,)):
+        raise HTTPException(400, "That addon is already installed")
+    j = await fetch_manifest(url)
     if db().q("SELECT 1 FROM addons WHERE url = ?", (url,)):
         raise HTTPException(400, "That addon is already installed")
     db().q("INSERT INTO addons (url, manifest, enabled, hidden, added, updated) VALUES (?,?,?,?,?,?)",
@@ -6679,7 +6719,7 @@ async def addons_edit(aid: int, request: Request, admin=Depends(require_admin)):
     if "hidden" in b and isinstance(b["hidden"], list):
         db().q("UPDATE addons SET hidden = ? WHERE id = ?", (json.dumps([str(x)[:120] for x in b["hidden"]][:100]), aid))
     if b.get("refresh"):
-        j = await fetch_json(row[0]["url"], ttl=0)
+        j = await fetch_manifest(row[0]["url"])  # a broken answer keeps the manifest it had, it used to be saved over it
         db().q("UPDATE addons SET manifest = ?, updated = ? WHERE id = ?", (json.dumps(j), time.time(), aid))
     asyncio.create_task(refresh_catalogs())
     return {"ok": True}
@@ -6882,7 +6922,13 @@ def stream_row(sid):
     rows = db().q("SELECT * FROM streams WHERE id = ?", (sid,))
     if not rows:
         raise HTTPException(404, "That stream isn't known anymore, open the title again")
-    return dict(rows[0])
+    r = dict(rows[0])
+    if r.get("headers") and r["url"] not in SRC_HEADERS:
+        try:
+            set_src_headers(r["url"], json.loads(r["headers"]))
+        except ValueError:
+            pass
+    return r
 
 
 async def soon(aw, secs, default):
@@ -6965,7 +7011,7 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
             return a, [], "took too long to answer"
         except Exception as e:
             log.info("streams from %s failed: %s", a["m"].get("name"), e)
-            return a, [], "couldn't be reached" if isinstance(e, (httpx.ConnectError, socket.gaierror)) else "gave an error"
+            return a, [], "couldn't be reached" if isinstance(e, (httpx.ConnectError, socket.gaierror)) else f"gave an error ({addon_error_text(e)[:80]})"
 
     out, dropped, report = [], 0, []
     # Sources are the ones the addons send. TorBox copies are not a source of their own (what TorBox holds comes to the Storage Box through the
@@ -6995,6 +7041,13 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
                 rep_["other"].append("not a video file") if "not a video file" not in rep_["other"] else None
                 dropped += 1
                 continue
+            if urlparse(url).scheme not in ("http", "https") or not urlparse(url).hostname:
+                # A magnet, a relative path or some other scheme: the server can't open it, it used to fail later with a server error
+                dropped += 1
+                what = "magnet" if url.startswith("magnet:") else "not a web address"
+                if what not in rep_["other"]:
+                    rep_["other"].append(what)
+                continue
             if PLACEHOLDER_RE.search(urlparse(url).path):
                 rep_["error"] = rep_["error"] or str(st.get("title") or st.get("description") or "the addon sent an error")[:100]
                 continue  # an addon's own error (bad key and the like) comes as a stream with a video of a message
@@ -7009,9 +7062,11 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
             rep_["kept"] += 1
             sid = "s" + short_id(f"{kind}:{vid}:{url}")[:15]
             label = " ".join(str(x).strip() for x in (st.get("name"), st.get("title") or st.get("description")) if x)
-            db().q("INSERT OR REPLACE INTO streams VALUES (?,?,?,?,?,?,?,?,?,?)",
+            hdrs = proxy_headers(st)
+            set_src_headers(url, hdrs)
+            db().q("INSERT OR REPLACE INTO streams (id, url, kind, video_id, name, label, addon, poster, year, added, headers) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                    (sid, url, kind, vid, meta.get("name") or vid, label[:200], a["m"].get("name"), meta.get("poster"),
-                    str(meta.get("releaseInfo") or "")[:4], time.time()))
+                    str(meta.get("releaseInfo") or "")[:4], time.time(), json.dumps(hdrs) if hdrs else None))
             w = watch_row(p["id"], sid, "pos, dur, watched")
             out.append({"id": sid, **stream_facts(st, url, label), "addon": a["m"].get("name"),
                         "progress": dict(w[0]) if w else None, "_url": url, "_hash": find_hash(st, url)})
@@ -7384,9 +7439,43 @@ RESOLVED = {}  # source address -> (when, the address it led to)
 RESOLVED_SECS = 600
 
 
+# Headers an addon says its source needs (Stremio's behaviorHints.proxyHeaders.request, like a Referer or a User-Agent), by source address. The
+# server sends them whenever it opens that source. Kept in the streams table too, so they are back after a restart (stream_row puts them here)
+SRC_HEADERS = {}
+NO_PROXY_HDR = {"host", "range", "content-length", "connection", "transfer-encoding", "accept-encoding", "te", "upgrade", "proxy-authorization",
+                "proxy-connection", "keep-alive", "trailer"}
+
+
+def proxy_headers(st):
+    """The request headers a Stremio stream asks for, cleaned: only plain text names and values, no headers that control the connection itself"""
+    bh = st.get("behaviorHints") if isinstance(st.get("behaviorHints"), dict) else {}
+    ph = bh.get("proxyHeaders") if isinstance(bh.get("proxyHeaders"), dict) else {}
+    req = ph.get("request") if isinstance(ph.get("request"), dict) else {}
+    out = {}
+    for k, v in list(req.items())[:20]:
+        if not isinstance(k, str) or not isinstance(v, (str, int, float)) or isinstance(v, bool):
+            continue
+        v = str(v)
+        if k.lower() in NO_PROXY_HDR or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", k) or len(v) > 1024 or re.search(r"[\r\n\x00]", v):
+            continue
+        out[k] = v
+    return out
+
+
+def set_src_headers(url, hdrs):
+    if hdrs:
+        if len(SRC_HEADERS) > 5000:
+            SRC_HEADERS.clear()
+        SRC_HEADERS[url] = hdrs
+    else:
+        SRC_HEADERS.pop(url, None)
+
+
 async def pd_open(url, headers, kind="play", _again=True):
     """Opens a public domain video, following redirects but only ever to public domain hosts"""
     first_url = url
+    if SRC_HEADERS.get(first_url):
+        headers = {**SRC_HEADERS[first_url], **(headers or {})}  # the addon's headers, then Range and the like from the player
     cached = RESOLVED.get(first_url) if kind in ("play", "check") else None
     from_cache = bool(cached and time.time() - cached[0] < RESOLVED_SECS)
     if from_cache:
@@ -7686,6 +7775,8 @@ async def direct_link(r):
     led to. Nothing when it answers with the video itself, then it goes through the server as usual"""
     if not any(a["direct"] and a["m"].get("name") == r["addon"] for a in addon_rows()):
         return None
+    if r.get("headers") or SRC_HEADERS.get(r["url"]):
+        return None  # a browser can't send the headers the addon asked for, so this source always goes through the server
     hit = DIRECT_CACHE.get(r["id"])
     if hit and time.time() - hit[0] < 300:
         return hit[1]
