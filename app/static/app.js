@@ -3904,18 +3904,20 @@
     if (!box) return;
     let r;
     try { r = await api("/api/admin/devices"); } catch (e) { box.innerHTML = `<div class="err-note">${esc(e.message)}</div>`; return; }
-    const kind = (ua) => /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /CrKey|TV|Tizen|Web0S/.test(ua) ? "TV" : "Browser";
-    const pending = r.devices.filter((d) => d.status === "pending"), allowed = r.devices.filter((d) => d.status === "allowed");
+    const kind = (ua) => /KinoTV/.test(ua) ? "TV app" : /KinoAndroid/.test(ua) ? "Android app" : /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /CrKey|TV|Tizen|Web0S/.test(ua) ? "TV" : "Browser";
+    const pending = r.devices.filter((d) => d.status === "pending"), allowed = r.devices.filter((d) => d.status === "allowed"), denied = r.devices.filter((d) => d.status === "denied");
+    const rm = (d) => `<button class="round-btn sm" data-dev-rm="${d.id}" aria-label="Remove ${esc(d.name)}" title="Remove">${ic("trash")}</button>`;
     const row = (d) => `<div class="li dev"><span class="dev-code mono">${esc(d.code)}</span>
-      <span class="grow"><b>${esc(d.name || "Unnamed device")}</b>${d.this ? ` <span class="badge">This Device</span>` : ""}<span class="secondary">${esc(kind(d.ua || ""))} · ${d.status === "pending" ? `asked ${ago(d.created)}` : `last used ${ago(d.last_seen)}`}${d.ip ? ` · ${esc(d.ip)}` : ""}</span></span>
+      <span class="grow"><b>${esc(d.name || "Unnamed device")}</b>${d.this ? ` <span class="badge">This Device</span>` : ""}<span class="secondary">${esc(kind(d.ua || ""))} · ${d.status === "allowed" ? `last used ${ago(d.last_seen)}` : `asked ${ago(d.created)}`}${d.ip ? ` · ${esc(d.ip)}` : ""}</span></span>
       ${d.status === "pending" ? `<button class="btn primary small" data-dev-ok="${d.id}">Allow</button><button class="btn secondary small" data-dev-no="${d.id}">Deny</button>`
-        : `<button class="round-btn sm" data-dev-rm="${d.id}" aria-label="Remove ${esc(d.name)}" title="Remove">${ic("trash")}</button>`}</div>`;
+        : d.status === "denied" ? `<button class="btn secondary small" data-dev-ok="${d.id}">Allow</button>${rm(d)}` : rm(d)}</div>`;
     const badge = $("#devBadge");
     if (badge) { badge.textContent = pending.length ? `${pending.length} waiting` : ""; badge.hidden = !pending.length; }
     box.innerHTML = `
-      <p class="secondary set-hint">A device on this list can open Kino from any network, like a phone on mobile data or a laptop on holiday. Open Kino on the device, tap Ask for Access, then allow it here or type the code it shows.</p>
+      <p class="secondary set-hint">A device on this list can open Kino from any network, like a phone on mobile data or a laptop on holiday. Open Kino on the device, press Ask for Access, then allow it here or type the code it shows.</p>
       ${pending.length ? `<h3 class="sr-sub">Waiting for You</h3><div class="list">${pending.map(row).join("")}</div>` : ""}
       ${allowed.length ? listFold("devList", `Allowed Devices (${allowed.length})`, `<div class="list">${allowed.map(row).join("")}</div>`) : `<p class="secondary sr-empty">No devices yet, networks are the only way in right now.</p>`}
+      ${denied.length ? listFold("devDenied", `Turned Down (${denied.length})`, `<div class="list">${denied.map(row).join("")}</div>`) : ""}
       <form class="ip-form" id="devForm">
         <input id="devCode" placeholder="Code, like K7F-29Q" maxlength="8" required spellcheck="false" autocapitalize="characters" class="mono">
         <input id="devName" placeholder="Name, like Mum's iPad" maxlength="40">

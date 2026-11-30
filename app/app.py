@@ -355,8 +355,24 @@ def check_pw(pw, stored):
         return False
 
 
+# Admin passwords get the stronger setting OWASP asks for (128 MiB, about 0.3 s). Older hashes made with 2**14 still work and are
+# upgraded the next time the admin signs in. Profile codes keep the default, their limit is the wrong code counter
+ADMIN_SCRYPT_N = 2**17
+ADMIN_HASHING = asyncio.Semaphore(2)  # at most 2 admin hashes at once, so a burst of sign in tries can't use up the memory
+# Passwords that must never guard a real Kino. adminpassword123 is the test admin, test setups only. In production (COOKIE_SECURE=1)
+# signing in with one of these is refused, and Kino warns at start if an admin still has one
+KNOWN_ADMIN_DEFAULTS = ("adminpassword123", "adminpassword", "admin", "administrator", "password", "changeme", "kino", "kinoadmin")
+
+
+def hash_n(stored):
+    try:
+        return int(str(stored).split("$")[1])
+    except (IndexError, ValueError):
+        return 0
+
+
 # Used when the username dosent exist so the response takes the same time and you cant guess usernames
-DUMMY_HASH = hash_pw(secrets.token_hex(8))
+DUMMY_HASH = hash_pw(secrets.token_hex(8), ADMIN_SCRYPT_N)
 FAILS = {}  # ip -> times of failed logins
 
 
@@ -1595,6 +1611,7 @@ async def lifespan(app):
     await asyncio.to_thread(write_deleted_json)  # Keeps the sync's copy of what was deleted in step with the database
     if len(env("KINO_SECRET", "").strip()) < 16:
         log.warning("KINO_SECRET is missing or under 16 chars, using the generated one in %s, set a proper one in /etc/kino/kino.env", DATA_DIR / "secret.key")
+    asyncio.create_task(asyncio.to_thread(warn_default_admins))
     shutil.rmtree(HLS_DIR, ignore_errors=True)
     HLS_DIR.mkdir(parents=True, exist_ok=True)
     SUBS_DIR.mkdir(parents=True, exist_ok=True)
@@ -2368,7 +2385,8 @@ async def admin_login(request: Request):
     user = str(body.get("username", "")).strip().lower()[:64]
     pw = str(body.get("password", ""))[:256]
     rows = db().q("SELECT pw FROM users WHERE username = ? AND role = 'admin'", (user,))
-    ok = await asyncio.to_thread(check_pw, pw, rows[0]["pw"] if rows else DUMMY_HASH)
+    async with ADMIN_HASHING:
+        ok = await asyncio.to_thread(check_pw, pw, rows[0]["pw"] if rows else DUMMY_HASH)
     if not rows or not ok:
         FAILS.setdefault(ip, deque()).append(time.time())
         FAILS.setdefault("*", deque()).append(time.time())
@@ -2376,6 +2394,15 @@ async def admin_login(request: Request):
         log.warning("kino login failed user=%s ip=%s", re.sub(r"\s", "_", logsafe(user))[:64], ip)
         raise HTTPException(401, "That username and password don't match")
     FAILS.pop(ip, None)
+    if COOKIE_SECURE and (pw.lower() in KNOWN_ADMIN_DEFAULTS or pw.lower() in COMMON_PW):
+        log.warning("kino admin %s tried to sign in with a default password, refused", re.sub(r"\s", "_", logsafe(user))[:64])
+        raise HTTPException(403, "This admin password is a default one, so it isn't allowed. Set a new one on the server: "
+                                 f"sudo -u kino /opt/kino/venv/bin/python /opt/kino/app.py passwd {user}")
+    if hash_n(rows[0]["pw"]) < ADMIN_SCRYPT_N:
+        # An older, lighter hash: swapped for the stronger one now that the password is known to be right
+        async with ADMIN_HASHING:
+            new_hash = await asyncio.to_thread(hash_pw, pw, ADMIN_SCRYPT_N)
+        db().q("UPDATE users SET pw = ? WHERE username = ?", (new_hash, user))
     tok = secrets.token_urlsafe(32)
     exp = time.time() + ADMIN_IDLE_HOURS * 3600
     prof = cookie_profile(request)
@@ -2386,6 +2413,17 @@ async def admin_login(request: Request):
     resp = JSONResponse({"ok": True, "admin": user})
     set_cookie(resp, "kino_admin", tok, SESSION_DAYS * 86400)
     return resp
+
+
+def warn_default_admins():
+    """Runs once at start: says in the log when an admin still has a default password (never which one). Signing in with it is refused in production"""
+    try:
+        for r in db().q("SELECT username, pw FROM users WHERE role = 'admin'"):
+            if any(check_pw(d, r["pw"]) for d in KNOWN_ADMIN_DEFAULTS):
+                log.warning("kino admin %s still has a default password%s. Change it: sudo -u kino /opt/kino/venv/bin/python /opt/kino/app.py passwd %s",
+                            logsafe(r["username"]), ", signing in with it is refused" if COOKIE_SECURE else "", logsafe(r["username"]))
+    except Exception as e:
+        log.warning("kino could not check the admin passwords: %s", type(e).__name__)
 
 
 @app.get("/api/admin/sessions")
@@ -8397,31 +8435,37 @@ GATE_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta 
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml"><link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png"><link rel="apple-touch-icon" href="/static/icon-180.png">
 <link rel="stylesheet" href="/static/app.css?v=__V__"></head><body class="gate-body"><main class="gate" id="gate">
 <div class="gate-card glass-card"><div class="gate-mark">__WORDMARK__</div>
-<div class="gate-tabs" role="tablist"><button type="button" role="tab" id="tabIn" aria-selected="true">Sign In</button><button type="button" role="tab" id="tabUp" aria-selected="false">Create Account</button></div>
-<section id="paneIn"><p class="secondary">Use the email and password you chose when you signed up.</p>
-<form id="signForm" class="gate-form"><input id="gateEmail" type="email" autocomplete="username" maxlength="200" placeholder="Email" required>
-<input id="gatePw" type="password" autocomplete="current-password" maxlength="200" placeholder="Password" required>
+<section id="paneDev" aria-labelledby="devTitle"><h1 id="devTitle">New Device</h1>
+<p class="secondary" id="devLead">The admin allows each device once. After that, Kino opens here on any network.</p>
+<div class="gate-code" id="gateCode" role="text" aria-label="This device's code">···-···</div>
+<form id="gateForm" class="gate-form"><label class="sr" for="gateName">Device name</label>
+<input id="gateName" maxlength="40" autocomplete="off" placeholder="Device name, like Mum's iPad">
+<button class="btn primary" id="askBtn" type="submit">Ask for Access</button></form>
+<p class="note" id="gateMsg" role="status" aria-live="polite"></p>
+<button class="btn secondary gate-alt" id="showSign" type="button">Sign In with Email</button></section>
+<section id="paneIn" hidden aria-labelledby="inTitle"><h1 id="inTitle">Sign In with Email</h1>
+<p class="secondary">For people with a Kino account.</p>
+<form id="signForm" class="gate-form"><label class="sr" for="gateEmail">Email</label><input id="gateEmail" type="email" autocomplete="username" maxlength="200" placeholder="Email" required>
+<label class="sr" for="gatePw">Password</label><input id="gatePw" type="password" autocomplete="current-password" maxlength="200" placeholder="Password" required>
 <button class="btn primary" type="submit">Sign In</button></form>
-<p class="note" id="signMsg"></p><button class="link-btn" id="forgotBtn" type="button">Forgot your password?</button></section>
-<section id="paneUp" hidden><div id="upForm"><p class="secondary">Ask to join. You confirm your email with a code, then somebody approves you.</p>
-<form id="upFormEl" class="gate-form" autocomplete="on"><input id="upName" maxlength="40" autocomplete="name" placeholder="Your name" required>
-<input id="upEmail" type="email" maxlength="200" autocomplete="email" placeholder="Email" required>
-<input id="upPw" type="password" maxlength="200" autocomplete="new-password" placeholder="Password (10 characters or more)" required>
-<input id="upPw2" type="password" maxlength="200" autocomplete="new-password" placeholder="Same password again" required>
+<p class="note" id="signMsg" role="status" aria-live="polite"></p><button class="link-btn" id="forgotBtn" type="button">Forgot your password?</button>
+<button class="link-btn" id="showUp" type="button" hidden>Create an Account</button>
+<button class="btn secondary gate-alt" id="backDev" type="button">Use a Device Code Instead</button></section>
+<section id="paneUp" hidden aria-labelledby="upTitle"><div id="upForm"><h1 id="upTitle">Create an Account</h1><p class="secondary">You confirm your email with a code, then somebody approves you.</p>
+<form id="upFormEl" class="gate-form" autocomplete="on"><label class="sr" for="upName">Your name</label><input id="upName" maxlength="40" autocomplete="name" placeholder="Your name" required>
+<label class="sr" for="upEmail">Email</label><input id="upEmail" type="email" maxlength="200" autocomplete="email" placeholder="Email" required>
+<label class="sr" for="upPw">Password</label><input id="upPw" type="password" maxlength="200" autocomplete="new-password" placeholder="Password (10 characters or more)" required>
+<label class="sr" for="upPw2">Same password again</label><input id="upPw2" type="password" maxlength="200" autocomplete="new-password" placeholder="Same password again" required>
 <input id="upWebsite" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;height:0;width:0;opacity:0">
 <div class="pw-meter" id="pwMeter" aria-live="polite"></div>
-<button class="btn primary" type="submit">Send Me a Code</button></form><p class="note" id="upMsg"></p></div>
+<button class="btn primary" type="submit">Send Me a Code</button></form><p class="note" id="upMsg" role="status" aria-live="polite"></p></div>
 <div id="upCode" hidden><p class="secondary">We sent a 6 digit code to <b id="upTo"></b>. Type it here.</p>
-<form id="codeForm" class="gate-form"><input id="upCodeIn" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 digit code" required style="text-align:center;letter-spacing:0.4em;font-size:22px">
-<button class="btn primary" type="submit">Confirm</button></form><p class="note" id="codeMsg"></p>
+<form id="codeForm" class="gate-form"><label class="sr" for="upCodeIn">6 digit code</label><input id="upCodeIn" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 digit code" required style="text-align:center;letter-spacing:0.4em;font-size:22px">
+<button class="btn primary" type="submit">Confirm</button></form><p class="note" id="codeMsg" role="status" aria-live="polite"></p>
 <button class="link-btn" id="resendBtn" type="button">Send a new code</button></div>
-<div id="upWait" hidden><h1>You're on the list</h1><p class="secondary">Your email is confirmed. Somebody has been asked to approve you, and you'll get an email as soon as they do. You can close this page.</p></div></section>
-<details class="gate-old"><summary>Ask for access with a device code instead</summary>
-<p class="secondary">Kino also opens on devices the admin has approved. Give the admin this code.</p>
-<div class="gate-code" id="gateCode">···-···</div>
-<form id="gateForm" class="gate-form"><input id="gateName" maxlength="40" placeholder="Name this device, like Mum's iPad" required>
-<button class="btn secondary" type="submit">Ask for Access</button></form>
-<p class="note" id="gateMsg"></p></details></div></main><script src="/static/gate.js?v=__V__"></script></body></html>"""
+<div id="upWait" hidden><h1>You're on the List</h1><p class="secondary">Your email is confirmed. Somebody has been asked to approve you, and you'll get an email as soon as they do. You can close this page.</p></div>
+<button class="btn secondary gate-alt" id="upBack" type="button">Back</button></section>
+</div></main><script src="/static/gate.js?v=__V__"></script></body></html>"""
 GATE_WORDMARK = (Path(__file__).with_name("static") / "wordmark.svg").read_text()
 
 # ---- the install page for tvs
@@ -8448,14 +8492,31 @@ async def gate_page():
     return Response(GATE_HTML.replace("__V__", STATIC_VERSION["v"]).replace("__WORDMARK__", GATE_WORDMARK), media_type="text/html", headers={"Cache-Control": "no-store"})
 
 
+def device_hint(ua):
+    """A name for a new device from its user agent, so nobody has to type one with a TV remote. The admin can rename it"""
+    ua = str(ua or "")
+    for rx, name in ((r"KinoTV", "Android TV"), (r"KinoAndroid", "Android app"), (r"iPhone", "iPhone"), (r"iPad", "iPad"),
+                     (r"Android", "Android phone"), (r"Electron|KinoDesktop", "Mac app"), (r"Macintosh", "Mac"), (r"Windows", "Windows PC"),
+                     (r"CrOS", "Chromebook"), (r"Linux", "Computer")):
+        if re.search(rx, ua):
+            return name
+    return "New device"
+
+
+GATE_PENDING_PER_IP = 3   # waiting devices one address can have, so one visitor can't fill the whole list
+GATE_PENDING_MAX = 30     # and in total
+
+
 @app.get("/api/gate/status")
 async def gate_status(request: Request):
+    # signup: the Create Account form only works when Kino can send email, otherwise the code never arrives
+    extra = {"name_hint": device_hint(request.headers.get("user-agent")), "signup": signup_open() and mail_ready()}
     t = device_token(request)
     if not t:
-        return {"code": None, "status": "none", "allowed": access_ok(request)}
+        return {"code": None, "status": "none", "allowed": access_ok(request), **extra}
     row = db().q("SELECT status, name FROM devices WHERE id = ?", (device_key(t),))
     return {"code": device_code(t), "status": row[0]["status"] if row else "none", "name": row[0]["name"] if row else None,
-            "allowed": access_ok(request)}
+            "allowed": access_ok(request), **extra}
 
 
 @app.post("/api/gate/request")
@@ -8464,16 +8525,23 @@ async def gate_request(request: Request):
     if not t:
         raise HTTPException(400, "Reload the page and try again")
     b = await json_obj(request)
-    name = re.sub(r"\s+", " ", str(b.get("name") or "")).strip()[:40] or "Unnamed device"
+    name = re.sub(r"\s+", " ", str(b.get("name") or "")).strip()[:40] or device_hint(request.headers.get("user-agent"))
+    ip = client_ip(request)
     db().q("DELETE FROM devices WHERE status = 'pending' AND created < ?", (time.time() - 7 * 86400,))
-    if db().q("SELECT COUNT(*) AS n FROM devices WHERE status = 'pending'")[0]["n"] >= 30:
-        raise HTTPException(429, "Too many devices are waiting, ask the admin to clear them")
     row = db().q("SELECT status FROM devices WHERE id = ?", (device_key(t),))
     if row and row[0]["status"] in ("allowed", "denied"):
         return {"ok": True, "status": row[0]["status"]}
-    db().q("INSERT OR REPLACE INTO devices VALUES (?,?,?,?,?,?,?,?)", (device_key(t), device_code(t), name,
-           request.headers.get("user-agent", "")[:200], client_ip(request), "pending", time.time(), time.time()))
-    log.info("kino device %s asked for access as %s from %s", device_code(t), name, client_ip(request))
+    if row:
+        # Already waiting: asking again only changes the name, it doesn't count again
+        db().q("UPDATE devices SET name = ?, ua = ?, ip = ?, last_seen = ? WHERE id = ?", (name, request.headers.get("user-agent", "")[:200], ip, time.time(), device_key(t)))
+        return {"ok": True, "status": "pending"}
+    if db().q("SELECT COUNT(*) AS n FROM devices WHERE status = 'pending' AND ip = ?", (ip,))[0]["n"] >= GATE_PENDING_PER_IP:
+        raise HTTPException(429, "A few devices on this network are already waiting. Ask the admin to allow or remove those first")
+    if db().q("SELECT COUNT(*) AS n FROM devices WHERE status = 'pending'")[0]["n"] >= GATE_PENDING_MAX:
+        raise HTTPException(429, "Too many devices are waiting, ask the admin to clear them")
+    db().q("INSERT INTO devices VALUES (?,?,?,?,?,?,?,?)", (device_key(t), device_code(t), name,
+           request.headers.get("user-agent", "")[:200], ip, "pending", time.time(), time.time()))
+    log.info("kino device %s asked for access as %s from %s", device_code(t), logsafe(name), ip)
     return {"ok": True, "status": "pending"}
 
 
@@ -8503,11 +8571,10 @@ async def devices_approve(request: Request, admin=Depends(require_admin)):
         db().q("INSERT OR REPLACE INTO devices VALUES (?,?,?,?,?,?,?,?)", (device_key(t), device_code(t), name or "This device",
                request.headers.get("user-agent", "")[:200], client_ip(request), "allowed", time.time(), time.time()))
         return {"ok": True}
-    code = re.sub(r"[^A-Z0-9]", "", str(b.get("code") or "").upper())
-    code = f"{code[:3]}-{code[3:6]}"
+    code = norm_device_code(b.get("code"))
     row = db().q("SELECT id FROM devices WHERE code = ?", (code,))
     if not row:
-        raise HTTPException(404, "No device with that code has asked for access yet. Open Kino on it and tap Ask for Access first")
+        raise HTTPException(404, "No device with that code has asked yet. Open Kino on it and press Ask for Access first")
     db().q("UPDATE devices SET status = 'allowed', name = COALESCE(NULLIF(?, ''), name) WHERE id = ?", (name, row[0]["id"]))
     log.info("kino device %s allowed by %s", code, admin)
     return {"ok": True}
@@ -10575,6 +10642,9 @@ async def signup_start(request: Request):
     b = await json_obj(request)
     if not signup_open():
         raise HTTPException(403, "Sign up is closed, ask for an invite")
+    if not mail_ready():
+        # Without a mail server the code would never arrive, so the person would wait for nothing
+        raise HTTPException(503, "Kino can't send email right now, so accounts can't be made. Use the device code instead")
     if str(b.get("website") or ""):
         return {"ok": True, "step": "code"}  # a hidden field only a program fills in
     name = re.sub(r"\s+", " ", str(b.get("name") or "")).strip()
@@ -12461,18 +12531,56 @@ async def live_admin_remove(lid: int, admin=Depends(require_admin)):
 
 # ---------------------------------------------------------------- cli for admin accounts
 
+def norm_device_code(code):
+    c = re.sub(r"[^A-Z0-9]", "", str(code or "").upper())
+    return f"{c[:3]}-{c[3:6]}"
+
+
+def cli_devices(args):
+    """Device recovery on the server: list them, allow one by its code, or remove one. Works while Kino is running"""
+    d = db()
+    if args.cmd == "devices":
+        for r in d.q("SELECT code, name, status, ip, last_seen FROM devices ORDER BY status, last_seen DESC"):
+            seen = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["last_seen"])) if r["last_seen"] else "-"
+            print(f"{r['code']:8} {r['status']:8} {seen:16} {r['ip'] or '-':40} {r['name'] or ''}")
+        return
+    code = norm_device_code(args.code)
+    row = d.q("SELECT id, status FROM devices WHERE code = ?", (code,))
+    if not row:
+        sys.exit(f"No device with code {code}. Open Kino on it and press Ask for Access first")
+    if args.cmd == "allow-device":
+        d.q("UPDATE devices SET status = 'allowed', name = COALESCE(NULLIF(?, ''), name) WHERE id = ?", (str(args.name).strip()[:40], row[0]["id"]))
+        log.info("kino device %s allowed on the server", code)
+        print(f"Allowed {code}")
+    else:
+        d.q("DELETE FROM devices WHERE id = ?", (row[0]["id"],))
+        log.info("kino device %s removed on the server", code)
+        print(f"Removed {code}")
+
+
 def cli():
     ap = argparse.ArgumentParser(description="kino admin accounts")
     sp = ap.add_subparsers(dest="cmd", required=True)
     a = sp.add_parser("adduser")
     a.add_argument("name")
     a.add_argument("--role", choices=["admin"], default="admin")
-    sp.add_parser("passwd").add_argument("name")
+    a.add_argument("--password-stdin", action="store_true", help="read the password from the first line of stdin instead of asking")
+    pw_ = sp.add_parser("passwd")
+    pw_.add_argument("name")
+    pw_.add_argument("--password-stdin", action="store_true", help="read the password from the first line of stdin instead of asking")
     sp.add_parser("deluser").add_argument("name")
     sp.add_parser("users")
     sp.add_parser("backup")
     sp.add_parser("restore").add_argument("file")
+    # Recovery when no signed in device can reach Settings (see docs/auth.md)
+    sp.add_parser("devices", help="list devices and their codes")
+    ad = sp.add_parser("allow-device", help="allow a device by the code on its screen")
+    ad.add_argument("code")
+    ad.add_argument("--name", default="")
+    sp.add_parser("remove-device", help="take a device's access away").add_argument("code")
     args = ap.parse_args()
+    if args.cmd in ("devices", "allow-device", "remove-device"):
+        return cli_devices(args)
     if args.cmd == "restore":
         # Kino has to be stopped first, otherwise it would keep writing to the old database
         if subprocess.run(["systemctl", "is-active", "--quiet", "kino"], stderr=subprocess.DEVNULL).returncode == 0:
@@ -12483,11 +12591,25 @@ def cli():
     d = db()
     name = getattr(args, "name", "").strip().lower()
 
+    def admin_pw_problem(pw):
+        if len(pw) < 12:
+            return "Too short, use at least 12 characters"
+        if COOKIE_SECURE and pw.lower() in KNOWN_ADMIN_DEFAULTS:
+            return "That's a default password, pick your own"
+        return pw_weak(pw, "", name)
+
     def ask():
+        if getattr(args, "password_stdin", False):
+            pw = sys.stdin.readline().rstrip("\r\n")
+            why = admin_pw_problem(pw)
+            if why:
+                sys.exit(why)
+            return pw
         while True:
             pw = getpass.getpass("Password (12+ characters): ")
-            if len(pw) < 12:
-                print("Too short, use at least 12 characters")
+            why = admin_pw_problem(pw)
+            if why:
+                print(why)
                 continue
             if pw != getpass.getpass("Same again: "):
                 print("They didn't match, try again")
@@ -12497,12 +12619,12 @@ def cli():
     if args.cmd == "adduser":
         if d.q("SELECT 1 FROM users WHERE username = ?", (name,)):
             sys.exit("That user already exists, use passwd to change the password")
-        d.q("INSERT INTO users VALUES (?,?,?,?)", (name, hash_pw(ask()), "admin", time.time()))
+        d.q("INSERT INTO users VALUES (?,?,?,?)", (name, hash_pw(ask(), ADMIN_SCRYPT_N), "admin", time.time()))
         print(f"Added {name} as admin")
     elif args.cmd == "passwd":
         if not d.q("SELECT 1 FROM users WHERE username = ?", (name,)):
             sys.exit("No user with that name")
-        d.q("UPDATE users SET pw = ? WHERE username = ?", (hash_pw(ask()), name))
+        d.q("UPDATE users SET pw = ? WHERE username = ?", (hash_pw(ask(), ADMIN_SCRYPT_N), name))
         d.q("DELETE FROM sessions WHERE username = ?", (name,))
         print(f"Password changed, {name} is signed out everywhere")
     elif args.cmd == "deluser":
