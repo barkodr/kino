@@ -2126,6 +2126,8 @@ body.with-side .page { padding-right: max(var(--gutter), env(safe-area-inset-rig
 
 /* The storage and mount notices scroll away with the page. Fixed, they sat on top of rows and posters the whole time */
 .banner { position: absolute; }
+/* it always sits on the dark hero, so its link stays white in light mode too (it went black on dark red) */
+.banner.warn b { color: #fff; }
 
 /* A wrapped facts line (Movie, 2021, Drama ...) started its new line with a lone dot. Every item has its dot in front
    and the line is pulled left by one dot, so the dot at the start of each line falls outside and is clipped away */
@@ -2148,6 +2150,10 @@ body.with-side .page { padding-right: max(var(--gutter), env(safe-area-inset-rig
 /* A shelf the server sends with nothing in it (Recently Added when everything new is already in other rows) showed
    just its title over a blank gap. It is left out. The server still sends it, that is for whoever builds the rows */
 .shelf:has(> .row:empty) { display: none; }
+
+/* "0:07 left" under the progress bar sits where the title page artwork fades into the page. In light mode that is
+   white, and the grey hero text nearly vanished. It gets the same shadow and colour as the facts line above it */
+.detail-hero .note { color: rgba(255, 255, 255, 0.88); font-weight: 500; text-shadow: 0 1px 10px rgba(0, 0, 0, 0.8), 0 0 3px rgba(0, 0, 0, 0.6); }
 
 /* Sync page: the card is one column when there is no poster to show */
 .now-card:not(:has(> .post)) { grid-template-columns: 1fr; }
