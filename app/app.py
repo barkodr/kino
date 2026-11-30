@@ -5040,9 +5040,14 @@ MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".m
         ".webm": "video/webm", ".avi": "video/x-msvideo", ".ts": "video/mp2t", ".wmv": "video/x-ms-wmv"}
 
 
-def range_response(path, request, download_name=None):
+async def range_response(path, request, download_name=None):
     t0 = time.time()
-    size = os.path.getsize(path)
+    # The size lookup goes to the Storage Box. Done here on the event loop, a slow or frozen sshfs stopped every other
+    # request in Kino until it answered, so it runs on the media threads and gives up after a while
+    try:
+        size = await asyncio.wait_for(asyncio.wrap_future(MEDIA_POOL.submit(os.path.getsize, path)), 30)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "The Storage Box isn't answering right now, try again in a minute")
     if time.time() - t0 > 1:
         # Just looking the file up took over a second, the Storage Box (sshfs) is struggling right now
         playlog("slow_storage", None, "library", ua_platform(request.headers.get("user-agent")), None, time.time() - t0, {"file": Path(path).name[:80]})
@@ -5137,7 +5142,7 @@ async def read_ahead(path, start, end):
 async def stream_direct(fid: str, request: Request, p=Depends(current_profile)):
     f = file_or_404(fid)
     kids_block_file(p, f)
-    return count_direct(range_response(f["path"], request))
+    return count_direct(await range_response(f["path"], request))
 
 
 def count_direct(r):
@@ -5155,7 +5160,7 @@ async def download(fid: str, u: str, exp: int, sig: str, request: Request):
     if not ip_allowed(client_ip(request)):
         raise HTTPException(403, "This network isn't on the allow list")
     f = file_or_404(fid)
-    return count_direct(range_response(f["path"], request, download_name=f["name"] if request.query_params.get("save") else None))
+    return count_direct(await range_response(f["path"], request, download_name=f["name"] if request.query_params.get("save") else None))
 
 
 @app.post("/api/play/{fid}")
@@ -5441,7 +5446,7 @@ async def subtitles(fid: str, sub_id: str, p=Depends(current_profile)):
         s = next((s for s in f["ext_subs"] if s["id"] == sub_id), None)
         if not s:
             raise HTTPException(404, "Subtitle not found")
-        raw = Path(s["path"]).read_bytes()
+        raw = await asyncio.wrap_future(MEDIA_POOL.submit(Path(s["path"]).read_bytes))  # off the event loop, it is on the Storage Box too
         txt = raw.decode("utf-8-sig", errors="ignore")
         if "�" in txt or not txt.strip():
             txt = raw.decode("latin-1")
@@ -8389,7 +8394,7 @@ async def ext_play(fid: str, name: str, request: Request):
         raise HTTPException(403, "This link ran out or was made for another device, open it from Kino again")
     if fid.startswith("s"):
         return await stream_proxy(stream_row(fid), request)
-    return range_response(file_or_404(fid)["path"], request)
+    return await range_response(file_or_404(fid)["path"], request)
 
 
 GATE_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9929,7 +9934,7 @@ async def offline_file(jid: str, request: Request, p=Depends(current_profile)):
     f = OFFLINE_DIR / f"{jid}.mp4"
     if r["state"] != "done" or not f.exists():
         raise HTTPException(409, "That copy isn't ready yet")
-    return range_response(str(f), request)
+    return await range_response(str(f), request)
 
 
 @app.get("/api/offline/sub/{jid}/{n}")
@@ -12094,7 +12099,7 @@ async def rec_file(rid: int, request: Request, p=Depends(current_profile)):
     r = db().q("SELECT * FROM recordings WHERE id = ?", (rid,))
     if not r or not r[0]["path"] or not Path(r[0]["path"]).exists() or p.get("kids"):
         raise HTTPException(404, "That recording isn't there anymore")
-    return range_response(r[0]["path"], request, download_name=Path(r[0]["path"]).name if request.query_params.get("save") else None)
+    return await range_response(r[0]["path"], request, download_name=Path(r[0]["path"]).name if request.query_params.get("save") else None)
 
 
 @app.post("/api/live/{cid}/bad")
