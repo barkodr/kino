@@ -2106,7 +2106,10 @@ async def profile_update(request: Request, p=Depends(current_profile)):
     image = clean_image(b.get("image", p.get("image"))) if not p.get("members") else ""
     folder = clean_folder(b.get("folder", p.get("folder")))
     prefs = dict(p["prefs"])
-    for k, v in (b.get("prefs") or {}).items():
+    sent = b.get("prefs")
+    if sent is not None and not isinstance(sent, dict):
+        raise HTTPException(400, "prefs has to be an object")
+    for k, v in (sent or {}).items():
         if k in ("audio_lang", "sub_lang"):
             prefs[k] = str(v or "")[:30]
         elif k == "sub_size" and v in ("s", "m", "l", "xl"):

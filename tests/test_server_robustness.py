@@ -115,6 +115,15 @@ def test_odd_ids_are_a_client_error_not_a_crash(fid, path, body):
     assert 400 <= asyncio.run(go()) < 500
 
 
+def test_profile_prefs_that_are_not_an_object_are_a_400(fid):
+    async def go():
+        c = await client()
+        r = await c.put("/api/profile", json={"prefs": "str"})
+        await c.aclose()
+        return r.status_code
+    assert 400 <= asyncio.run(go()) < 500
+
+
 def load_watchdog(tmp_path):
     spec = importlib.util.spec_from_file_location("kino_watchdog", Path(__file__).resolve().parent.parent / "deploy" / "kino-watchdog.py")
     w = importlib.util.module_from_spec(spec)
