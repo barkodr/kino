@@ -942,6 +942,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     }
 
     // Asks the server for a converted stream from a point in the film, its ready once the first bit is made
+    private int hlsSeq;
+    private boolean hlsPending;
     private void startHls(double at) { startHls(at, vtTried); }
 
     // vt: the picture is converted whatever the server would pick (the copied one showed nothing). caps: what this device decodes (5.4), an older
@@ -951,6 +953,11 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         triedHls = true;
         if (vt) vtTried = true;
         stopSession();
+        // Only the newest ask counts: a second one while the first is on its way (a no picture switch and an error from the file it replaces)
+        // used to have the server stop the first, and that first one then closed the player with "a newer start took over"
+        final int seq = ++hlsSeq;
+        hlsPending = true;
+        if (eng != null) eng.pause();
         if (!vt || !SWITCHING.equals(lastStepText())) startStep("Kino is converting it for this TV", at > 1 ? "from " + clock(at) : null);
         armStartStall(QUIET_MS);
         new Thread(() -> {
@@ -960,7 +967,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                 if (vt) body.put("vt", true);
                 JSONObject r = new JSONObject(post("/api/play/" + Uri.encode(fid), body.toString()));
                 runOnUiThread(() -> {
-                    if (isFinishing()) { stopSession(r.optString("sid")); return; }
+                    if (isFinishing() || seq != hlsSeq) { stopSession(r.optString("sid")); return; }
+                    hlsPending = false;
                     sid = r.optString("sid");
                     offset = r.optDouble("offset", at);
                     decision = r.optString("decision", vt ? "transcode" : "copy");
@@ -973,7 +981,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                     if (speed != 1f) eng.speed(speed);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> { if (!isFinishing()) startFailed(message(e)); });
+                runOnUiThread(() -> { if (!isFinishing() && seq == hlsSeq) { hlsPending = false; startFailed(message(e)); } });
             }
         }).start();
     }
@@ -1106,6 +1114,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     @Override
     public void onError(String msg, boolean codec) {
         if (gone()) return;
+        // The file being replaced by a converted stream that is on its way can still report an error, that is not news
+        if (hlsPending && !live) return;
         if (live) {
             // Most errors on a live channel are blips (the player fell behind the window after a stall or a pause, one peice
             // didnt load) so it quietly tunes in again a few times first, only when it keeps happening does the channel get
@@ -1510,6 +1520,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         if (keep && !tv) prefs.edit().putString("engine", which).apply();
         stopSession();
         triedHls = false;
+        // A picked player gets its own chance: when it shows no picture either, the converted stream again (in the Kino player)
+        vtTried = false;
         hlsRetries = 0;
         relaunchLoading(which.equals("exo") ? "Switching to the Kino player" : "Switching to the Android player");
         startEngine(which, at);
