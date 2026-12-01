@@ -65,8 +65,6 @@ def test_two_months_of_streaming_gives_interests(fresh_sandbox, br, record, art)
         assert "Drama" in [i["name"] for i in r["interests"]]  # the one added by hand is kept
         st = r["status"]
         assert st["code"] == "ok" and st["titles"] >= 10, st
-        if "Refresh" in str(r):
-            pass
         rr = c.post("/api/interests/refresh")
         assert rr.status_code == 200, rr.text
         assert c.post("/api/interests/refresh").status_code == 429  # rate limited
