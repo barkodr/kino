@@ -1,0 +1,230 @@
+"""What the server does with a video for a screen: play it as it is, copy it into a stream, or convert the picture (8 bit H.264, tone mapped,
+no bigger than the screen decodes). Table driven against device decoder lists like the ones the app (Caps.java) and the page send. Also HEAD
+and range answers for direct play, the faststart check and the probe cache. Sound over a black picture came from a copy of a video the screen
+could not decode (H.264 High 10, HEVC Main 10, Dolby Vision 5, AV1 on an older TV)."""
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import httpx
+import pytest
+
+import app as kino
+
+H = {"X-Kino": "1"}
+
+# Device lists: the tallest picture per codec, 0 for none (see Caps.java and parse_caps)
+STICK = {"avc": 1080, "avc10": 0, "hevc": 1080, "hevc10": 0, "av1": 0, "av110": 0, "vp9": 1080, "vp910": 0, "dv": 0, "hdr": 0, "src": "android"}
+GTV4K = {"avc": 2160, "avc10": 0, "hevc": 2160, "hevc10": 2160, "av1": 2160, "av110": 2160, "vp9": 2160, "vp910": 2160, "dv": 1, "hdr": 1, "src": "android"}
+OLD4K = {"avc": 2160, "avc10": 0, "hevc": 2160, "hevc10": 2160, "av1": 0, "av110": 0, "vp9": 2160, "vp910": 0, "dv": 0, "hdr": 1, "src": "android"}
+EDGE = {"avc": 1080, "avc10": 0, "hevc": 1080, "hevc10": 1080, "av1": 2160, "av110": 2160, "vp9": 2160, "vp910": 2160, "dv": 0, "hdr": 0, "src": "web"}
+EMU = {"avc": 2160, "avc10": 0, "hevc": 2160, "hevc10": 0, "av1": 1080, "av110": 0, "vp9": 2160, "vp910": 0, "mpeg2": 0, "dv": 0, "hdr": 0, "src": "android"}
+
+
+def V(codec, h=1080, bits=8, transfer=None, dovi=False, dv=None, profile=None, pix=None):
+    return {"codec": codec, "height": h, "width": h * 16 // 9, "bits": bits, "transfer": transfer, "dovi": dovi, "dv_profile": dv,
+            "profile": profile, "pix_fmt": pix or ("yuv420p10le" if bits > 8 else "yuv420p")}
+
+
+CASES = [
+    # name, video, caps, container_ok, mode, tonemap
+    ("h264 on a stick", V("h264"), STICK, True, "direct", False),
+    ("h264 mkv on a stick", V("h264"), STICK, False, "copy", False),
+    ("h264 High 10 on a stick", V("h264", bits=10, profile="High 10"), STICK, True, "transcode", False),
+    ("h264 High 10 on a 4K TV", V("h264", bits=10), GTV4K, True, "transcode", False),
+    ("hevc 8 bit on a stick", V("hevc"), STICK, True, "direct", False),
+    ("hevc Main 10 on a stick", V("hevc", bits=10, profile="Main 10"), STICK, True, "transcode", False),
+    ("hevc Main 10 on a 4K TV", V("hevc", bits=10), GTV4K, False, "copy", False),
+    ("hevc HDR10 4K on a stick", V("hevc", 2160, 10, "smpte2084"), STICK, False, "transcode", True),
+    ("hevc HDR10 4K on a 4K TV", V("hevc", 2160, 10, "smpte2084"), GTV4K, True, "direct", False),
+    ("hevc 4K 8 bit on a 1080p stick", V("hevc", 2160), STICK, True, "transcode", False),
+    ("dv 5 without dv", V("hevc", 2160, 10, "smpte2084", True, 5), OLD4K, True, "transcode", False),
+    ("dv 5 with dv, direct", V("hevc", 2160, 10, "smpte2084", True, 5), GTV4K, True, "direct", False),
+    ("dv 5 with dv, repackaged", V("hevc", 2160, 10, "smpte2084", True, 5), GTV4K, False, "transcode", False),
+    ("dv 8 without dv (HDR10 under it)", V("hevc", 2160, 10, "smpte2084", True, 8), OLD4K, False, "copy", False),
+    ("dv 8 on a stick", V("hevc", 2160, 10, "smpte2084", True, 8), STICK, False, "transcode", True),
+    ("av1 on an older 4K TV", V("av1"), OLD4K, False, "transcode", False),
+    ("av1 on a new TV", V("av1"), GTV4K, False, "copy", False),
+    ("vp9 profile 2 on a stick", V("vp9", bits=10), STICK, False, "transcode", False),
+    ("mpeg2 with no decoder", V("mpeg2video", 576), EMU, False, "transcode", False),
+    ("vc1", V("vc1"), GTV4K, False, "transcode", False),
+    ("hevc Main 10 in Edge", V("hevc", bits=10), EDGE, False, "copy", False),
+    ("av1 4K in Edge", V("av1", 2160), EDGE, False, "copy", False),
+    ("hevc 4K in Edge", V("hevc", 2160), EDGE, False, "transcode", False),
+    ("emulator hevc 10 bit", V("hevc", 720, 10), EMU, True, "transcode", False),
+    ("emulator av1 720p", V("av1", 720), EMU, True, "direct", False),
+]
+
+
+@pytest.mark.parametrize("name,v,caps,cok,mode,tonemap", CASES, ids=[c[0] for c in CASES])
+def test_decide_with_caps(name, v, caps, cok, mode, tonemap):
+    d = kino.decide_play(v, kino.parse_caps(caps), container_ok=cok)
+    assert d["mode"] == mode, (name, d)
+    if mode == "transcode":
+        assert d["why"], "a conversion always says why (the debug box and the playlog show it)"
+        assert d["tonemap"] == tonemap
+        assert d["max_h"] <= 1080
+
+
+LEGACY = [
+    # an app or page from before caps sends only hevc (true/false) or nothing
+    ("h264", V("h264"), None, "copy"),
+    ("h264 High 10", V("h264", bits=10), None, "transcode"),
+    ("h264 High 10 from an old cache (no bits, profile name only)", {"codec": "h264", "height": 1080, "profile": "High 10"}, None, "transcode"),
+    ("hevc, old app said it has hevc", V("hevc", bits=10), True, "copy"),
+    ("hevc, old app said no hevc", V("hevc"), False, "transcode"),
+    ("hevc 4K, old app said no hevc (was a 415 before)", V("hevc", 2160), False, "transcode"),
+    ("dv 5, old app", V("hevc", 2160, 10, "smpte2084", True, 5), True, "transcode"),
+    ("av1", V("av1"), None, "copy"),
+    ("mpeg4", V("mpeg4", 480), None, "transcode"),
+]
+
+
+@pytest.mark.parametrize("name,v,hevc,mode", LEGACY, ids=[c[0] for c in LEGACY])
+def test_decide_legacy(name, v, hevc, mode):
+    assert kino.decide_play(v, None, container_ok=False, legacy_hevc=hevc)["mode"] == mode
+
+
+def test_parse_caps_rejects_nonsense():
+    assert kino.parse_caps(None) is None
+    assert kino.parse_caps("not json") is None
+    assert kino.parse_caps({"avc": 0, "hevc": 0}) is None  # nothing decodes: a broken report, the old rules apply
+    assert kino.parse_caps({"avc": "1080"}) is None
+    c = kino.parse_caps(json.dumps({"avc": 1080, "hevc10": True, "junk": 5, "dv": 99999}))
+    assert c["avc"] == 1080 and c["hevc10"] == 1 and "junk" not in c and "dv" not in c
+
+
+def test_transcode_args():
+    hdr4k = V("hevc", 2160, 10, "smpte2084")
+    a = kino.transcode_args(hdr4k, {"tonemap": True, "max_h": 1080}, True)
+    vf = a[a.index("-vf") + 1]
+    assert "tonemap" in vf and "scale=-2:1080" in vf and vf.endswith("format=yuv420p")
+    assert a[a.index("-c:v") + 1] == "libx264" and a[a.index("-preset") + 1] == "superfast"
+    # No zscale on this ffmpeg: no tone mapping (a dull picture beats a black one), still 8 bit and scaled
+    b = kino.transcode_args(hdr4k, {"tonemap": True, "max_h": 1080}, False)
+    vf = b[b.index("-vf") + 1]
+    assert "tonemap" not in vf and "scale=-2:1080" in vf
+    c = kino.transcode_args(V("h264", 720, 10), {"tonemap": False, "max_h": 1080}, True)
+    assert "scale" not in c[c.index("-vf") + 1] and c[c.index("-preset") + 1] == "veryfast"
+
+
+def test_vdesc_and_bits():
+    assert kino.pix_bits("yuv420p10le") == 10 and kino.pix_bits("yuv420p") == 8 and kino.pix_bits(None, None, "Main 10") == 10
+    assert kino.vdesc(V("hevc", 2160, 10, "smpte2084", True, 8, "Main 10")) == "HEVC Main 10 10 bit 2160p HDR10 (Dolby Vision 8)"
+    assert kino.vdesc({}) == ""
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_faststart_and_probe_fields(tmp_path):
+    def make(name, *extra):
+        p = tmp_path / name
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", *extra, str(p)], check=True)
+        return p
+    fast, slow = make("fast.mp4", "-movflags", "+faststart"), make("slow.mp4")
+    assert kino.mp4_faststart(str(fast)) is True
+    assert kino.mp4_faststart(str(slow)) is False
+    assert kino.mp4_faststart(str(tmp_path / "missing.mp4")) is None
+    pr = kino.run_probe(str(slow))
+    assert pr["faststart"] is False and pr["video"]["bits"] == 8 and pr["video"]["pix_fmt"] == "yuv420p"
+    ten = tmp_path / "ten.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p10le", str(ten)], check=True)
+    v = kino.run_probe(str(ten))["video"]
+    assert v["bits"] == 10 and kino.decide_play(v, kino.parse_caps(STICK))["mode"] == "transcode"
+
+
+@pytest.fixture(scope="module")
+def fid():
+    kino.db()
+    files, titles = kino.scan_fs()
+    kino.LIB.update(files=files, titles=titles)
+    return next(iter(files))
+
+
+async def client():
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=kino.app), base_url="http://kino.test", headers=H)
+    r = await c.post("/api/profiles/1/select")
+    assert r.status_code == 200
+    return c
+
+
+def test_head_and_ranges_on_direct_play(fid):
+    """A HEAD was 405. Now it answers like the GET would (size, ranges, type) without reading the file. Ranges: open ended, suffix, past the end"""
+    size = os.path.getsize(kino.LIB["files"][fid]["path"])
+
+    async def go():
+        c = await client()
+        try:
+            h = await c.head(f"/api/stream/{fid}/direct")
+            assert h.status_code == 200 and h.headers["accept-ranges"] == "bytes" and int(h.headers["content-length"]) == size and h.content == b""
+            h = await c.head(f"/api/stream/{fid}/direct", headers={"Range": "bytes=100-"})
+            assert h.status_code == 206 and h.headers["content-range"] == f"bytes 100-{size - 1}/{size}" and int(h.headers["content-length"]) == size - 100
+            r = await c.get(f"/api/stream/{fid}/direct", headers={"Range": "bytes=-500"})
+            assert r.status_code == 206 and len(r.content) == 500 and r.headers["content-range"] == f"bytes {size - 500}-{size - 1}/{size}"
+            r = await c.get(f"/api/stream/{fid}/direct", headers={"Range": f"bytes={size + 10}-"})
+            assert r.status_code == 416 and r.headers["content-range"] == f"bytes */{size}"
+            r = await c.get(f"/api/stream/{fid}/direct", headers={"Range": f"bytes={size - 10}-{size + 1000}"})
+            assert r.status_code == 206 and len(r.content) == 10
+        finally:
+            await c.aclose()
+    asyncio.run(go())
+
+
+def test_play_start_converts_what_the_screen_cannot_decode(fid, monkeypatch):
+    """/api/play with the device's list: a picture it can't decode is converted (libx264), one it can is copied. vt converts whatever"""
+    f = kino.LIB["files"][fid]
+    seen = []
+
+    async def fake_probe(_f):
+        return {"duration": 60, "container": "matroska,webm", "video": V("hevc", 1080, 10, profile="Main 10"), "audio": [], "subs": [], "chapters": []}
+
+    class P:
+        returncode = None
+
+    async def fake_exec(*args, **kw):
+        seen.append(list(args))
+        out = Path(args[-1])
+        out.write_text("#EXTM3U\n#EXTINF:6,\nseg00000.m4s\n")
+        return P()
+    monkeypatch.setattr(kino, "get_probe", fake_probe)
+    monkeypatch.setattr(kino.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(kino, "kill_session", lambda sid: kino.SESS.pop(sid, None))
+
+    async def go():
+        c = await client()
+        try:
+            r = await c.post(f"/api/play/{fid}", json={"t": 0, "caps": STICK})
+            assert r.status_code == 200, r.text
+            assert r.json()["decision"] == "transcode" and "10 bit" in r.json()["why"]
+            a = seen[-1]
+            assert a[a.index("-c:v") + 1] == "libx264" and "yuv420p" in a
+            r = await c.post(f"/api/play/{fid}", json={"t": 0, "caps": GTV4K})
+            assert r.json()["decision"] == "copy" and seen[-1][seen[-1].index("-c:v") + 1] == "copy"
+            r = await c.post(f"/api/play/{fid}", json={"t": 0, "caps": GTV4K, "vt": True})
+            assert r.json()["decision"] == "transcode" and seen[-1][seen[-1].index("-c:v") + 1] == "libx264"
+            # An old app: only hevc true, the copy as before
+            r = await c.post(f"/api/play/{fid}", json={"t": 0, "hevc": True})
+            assert r.json()["decision"] == "copy"
+            rows = kino.db().q("SELECT data FROM playlog WHERE kind = 'hls_start' ORDER BY id DESC LIMIT 1")
+            d = json.loads(rows[0]["data"])
+            assert d["mode"] == "copy" and "HEVC" in d["codec"]
+        finally:
+            for sid in list(kino.SESS):
+                kino.SESS.pop(sid, None)
+            await c.aclose()
+    asyncio.run(go())
+    assert f  # the file was there
+
+
+def test_playlog_takes_play_info():
+    assert {"play_info", "no_picture"} <= kino.PLAYLOG_KINDS
+
+
+def test_android_player_user_agent_counts_as_the_app():
+    """The app's Android Player (MediaPlayer) sends stagefright as its User-Agent. The profile cookie is tied to the app's User-Agent family,
+    so it was turned down on every request and sat buffering, then Reconnecting. It counts as the app now"""
+    app_ua = "Mozilla/5.0 (Linux; Android 14; gtv) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36 KinoAndroid/5.3 KinoTV"
+    assert kino.ua_family("stagefright/1.2 (Linux;Android 14)") == kino.ua_family(app_ua) == "kinoapp/android"
+    assert kino.ua_family("Mozilla/5.0 (Windows NT 10.0) Chrome/120") == "chrome/windows"

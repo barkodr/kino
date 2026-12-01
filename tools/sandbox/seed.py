@@ -42,6 +42,11 @@ HISTORY = [
     ("tt9900104:1:5", "series", D - 10, D, 1, 60 * 24 * 2),
     ("tt9900105:3:9", "series", D - 10, D, 1, 60 * 24 * 3),
 ]
+# The New Episodes shows were watched up to the new episodes a month ago (docs/new-episodes.md: a card only when caught up): Little Foxes season 1,
+# Ridge Patrol season 1, Mercy Bay seasons 1 and 2 and S3E1-2. Played from the addons, so they are the oldest rows and come last everywhere
+CAUGHT_UP = [(f"{sid}:{sn}:{ep}", "series", D - 10, D, 1, 60 * 24 * 30 + 40 - n)  # in order: each show's last episode is its newest row
+             for n, (sid, sn, ep) in enumerate([("tt9900108", 1, e) for e in range(1, 11)] + [("tt9900109", 1, e) for e in range(1, 9)]
+                                               + [("tt9900110", sn, e) for sn in (1, 2) for e in range(1, 9)] + [("tt9900110", 3, 1), ("tt9900110", 3, 2)])]
 
 
 def main():
@@ -70,7 +75,7 @@ def main():
     # The streams Kino would have saved when these were played: the first (1080p, cached) source of each, with the same id Kino makes
     base = f"http://127.0.0.1:{ports['addon']}/torrentio"
     pid = 1
-    for vid, kind, pos, dur, watched, ago in CONTINUE + HISTORY:
+    for vid, kind, pos, dur, watched, ago in CONTINUE + HISTORY + CAUGHT_UP:
         st = world.streams_for(kind, vid, base)[0]
         url = st["url"]
         sid = "s" + k.short_id(f"{kind}:{vid}:{url}")[:15]
@@ -82,7 +87,7 @@ def main():
         k.put_watch(pid, sid, pos, dur, watched, now=now - ago * 60)
     stale_art(k, now)
     wrapped_month(k, d, base, now)
-    print(json.dumps({"ok": True, "streams": len(CONTINUE + HISTORY)}))
+    print(json.dumps({"ok": True, "streams": len(CONTINUE + HISTORY + CAUGHT_UP)}))
 
 
 def stale_art(k, now):

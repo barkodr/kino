@@ -34,9 +34,12 @@ Kino flags 27 to 33 s and 100 to 140 s files, and anything under 35% of the runt
 
 ### Seeded data (`seed.py`, `fakes/world.py`)
 
-Profile **Sam** (id 1, plus a Kid profile), the three addons installed, an interest (Drama), My List, three thumbs, a small Storage Box (Glass Orchard, Little Foxes S1E1-3, Ridge Patrol S2E1-2, Mercy Bay S3E1-4).
+Profile **Sam** (id 1, plus a Kid profile), the three addons installed, an interest (Drama), My List, three thumbs, a small Storage Box (Glass Orchard, Little Foxes S2E1-3, Ridge Patrol S2E1-2, Mercy Bay S3E1-4).
 
-Home starts (after the hero) with **New Episodes in My List**: Little Foxes (3 new), Ridge Patrol (2 new), Mercy Bay (4 new). They are Storage Box shows put in My List "a week ago" (`Sandbox.make_new_episodes`), so their files count as new.
+Home starts (after the hero) with **New Episodes in My List**: Mercy Bay (S3E3, 2 new), Ridge Patrol (new season, S2E1-2), Little Foxes (new season, S2E1-3).
+They are Storage Box shows put in My List "a week ago" (`Sandbox.make_new_episodes`). The rules in `docs/new-episodes.md` need them caught up: their
+earlier episodes are watched (seed.py `CAUGHT_UP`, a month ago) and the new ones aired in the last few days (fakes/world.py `NEW_EPS`, worked out
+from today, later episodes of that season are not out yet). They also have an alert each.
 Banners (backgrounds) and episode stills have NO title in the picture, like most real art. Posters and logos do.
 
 Seasonal titles (`world.SEASONAL_MOVIES`, `SEASONAL_SERIES`) are only found by search and by id, never in a catalog, so Home is the same as
@@ -82,6 +85,13 @@ curl 127.0.0.1:7100/_control | python3 -m json.tool | less
 | `torbox` | `instant`, `slow` (`seconds`), `fail_once` (first requestdl fails, `fails` to change), `rate_limited` (429 with `Retry-After: seconds`, `fails: N` then works, 0 = always), `never_ready` (not cached, resolve redirects to a `downloading_v2.mp4` placeholder) | applies to the Torrentio resolve step and `/requestdl`. `only: [ids or hashes]` limits it |
 | `torrentio`, `tmdb`, `cinemeta` | `normal`, `slow` (`seconds`), `error` (500), `empty` | `only: [ids]` limits it |
 | `img` | `missing: [ids]` (404), `error: [ids]` (503), `slow: [ids]` with `seconds` | the fake metahub pictures per title id. `kinds: [background, poster, logo, thumb]` limits it. Kino keeps a 404 for an hour, a 503 not at all |
+| `dl` | `video` (serve this file from the videos folder instead), `kbps` (cap per connection), `close_after_kb` (each answer stops there), `max_conns` (more at once get 429) | TorBox's download server: slow links, dropped connections, codec test files |
+
+### Codec matrix (sound but no picture)
+
+`scenarios/test_h_codecs.py` plays H.264, H.264 High 10, HEVC Main 10, HEVC HDR10, AV1, VP9, MPEG-2 and an mp4 with its index at the end in
+the web player and fails on more than 5 s of sound over a black picture. `android/codec_matrix.py` plays the same files in the real app on
+the emulator (Kino player, or `--engine android` for the Android player). See docs/playback-video.md.
 
 Kino remembers a source's redirect for 10 minutes and the list of sources for 5, so a behaviour change only shows on a title not played yet in that run. Scenarios use a fresh sandbox per playback case.
 

@@ -445,9 +445,8 @@
       setTimeout(() => no.focus(), 60);
       $("#cwYes", sh.el).onclick = async () => {
         sh.close();
-        await api("/api/continue/hide", { file_id: el.dataset.cw }).catch(() => {});
-        toast("Removed from Continue Watching");
-        route();
+        // Only this card goes, in place (cwRemove), Home is not drawn again
+        cwRemove(el.closest("[data-k]") || el, el.dataset.cw);
       };
     };
     document.addEventListener("click", (e) => { if (heldOpen) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
@@ -957,7 +956,7 @@
   const ICON_TABS = [["icons", "Icons"], ["movies", "Movies & TV"], ["memes", "Memes"], ["logos", "Logos"]];
   const iconBox = (st) => `<div class="ib">
       <div class="ib-tabs" role="tablist">${ICON_TABS.map(([k, l]) => `<button role="tab" data-ibt="${k}" aria-selected="${k === "icons"}">${l}</button>`).join("")}</div>
-      <label class="field ib-q" hidden><span class="sr">Search</span><input id="ibQ" type="search" placeholder="Search" autocomplete="off" spellcheck="false"></label>
+      ${searchField({ form: "ibForm", input: "ibQ", cls: "ib-q", label: "Search for a picture", placeholder: "Search", hidden: true })}
       <div class="icon-grid ib-grid" role="radiogroup" aria-label="Profile icon">${iconGrid(st)}</div></div>`;
   const iconGrid = (st) => AV.map((a, i) => `<button class="icon-pick" role="radio" aria-checked="${!st.image && i === st.icon}" data-i="${i}" aria-label="${a[0]}">${avatar(i, "md")}</button>`).join("");
   function wireIconBox(root, st, changed) {
@@ -988,7 +987,7 @@
       if (tab === "icons") { seq++; grid.innerHTML = iconGrid(st); wirePicks(); } else search();
     }));
     q.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 350); };
-    q.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(timer); search(); } };
+    wireSearch(qBox, () => { clearTimeout(timer); search(); });
     wirePicks();
   }
 
@@ -1524,6 +1523,230 @@
   }, true);
   const stopPreviews = () => { closeTile(); stopHero(); };
 
+  // ---------------------------------------------------------- Home's own rows, kept up to date in place
+  // New Episodes and Continue Watching change without anything being pressed: a new episode lands on the Storage Box (the library is scanned
+  // every few minutes), a show's episode list is asked again in the background and only then has its next episode. Home used to show those
+  // only after it was drawn again from scratch, and taking a card out did exactly that (the whole page, every row, the scroll and the remote's
+  // place). Now a card goes out on its own and these two rows are fetched again by themselves and changed card by card
+  const HOME_CONT = new Map();  // what a Continue Watching card plays (data-cont -> the card's details)
+  const OWN_HTML = new WeakMap();  // card -> the markup it was made from, so an unchanged card is left alone
+  let HOME_T = null, HOME_AT = 0, HOME_TRIES = 0, REMOVING = 0;
+  function ownNote(s) {
+    if (s.style === "continue") s.items.forEach((t) => { if (!t.recent && (t.play || t.play_vid)) HOME_CONT.set(t.play_vid || t.play, t); });
+    const sec = $(`section[data-own="${s.style}"]`, app);
+    if (!sec) return;
+    const by = new Map(s.items.map((t) => [ownKey(s, t), ownCard(s, t)]));
+    $$("[data-k]", sec).forEach((el) => { if (by.has(el.dataset.k)) OWN_HTML.set(el, by.get(el.dataset.k)); });
+  }
+  const selfAnd = (root, sel) => (root.matches && root.matches(sel) ? [root] : []).concat($$(sel, root));
+  function wireHomeCards(root) {
+    // Taking something out of Continue Watching, it comes back if they start watching it again
+    selfAnd(root, "[data-hide]").forEach((b) => b.addEventListener("click", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      cwRemove(b.closest("[data-k]") || b.closest(".tile"), b.dataset.hide);
+    }));
+    selfAnd(root, "[data-play]").forEach((a) => a.addEventListener("click", async (e) => {
+      if (e.target.closest("[data-hide]")) return;
+      e.preventDefault();
+      if (a.dataset.play.startsWith("s")) return playFile(a.dataset.play, {});
+      const tok = splashUp(null, "", "Getting the file ready", 2);
+      const t = await api(`/api/title/${a.dataset.tid}`).catch((er) => { if (tok === PLAY_N) splashOff(); toast(er.message, 5000); return null; });
+      if (!t || tok !== PLAY_N) return;
+      const f = t.files.find((x) => x.id === a.dataset.play);
+      playFile(a.dataset.play, { title: t, from: f && f.progress ? f.progress.pos : 0 });
+    }));
+    // A Continue Watching card plays its episode straight away (the one part way through, or the next one), the loading screen comes up at once.
+    // It used to open the title page and Play there did it. Back from the player comes back here
+    selfAnd(root, "[data-cont]").forEach((a) => a.addEventListener("click", (e) => {
+      if (e.target.closest("[data-hide]")) return;
+      const c = HOME_CONT.get(a.dataset.cont);
+      if (!c) return;
+      e.preventDefault();
+      playCont(c);
+    }));
+  }
+  // Where the remote (or the keyboard) goes when the card it is on goes away: the next card in the row, the one before it when it was the last,
+  // and when the row is empty the nearest card in the row below (or above)
+  function focusAfter(card) {
+    const row = card.parentElement, sibs = $$(":scope > .tile, :scope > .fresh-card", row).filter((x) => x !== card && !x.classList.contains("tile-out"));
+    const i = [...row.children].indexOf(card);
+    const after = sibs.find((x) => [...row.children].indexOf(x) > i), before = sibs.reverse().find((x) => [...row.children].indexOf(x) < i);
+    if (after || before) return after || before;
+    const sec = row.closest("section"), mid = card.getBoundingClientRect().left + card.getBoundingClientRect().width / 2;
+    const near = (s) => {
+      const cards = s ? $$(".row > .tile, .row > .fresh-card", s) : [];
+      return cards.sort((x, y) => Math.abs(x.getBoundingClientRect().left + x.getBoundingClientRect().width / 2 - mid) - Math.abs(y.getBoundingClientRect().left + y.getBoundingClientRect().width / 2 - mid))[0];
+    };
+    for (let s = sec.nextElementSibling; s; s = s.nextElementSibling) { const c = near(s); if (c) return c; }
+    for (let s = sec.previousElementSibling; s; s = s.previousElementSibling) { const c = near(s); if (c) return c; }
+    return null;
+  }
+  // The other cards of a row slide over into the gap (FLIP: measured before and after, then eased from where they were)
+  function slideRow(row, change) {
+    const kids = [...row.children], was = new Map(kids.map((k) => [k, k.getBoundingClientRect().left]));
+    change();
+    if (reduceMotion()) return;
+    for (const k of row.children) {
+      const w = was.get(k);
+      if (w == null) continue;
+      const dx = w - k.getBoundingClientRect().left;
+      if (Math.abs(dx) < 1) continue;
+      k.style.transition = "none"; k.style.translate = `${dx}px 0`;
+      void k.offsetWidth;
+      k.style.transition = "translate 0.24s cubic-bezier(.2,.8,.2,1)"; k.style.translate = "";
+      setTimeout(() => { k.style.transition = ""; }, 300);
+    }
+  }
+  // A whole row going away (its last card was taken out): it folds up instead of the rows below jumping
+  function foldSection(sec) {
+    if (reduceMotion()) { sec.remove(); return; }
+    sec.style.height = sec.offsetHeight + "px"; sec.style.overflow = "hidden";
+    void sec.offsetHeight;
+    sec.style.transition = "height 0.26s ease, margin 0.26s ease, opacity 0.2s"; sec.style.height = "0px"; sec.style.marginTop = "0px"; sec.style.opacity = "0";
+    setTimeout(() => sec.remove(), 300);
+  }
+  // Takes one card out of Continue Watching in place: it fades out and the cards after it slide over, the remote moves to its neighbour, the
+  // rest of Home is not touched (no reload, no spinner, same scroll). Done straight away, it is put back with a message if the server says no
+  async function cwRemove(card, fid) {
+    if (!card || !card.isConnected) return;
+    const row = card.parentElement, sec = row.closest("section"), at = card.nextElementSibling;
+    const had = card.contains(document.activeElement) || ((document.activeElement === document.body || !document.activeElement) && LAST_FOCUS === card);
+    const to = had ? focusAfter(card) : null;
+    const cont = card.dataset.cont, info = cont && HOME_CONT.get(cont);
+    if (cont) HOME_CONT.delete(cont);
+    REMOVING++;
+    card.classList.add("tile-out");
+    if (to) {
+      to.focus({ preventScroll: true });
+      if (TV && !row.contains(to)) revealShelf(to, true);
+    }
+    const out = new Promise((ok) => setTimeout(ok, reduceMotion() ? 0 : 180));
+    let gone = false;
+    out.then(() => {
+      if (!card.classList.contains("tile-out")) return;  // put back already
+      gone = true;
+      slideRow(row, () => card.remove());
+      if (!$(".tile, .fresh-card", row)) foldSection(sec);
+    });
+    try {
+      await api("/api/continue/hide", { file_id: fid });
+      toast("Removed from Continue Watching");
+      homeSoon(1500);
+    } catch (e) {
+      // Back where it was, with the remote on it again if it had it
+      await out;
+      card.classList.remove("tile-out");
+      if (gone) {
+        if (!sec.isConnected) { sec.removeAttribute("style"); (app.querySelector("main.page") || app).insertBefore(sec, $(`section[data-own]`, app) && sec.dataset.own === "fresh" ? $(`section[data-own="continue"]`, app) : (app.querySelector("main.page") || app).firstElementChild); }
+        slideRow(row, () => row.insertBefore(card, at && at.isConnected && at.parentElement === row ? at : null));
+      }
+      if (cont && info) HOME_CONT.set(cont, info);
+      if (had) card.focus({ preventScroll: true });
+      toast(e && e.message === "Unknown file" ? "That's already gone from Continue Watching" : "Couldn't remove it, try again", 4000);
+    } finally {
+      REMOVING--;
+    }
+  }
+  // Fetches the two rows again a moment from now (only them, not Home)
+  function homeSoon(ms) { clearTimeout(HOME_T); HOME_T = setTimeout(homeMine, ms); }
+  const onHome = () => location.hash.split("?")[0] === "#/home" && !!$("section[data-own], main.under-hero", app);
+  async function homeMine() {
+    const n = ROUTE_N;
+    if (!onHome() || document.hidden || !pl.el.hidden) return;
+    if (REMOVING) return homeSoon(1500);
+    HOME_AT = Date.now();
+    let r;
+    try { r = await api("/api/home/mine"); } catch (_) { return; }
+    if (n !== ROUTE_N || !onHome()) return;
+    if (REMOVING) return homeSoon(1500);
+    patchOwn(r.shelves || []);
+    // A show's episode list is still being asked again: once more in a few seconds, a few times at most
+    if (r.refreshing && HOME_TRIES++ < 4) homeSoon(4000);
+  }
+  // Every 5 minutes while Home is open and on screen, and when it comes back on screen after a while (the TV was on another app)
+  const HOME_EVERY = 5 * 60 * 1000;
+  function homeWatch(n, refreshing) {
+    HOME_AT = Date.now(); HOME_TRIES = 0;
+    clearTimeout(HOME_T);
+    if (refreshing) homeSoon(4000);
+    const tick = () => {
+      if (n !== ROUTE_N) return;
+      if (Date.now() - HOME_AT >= HOME_EVERY - 1000) homeMine();
+      setTimeout(tick, HOME_EVERY);
+    };
+    setTimeout(tick, HOME_EVERY);
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && onHome() && Date.now() - HOME_AT > 60000) homeSoon(300); });
+  // Brings one of the two rows up to date card by card. A card that didn't change stays the same element (its picture, its place, the remote on
+  // it), new ones go in where the server has them, gone ones go out. Nothing visible moves: the card the remote is on (or the row on screen)
+  // stays where it was on the screen, sideways and up and down
+  function patchOwn(shelves) {
+    const main = app.querySelector("main.page");
+    if (!main) return;
+    const act = document.activeElement && document.activeElement !== document.body && app.contains(document.activeElement) ? document.activeElement : null;
+    // What stays put on screen: the focused thing, or else the first row whose top is on screen
+    const pin = act || $$("section", main).find((x) => x.getBoundingClientRect().bottom > 0) || null;
+    const pinTop = pin ? pin.getBoundingClientRect().top : 0;
+    const pinRow = act && act.closest(".row"), pinLeft = pinRow ? act.getBoundingClientRect().left : 0;
+    for (const style of ["fresh", "continue"]) {
+      const s = shelves.find((x) => x.style === style);
+      let sec = $(`section[data-own="${style}"]`, main);
+      if (!s || !s.items.length) {
+        if (sec && !(act && sec.contains(act))) sec.remove();
+        else if (sec) { const to = focusAfter(act.closest("[data-k]") || act); if (to) to.focus({ preventScroll: true }); sec.remove(); }
+        continue;
+      }
+      if (!sec) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = style === "fresh" ? freshShelf(s) : `<section class="shelf" data-own="continue" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}${TV ? ` <span class="from">Hold OK to remove</span>` : ""}</h2>
+          <div class="row wide${TV ? " tvc-row" : ""}">${s.items.map((t) => ownCard(s, t)).join("")}</div></section>`;
+        sec = tmp.firstElementChild;
+        // The server's order: New Episodes first, then Continue Watching, then everything else
+        const before = style === "fresh" ? $('section[data-own="continue"]', main) || main.firstElementChild : ($('section[data-own="fresh"]', main) || {}).nextElementSibling || main.firstElementChild;
+        main.insertBefore(sec, before || null);
+        wireHomeCards(sec);
+        enhanceRows(sec);
+        if (style === "continue") ownNoteItems(s);
+        ownNote(s);
+        continue;
+      }
+      const row = $(".row", sec);
+      const want = s.items.map((t) => [ownKey(s, t), ownCard(s, t)]);
+      const keep = new Set(want.map((w) => w[0]));
+      const old = new Map($$(":scope > [data-k]", row).map((el) => [el.dataset.k, el]));
+      for (const [k, el] of old) {
+        if (keep.has(k)) continue;
+        if (act && el.contains(act)) { const to = focusAfter(el); if (to) to.focus({ preventScroll: true }); }
+        el.remove();
+      }
+      let prev = null;
+      for (const [k, html] of want) {
+        let el = old.get(k);
+        if (el && OWN_HTML.get(el) !== html) {
+          const tmp = document.createElement("div"); tmp.innerHTML = html;
+          const nu = tmp.firstElementChild, focused = el.contains(document.activeElement);
+          el.replaceWith(nu); wireHomeCards(nu); el = nu;
+          if (focused) nu.focus({ preventScroll: true });
+        } else if (!el) {
+          const tmp = document.createElement("div"); tmp.innerHTML = html;
+          el = tmp.firstElementChild; wireHomeCards(el);
+        }
+        OWN_HTML.set(el, html);
+        const there = prev ? prev.nextElementSibling : row.firstElementChild;
+        if (there !== el) { const f = el.contains(document.activeElement) && document.activeElement; row.insertBefore(el, there); if (f && document.activeElement !== f) f.focus({ preventScroll: true }); }
+        prev = el;
+      }
+      if (style === "continue") { for (const k of [...HOME_CONT.keys()]) HOME_CONT.delete(k); ownNoteItems(s); }
+    }
+    // Keeps the remote's card (or the row on screen) where it was
+    if (pin && pin.isConnected) {
+      const dy = pin.getBoundingClientRect().top - pinTop;
+      if (Math.abs(dy) > 1) window.scrollBy({ top: dy, behavior: "instant" });
+      if (pinRow && act.isConnected && pinRow.contains(act)) { const dx = act.getBoundingClientRect().left - pinLeft; if (Math.abs(dx) > 1) pinRow.scrollLeft += dx; }
+    }
+  }
+  const ownNoteItems = (s) => s.items.forEach((t) => { if (!t.recent && (t.play || t.play_vid)) HOME_CONT.set(t.play_vid || t.play, t); });
+
   // ---------------------------------------------------------- home
   async function pageHome() {
     const n = ROUTE_N;
@@ -1548,47 +1771,17 @@
         ${heroes.length > 1 ? `<div class="hero-dots glass" role="tablist">${heroes.map((t, i) => `<button role="tab" aria-selected="${i === 0}" aria-label="Show ${esc(t.name)}" data-dot="${i}"><i></i></button>`).join("")}</div>` : ""}
       </section>
       <main class="page under-hero" style="padding-top:8px">
-        ${h.shelves.map((s) => s.style === "fresh" ? freshShelf(s) : `<section class="shelf" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}${s.source ? ` <span class="from">${esc(s.source)}</span>` : ""}${TV && s.style === "continue" ? ` <span class="from">Hold OK to remove</span>` : ""}${s.more ? ` <a href="${esc(s.more)}">See All</a>` : ""}</h2>
-          <div class="row ${s.style === "poster" ? "posters" : "wide"}${TV && s.style === "continue" ? " tvc-row" : ""}" ${s.next != null ? `data-shelf="${esc(s.id)}" data-next="${esc(s.next)}" data-style="${esc(s.style)}"` : ""} ${s.pending ? "data-pending" : ""}>${s.pending ? Array.from({ length: 8 }, () => `<div class="sk ${s.style === "poster" ? "sk-poster" : "sk-wide"}"></div>`).join("") : ""}${s.items.map((t) => s.style === "poster" ? posterTile(t)
-            : s.style === "continue" && t.recent ? wideTile(t, { href: t.stream ? extHref(t) : undefined, sub: [t.kind === "series" && t.season != null ? epLabel(t.season, t.episode) : "", ago(t.last)].filter(Boolean).join(" · "),
-                tvc: [tvEp(t), ago(t.last)].filter(Boolean).join(" · ") })
-            : s.style === "continue" ? wideTile(t, { progress: t.dur ? t.pos / t.dur : 0, hide: t.file_id, href: t.stream ? extHref(t) : undefined, cont: t.play_vid || t.play,
-                sub: t.kind === "series" ? `${epLabel(t.season, t.episode)}${t.next_episode ? " · Next episode" : t.dur ? ` · ${clock(t.dur - t.pos)} left` : ""}` : `${clock(t.dur - t.pos)} left`,
-                tvc: `${tvEp(t)}${t.kind === "series" && t.next_episode ? " · Next episode" : t.dur ? ` · ${clock(t.dur - t.pos)} left` : ""}` })
-            : wideTile(t)).join("")}${TV && s.more ? moreCard(s.more, s.style === "poster", s.more === "#/shows" ? "All TV Shows" : "All Movies") : ""}</div></section>`).join("")}
+        ${h.shelves.map((s) => s.style === "fresh" ? freshShelf(s) : `<section class="shelf" ${s.style === "continue" ? 'data-own="continue"' : ""} aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}${s.source ? ` <span class="from">${esc(s.source)}</span>` : ""}${TV && s.style === "continue" ? ` <span class="from">Hold OK to remove</span>` : ""}${s.more ? ` <a href="${esc(s.more)}">See All</a>` : ""}</h2>
+          <div class="row ${s.style === "poster" ? "posters" : "wide"}${TV && s.style === "continue" ? " tvc-row" : ""}" ${s.next != null ? `data-shelf="${esc(s.id)}" data-next="${esc(s.next)}" data-style="${esc(s.style)}"` : ""} ${s.pending ? "data-pending" : ""}>${s.pending ? Array.from({ length: 8 }, () => `<div class="sk ${s.style === "poster" ? "sk-poster" : "sk-wide"}"></div>`).join("") : ""}${s.items.map((t) => s.style === "poster" ? posterTile(t) : s.style === "continue" ? ownCard(s, t) : wideTile(t)).join("")}${TV && s.more ? moreCard(s.more, s.style === "poster", s.more === "#/shows" ? "All TV Shows" : "All Movies") : ""}</div></section>`).join("")}
       </main>`;
     wireTopbar();
     startHero(heroes.length);
     growShelves(app);
 
-    // Taking something out of Continue Watching, it comes back if they start watching it again
-    app.querySelectorAll("[data-hide]").forEach((b) => b.addEventListener("click", async (e) => {
-      e.preventDefault(); e.stopPropagation();
-      await api("/api/continue/hide", { file_id: b.dataset.hide }).catch(() => {});
-      toast("Removed from Continue Watching");
-      route();
-    }));
-    app.querySelectorAll("[data-play]").forEach((a) => a.addEventListener("click", async (e) => {
-      if (e.target.closest("[data-hide]")) return;
-      e.preventDefault();
-      if (a.dataset.play.startsWith("s")) return playFile(a.dataset.play, {});
-      const tok = splashUp(null, "", "Getting the file ready", 2);
-      const t = await api(`/api/title/${a.dataset.tid}`).catch((er) => { if (tok === PLAY_N) splashOff(); toast(er.message, 5000); return null; });
-      if (!t || tok !== PLAY_N) return;
-      const f = t.files.find((x) => x.id === a.dataset.play);
-      playFile(a.dataset.play, { title: t, from: f && f.progress ? f.progress.pos : 0 });
-    }));
-    // A Continue Watching card plays its episode straight away (the one part way through, or the next one), the loading screen comes up at once.
-    // It used to open the title page and Play there did it. Back from the player comes back here
-    const cont = new Map();
-    h.shelves.filter((s) => s.style === "continue").forEach((s) => s.items.forEach((t) => { if (!t.recent && (t.play || t.play_vid)) cont.set(t.play_vid || t.play, t); }));
-    app.querySelectorAll("[data-cont]").forEach((a) => a.addEventListener("click", (e) => {
-      if (e.target.closest("[data-hide]")) return;
-      const c = cont.get(a.dataset.cont);
-      if (!c) return;
-      e.preventDefault();
-      playCont(c);
-    }));
+    HOME_CONT.clear();
+    h.shelves.forEach(ownNote);
+    wireHomeCards(app);
+    homeWatch(n, h.refreshing);
     app.querySelectorAll("[data-heroplay]").forEach((b) => (b.onclick = async () => {
       // The hero is made from the catalogs now, so most slides are addon titles: a film plays straight from its sources, a show opens its
       // page (that works out which episode to start)
@@ -1700,19 +1893,33 @@
   // New episodes for shows in My List, shown big at the top of Home so they're hard to miss
   function freshShelf(s) {
     // On a TV the same cards as Continue Watching, the show's name written on the card and "S2 E4 · Episode title" under it
-    if (TV) return `<section class="shelf fresh" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}</h2>
-      <div class="row wide fresh-row tvc-row">${s.items.map((t) => tvCard(t, { cls: "fresh-card", fresh: true, play: t.file_id, pill: `${t.new_count} New`,
-        sub: [t.season != null || t.episode != null ? tvEp(t) : "", t.ep_name ? nice(t.ep_name) : ""].filter(Boolean).join(" · ") })).join("")}</div></section>`;
-    return `<section class="shelf fresh" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}</h2>
-      <div class="row fresh-row">${s.items.map((t) => `<a class="fresh-card" href="#/title/${t.id}" data-play="${t.file_id}" data-tid="${t.id}">
+    return `<section class="shelf fresh" data-own="fresh" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}</h2>
+      <div class="row ${TV ? "wide fresh-row tvc-row" : "fresh-row"}">${s.items.map((t) => ownCard(s, t)).join("")}</div></section>`;
+  }
+  function freshCard(t) {
+    if (TV) return tvCard(t, { cls: "fresh-card", fresh: true, play: t.file_id, pill: t.new_kind === "season" ? "New season" : `${t.new_count} New`,
+      sub: [t.season != null || t.episode != null ? tvEp(t) : "", t.ep_name ? nice(t.ep_name) : ""].filter(Boolean).join(" · ") });
+    return `<a class="fresh-card" href="#/title/${t.id}" data-play="${t.file_id}" data-tid="${t.id}">
         <div class="fresh-bg">${cardArt(t, { thumbFirst: true, w: 640 })}</div>
         <div class="fresh-body">
-          <span class="fresh-pill">${t.new_count} New Episode${t.new_count === 1 ? "" : "s"}</span>
+          <span class="fresh-pill">${t.new_kind === "season" ? `Season ${t.season} is out` : `${t.new_count} New Episode${t.new_count === 1 ? "" : "s"}`}</span>
           ${t.logo ? `<img class="fresh-logo" src="${img(t.logo, 1, LW())}" alt="${esc(t.name)}" data-fallback="text" data-cls="fresh-name">` : `<div class="fresh-name">${esc(t.name)}</div>`}
           <div class="fresh-ep">${esc(epLabel(t.season, t.episode))}${t.ep_name ? ` · ${esc(nice(t.ep_name))}` : ""}</div>
           <span class="btn primary small fresh-play">${ic("play")} Play</span>
-        </div></a>`).join("")}</div></section>`;
+        </div></a>`;
   }
+  // A Continue Watching card: something part way through (with its bar and the way to take it out), or one played lately
+  function contCard(t) {
+    if (t.recent) return wideTile(t, { href: t.stream ? extHref(t) : undefined, sub: [t.kind === "series" && t.season != null ? epLabel(t.season, t.episode) : "", ago(t.last)].filter(Boolean).join(" · "),
+      tvc: [tvEp(t), ago(t.last)].filter(Boolean).join(" · ") });
+    return wideTile(t, { progress: t.dur ? t.pos / t.dur : 0, hide: t.file_id, href: t.stream ? extHref(t) : undefined, cont: t.play_vid || t.play,
+      sub: t.kind === "series" ? `${epLabel(t.season, t.episode)}${t.next_episode ? " · Next episode" : t.dur ? ` · ${clock(t.dur - t.pos)} left` : ""}` : `${clock(t.dur - t.pos)} left`,
+      tvc: `${tvEp(t)}${t.kind === "series" && t.next_episode ? " · Next episode" : t.dur ? ` · ${clock(t.dur - t.pos)} left` : ""}` });
+  }
+  // The cards of the profile's own rows (New Episodes, Continue Watching) carry a key for the title, so the rows can be brought up to date in
+  // place (a card taken out, one added) without drawing Home again. The key is the first data attribute, focusKey finds the card again by it
+  const ownKey = (s, t) => s.style === "fresh" ? `f:${t.id}` : `c:${t.recent ? "r:" : ""}${t.id || t.imdb || t.ext || t.file_id}`;
+  const ownCard = (s, t) => (s.style === "fresh" ? freshCard(t) : contCard(t)).replace(/^\s*<a /, `<a data-k="${esc(ownKey(s, t))}" `);
 
   // Rotating hero, slow crossfade every 9 seconds, stops when you hover or focus it
   function startHero(n) {
@@ -1825,7 +2032,7 @@
     app.innerHTML = topbar(kind === "movie" ? "movies" : "shows") + `<main class="page">
       <h1 class="large-title">${kind === "movie" ? "Movies" : "TV Shows"}</h1>
       <div class="toolbar">
-        <form class="search" id="qForm" action="#" role="search">${ic("search")}<span class="sr">Filter</span><input id="q" type="search" enterkeyhint="search" placeholder="Search ${noun}s" autocomplete="off" autocapitalize="none" spellcheck="false"><button class="btn primary small search-go" id="qGo" type="submit">Search</button></form>
+        ${searchField({ form: "qForm", input: "q", label: `Search ${noun}s`, placeholder: `Search ${noun}s`, go: "qGo" })}
         <select class="plain" id="sort" aria-label="Sort"><option value="added">Recently Added</option><option value="name">Name</option><option value="year">Newest</option><option value="old">Oldest</option><option value="rating">Rating</option></select>
         ${seasons.length ? `<select class="plain" id="season" aria-label="Season"><option value="">Any Season</option>${seasons.map((s) => `<option value="${esc(s.key)}">${esc(s.name)}${s.now ? " · Now" : ""}</option>`).join("")}</select>` : ""}
         <select class="plain" id="decade" aria-label="Decade"><option value="">Any Year</option>${(first.decades || []).map((d) => `<option value="${d}">${d}s</option>`).join("")}</select>
@@ -1908,6 +2115,7 @@
     }));
     let qt;
     keyboardOnDemand($("#q"));
+    wireSearch($("#qForm"));
     $("#q").addEventListener("input", () => { clearTimeout(qt); qt = setTimeout(() => load(true), 300); });
     // Enter on the keyboard (or OK / play on a TV remote) and the Search button both search straight away and put the keyboard away
     $("#qForm").addEventListener("submit", (e) => {
@@ -2025,9 +2233,7 @@
     const n = ROUTE_N;
     const start = safeDecode(location.hash.split("?q=")[1] || "");
     app.innerHTML = topbar("search") + `<main class="page">
-      <form class="search big" id="sForm" role="search" action="#">${ic("search")}<label class="sr" for="sq">Search</label><input id="sq" type="search" enterkeyhint="search" autocapitalize="none" spellcheck="false" placeholder="Films, shows, actors, directors and more" value="${esc(start)}" autocomplete="off">
-        <button class="mic-btn" id="micBtn" type="button" aria-label="Search by Voice" title="Search by Voice" hidden>${ic("mic")}</button>
-        <button class="btn primary small search-go" id="sGo" type="submit">Search</button></form>
+      ${searchField({ form: "sForm", input: "sq", big: true, placeholder: "Films, shows, actors, directors and more", value: start, go: "sGo", mic: true })}
       <div id="sres"></div></main>`;
     wireTopbar();
     const input = $("#sq");
@@ -2036,6 +2242,7 @@
     const back = wasHere();
     if (!TV && !back) input.focus();
     setupMic(input, () => run());
+    wireSearch($("#sForm"));
     let t, seq = 0, ctl = null;
     const run = async () => {
       const q = input.value.trim();
@@ -2181,6 +2388,36 @@
       opening = true; input.readOnly = false; input.blur(); input.focus(); opening = false;
     }, true);
     input.addEventListener("blur", () => { if (!opening) input.readOnly = true; });
+  }
+
+  // The one search field used everywhere (Search, Movies and TV Shows, Live TV, Fix Match, Downloaded Media, the icon chooser).
+  // A real form with a search input and a Search button with the magnifier inside it on the right. Enter and the button both submit.
+  // On a TV the field and the button are two stops for the remote (OK on the field opens the keyboard, see keyboardOnDemand), and there is
+  // no clear button (the TV keyboard deletes). Elsewhere a clear button shows left of Search once there is text.
+  // o: { form, input, label, placeholder, value, big, cls, go (id of the Search button), mic, hidden }
+  function searchField(o) {
+    return `<form class="sf${o.big ? " big" : ""}${o.cls ? " " + o.cls : ""}"${o.form ? ` id="${o.form}"` : ""} role="search" action="#"${o.hidden ? " hidden" : ""}>
+      <label class="sr" for="${o.input}">${esc(o.label || "Search")}</label>
+      <input class="sf-in" id="${o.input}" type="search" name="q" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+        placeholder="${esc(o.placeholder || "Search")}" value="${esc(o.value || "")}">
+      <span class="sf-btns">${TV ? "" : `<button class="sf-btn sf-x" type="button" aria-label="Clear" title="Clear"${o.value ? "" : " hidden"}>${ic("close")}</button>`}${o.mic ? `<button class="sf-btn mic-btn" id="micBtn" type="button" aria-label="Search by Voice" title="Search by Voice" hidden>${ic("mic")}</button>` : ""}<button class="sf-btn sf-go"${o.go ? ` id="${o.go}"` : ""} type="submit" aria-label="Search" title="Search">${ic("search")}</button></span></form>`;
+  }
+  // Shows the clear button when there is text and makes room for however many buttons show. onSubmit, if given, is what Enter and the
+  // button do (the page's own submit listener does the rest). Call again after showing or hiding a button (the mic)
+  function wireSearch(form, onSubmit) {
+    if (!form) return;
+    const input = $(".sf-in", form), x = $(".sf-x", form);
+    const sync = () => {
+      if (x) x.hidden = !input.value;
+      form.style.setProperty("--sf-n", $$(".sf-btn", form).filter((b) => !b.hidden).length);
+    };
+    if (!form.dataset.wired) {
+      form.dataset.wired = "1";
+      input.addEventListener("input", sync);
+      if (x) x.addEventListener("click", () => { input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); input.focus(); });
+      if (onSubmit) form.addEventListener("submit", (e) => { e.preventDefault(); onSubmit(e); });
+    }
+    sync();
   }
 
   function setupMic(input, onDone) {
@@ -2931,9 +3168,8 @@
   function fixMatch(t) {
     const s = sheet(`<h2>Fix Match</h2><p class="secondary">The file is named <b>${esc(t.guess_name)}</b>. Search for the right film or show. Installed addons with search are included too.</p>
       <div class="toolbar" style="margin:14px 0">
-        <label class="search grow">${ic("search")}<input id="fmq" value="${esc(t.guess_name)}" placeholder="Title"></label>
-        <select class="plain" id="fmk"><option value="movie" ${t.kind === "movie" ? "selected" : ""}>Movie</option><option value="series" ${t.kind === "series" ? "selected" : ""}>TV Show</option></select>
-        <button class="btn secondary small" id="fmGo">Search</button>
+        ${searchField({ form: "fmForm", input: "fmq", cls: "grow", label: "Title to search for", placeholder: "Title", value: t.guess_name, go: "fmGo" })}
+        <select class="plain" id="fmk" aria-label="Movie or TV Show"><option value="movie" ${t.kind === "movie" ? "selected" : ""}>Movie</option><option value="series" ${t.kind === "series" ? "selected" : ""}>TV Show</option></select>
       </div>
       ${t.files.length ? `<label class="fm-ep"><input type="checkbox" class="switch" id="fmEp"> <span><b>This is one episode of a show</b><span class="secondary">For a clip or a file whose name has no season and episode. Pick the show below and say which episode it is.</span></span></label>
         <div class="fm-epbox" id="fmEpBox" hidden>${t.files.length > 1 ? `<select class="plain" id="fmFile" aria-label="Which file">${t.files.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("")}</select>` : ""}
@@ -2970,8 +3206,7 @@
         }));
       } catch (e) { box.innerHTML = `<div class="err-note">${esc(e.message)}</div>`; }
     };
-    $("#fmGo", s.el).onclick = go;
-    $("#fmq", s.el).addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    wireSearch($("#fmForm", s.el), go);
     go();
   }
 
@@ -3179,7 +3414,7 @@
         ${r.groups.length > 1 || r.fav_count ? `<label class="live-sel"><span class="sr">Category</span><select class="plain" id="lvGroup" aria-label="Category"><option value="">All Categories</option>${r.fav_count ? `<option value="__fav" ${st.fav ? "selected" : ""}>★ Favourites</option>` : ""}${r.groups.map((x) => `<option value="${esc(x)}" ${st.group === x && !st.fav ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>` : ""}
       </div>
       ${guide ? `<div id="guide" class="guide"></div>` : `
-      <form class="search live-search" id="lsForm" role="search">${ic("search")}<input id="lsq" type="search" placeholder="Find a channel" value="${esc(st.q)}" autocomplete="off"></form>
+      ${searchField({ form: "lsForm", input: "lsq", cls: "live-search", label: "Find a channel", placeholder: "Find a channel", value: st.q })}
       <div id="favRow"></div>
       <div id="liveRows"></div>
       <section class="section"><h2 class="section-title">${st.fav ? "Favourites" : st.group || st.country ? esc([flag(st.country), st.group].filter(Boolean).join(" ")) : "Channels"} <span class="from" id="chCount">${r.total ? liveCount(r) : ""}</span></h2>
@@ -3213,6 +3448,7 @@
       $("#liveRows").hidden = !!st.q;
     };
     keyboardOnDemand($("#lsq"));
+    wireSearch($("#lsForm"));
     $("#lsq").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => { st.q = e.target.value.trim(); find(); }, 300); });
     $("#lsForm").onsubmit = (e) => { e.preventDefault(); clearTimeout(t); st.q = $("#lsq").value.trim(); find(); };
     // More channels as you scroll down
@@ -4047,7 +4283,7 @@
       <button class="round-btn sm" data-mmdel="${f.id}" aria-label="Delete ${esc(f.title)}" title="Delete">${ic("trash")}</button></div>`;
     const selSize = () => st.rows.filter((f) => st.sel.has(f.id)).reduce((a, f) => a + f.size, 0);
     function drawFiles() {
-      body.innerHTML = `<div class="ip-form"><input id="mmQ" type="search" autocomplete="off" placeholder="Search" value="${esc(st.q)}" aria-label="Search downloaded media">
+      body.innerHTML = `<div class="ip-form">${searchField({ form: "mmForm", input: "mmQ", cls: "grow", label: "Search downloaded media", placeholder: "Search", value: st.q })}
         <select class="plain" id="mmSort" aria-label="Sort by"><option value="size" ${st.sort === "size" ? "selected" : ""}>Biggest First</option><option value="new" ${st.sort === "new" ? "selected" : ""}>Newest First</option><option value="name" ${st.sort === "name" ? "selected" : ""}>Name</option></select></div>
         <div class="mm-list">${st.rows.map(row).join("") || `<p class="secondary sr-empty">${st.q ? "Nothing matches that." : "Nothing on the Storage Box."}</p>`}</div>
         ${st.next != null ? `<div class="actions"><button class="btn secondary small" id="mmMore">Show More</button></div>` : ""}
@@ -4056,6 +4292,7 @@
              <div class="actions end"><button class="btn secondary small" id="mmNo">Cancel</button><button class="btn danger-solid small" id="mmYes" ${st.busy ? "disabled" : ""}>${st.busy ? "Deleting" : "Delete"}</button></div>`
           : `<div class="actions end">${st.sel.size ? `<button class="btn danger-solid small" id="mmDelSel">${ic("trash")} Delete ${st.sel.size} Selected (${bytes(selSize())})</button>` : ""}<button class="btn secondary small" data-close>Close</button></div>`}</div>`;
       $("#mmQ", body).oninput = (e) => { clearTimeout(st.qt); st.qt = setTimeout(() => { st.q = e.target.value; load(true, true); }, 300); };
+      wireSearch($("#mmForm", body), () => { clearTimeout(st.qt); st.q = $("#mmQ", body).value; load(true, true); });
       $("#mmSort", body).onchange = (e) => { st.sort = e.target.value; load(true); };
       $$("[data-mmsel]", body).forEach((c) => (c.onchange = () => { c.checked ? st.sel.add(c.dataset.mmsel) : st.sel.delete(c.dataset.mmsel); st.confirm = false; drawFiles(); }));
       $$("[data-mmdel]", body).forEach((b) => (b.onclick = () => { st.sel = new Set([b.dataset.mmdel]); st.confirm = true; drawFiles(); const y = $("#mmYes", body); if (y) y.scrollIntoView({ block: "nearest" }); }));
@@ -4596,7 +4833,7 @@
     const r = await api("/api/alerts");
     if (n !== ROUTE_N) return;
     const when = (t) => ago(t);
-    const title = (x) => x.kind === "season" ? `New season of ${esc(x.name)}` : x.count > 1 ? `${x.count} new episodes of ${esc(x.name)}` : `New episode of ${esc(x.name)}`;
+    const title = (x) => x.kind === "season" ? `Season ${x.season} of ${esc(x.name)} is out` : x.count > 1 ? `${x.count} new episodes of ${esc(x.name)}` : `New episode of ${esc(x.name)}`;
     $("#alBody").innerHTML = r.items.length ? `<div class="actions end" style="margin:0 0 12px"><button class="btn secondary small" id="alClear">Clear All</button></div>
       <div class="list al-list">${r.items.map((x) => `<div class="li al-item ${x.unread ? "unread" : ""}">
         <a class="al-art" href="#/title/${esc(x.title_id)}" tabindex="-1" aria-hidden="true">${x.poster ? `<img loading="lazy" decoding="async" src="${img(x.poster, 0, 160)}" alt="" data-fallback="hide">` : ""}</a>
@@ -4676,7 +4913,7 @@
   }
 
   // When and why videos stopped to load, from the players and the server, so a "it keeps buffering" can be looked up
-  const PLOG_NAMES = { handoff: "Next episode", start: "Slow start", stall: "Stopped to load", seek_wait: "Wait after skipping", slow_piece: "Slow piece", hls_error: "Player error", hls_restart: "Stream restarted", error: "Error", hls_start: "Converting started", ffmpeg_died: "Converting stopped", slow_storage: "Storage Box slow" };
+  const PLOG_NAMES = { handoff: "Next episode", start: "Slow start", stall: "Stopped to load", seek_wait: "Wait after skipping", slow_piece: "Slow piece", hls_error: "Player error", hls_restart: "Stream restarted", error: "Error", hls_start: "Converting started", ffmpeg_died: "Converting stopped", slow_storage: "Storage Box slow", play_info: "Played", no_picture: "No picture" };
   async function drawPlayLog() {
     const r = await api("/api/admin/playlog").catch(() => null);
     const box = $("#playLog");
@@ -4686,9 +4923,17 @@
     const sumLine = Object.entries(sum).map(([k, v]) => `${esc(k)}: ${v.n} ${v.n === 1 ? "stop" : "stops"}, ${Math.round(v.s)} s`).join("<br>");
     // Starts are logged every time, only slow ones (over 5 seconds) are worth showing
     // Moving on to the next episode logs every step, only the ones where something went wrong show here
-    const items = r.items.filter((x) => !((x.kind === "start" || x.kind === "hls_start") && (x.secs || 0) < 5)
+    // A play that went well (direct, first picture quickly, nothing dropped) isn't a problem: Played shows only when it was converted, slow or rough
+    const fine = (x) => { const d = x.data || {}; return x.kind === "play_info" && d.mode === "direct" && (d.first_frame == null || d.first_frame < 8) && !(d.dropped > 30) && !d.retries; };
+    const items = r.items.filter((x) => !((x.kind === "start" || x.kind === "hls_start") && (x.secs || 0) < 5) && !fine(x)
       && !(x.kind === "handoff" && ["chain_start", "lookup_ok", "native_open"].includes((x.data || {}).stage))).slice(0, 25);
-    const detail = (x) => { const d = x.data || {}; return [x.platform, x.profile, d.mode === "hls" ? "converted" : d.mode === "direct" ? "direct play" : "", d.ahead != null ? `${d.ahead} s ready` : "", d.pos != null ? `at ${clock(d.pos)}` : "", d.details, d.code ? `answer ${d.code}` : "", d.error, d.mb ? `${d.mb} MB` : "", d.stage, d.why, d.app ? `app ${d.app}` : ""].filter(Boolean).map(String).join(" · "); };
+    const MODE = { hls: "converted", direct: "direct play", copy: "picture copied", transcode: "picture converted" };
+    const PLAYER = { android: "Android player", web: "web player", exo: "Kino player" };
+    // The video and what was done with it (Played and No picture come from the players and the converter), so "sound but no picture" can be read here
+    const detail = (x) => { const d = x.data || {}; return [x.platform, x.profile, PLAYER[d.engine] || "", MODE[d.mode] || "", d.codec, d.format && d.format !== d.codec ? `decoder sees ${d.format}` : "", d.decoder,
+      d.first_frame != null ? `first picture ${d.first_frame} s` : "", d.dropped ? `${d.dropped} dropped` : "", d.retries ? `${d.retries} reconnects` : "", d.ahead != null ? `${d.ahead} s ready` : "",
+      d.pos != null ? `at ${clock(d.pos)}` : "", d.details, d.code ? `answer ${d.code}` : "", d.error, d.mb ? `${d.mb} MB` : "", d.stage, d.why,
+      d.caps && String(d.caps).length > 12 ? `decodes: ${d.caps}` : "", d.app ? `app ${d.app}` : ""].filter(Boolean).map(String).join(" · "); };
     box.innerHTML = `<section class="card backups"><h2 class="set-title">Playback Problems</h2>
       <p class="secondary set-hint">When videos stopped to load, started slowly or broke off, from the players and from the server. Kept for 2 weeks.</p>
       <p class="set-hint">${sumLine ? `<b>Last 24 hours</b><br>${sumLine}` : "No stops to load in the last 24 hours."}${r.top.length ? `<br>Most stops: ${r.top.map((x) => `${esc(x.name || "?")} (${x.n}, ${Math.round(x.s || 0)} s)`).join(", ")}` : ""}</p>
@@ -4880,6 +5125,55 @@
     const t = types[codec];
     if (!t) return true;
     return (MS && MS.isTypeSupported && MS.isTypeSupported(t)) || pl.v.canPlayType(t) !== "";
+  }
+
+  // What this screen's video decoders can do, as the server's parse_caps reads it: the tallest picture per codec (and its 10 bit profile), 0 for
+  // none. The app (5.4) asks Android itself (KinoAndroid.videoCaps), a browser is asked through MediaSource with the exact profile, so a TV
+  // whose web video says yes to HEVC but not to HEVC Main 10 gets that file converted instead of playing its sound over black. Kept per device
+  const CAPS_KEY = "kino-caps-v1";
+  let CAPS = null;
+  function deviceCaps() {
+    if (CAPS) return CAPS;
+    try { if (window.KinoAndroid && typeof window.KinoAndroid.videoCaps === "function") { CAPS = JSON.parse(window.KinoAndroid.videoCaps()); return CAPS; } } catch (_) {}
+    try { const k = JSON.parse(localStorage.getItem(CAPS_KEY) || "null"); if (k && Date.now() - k.at < 7 * 86400000 && k.ua === navigator.userAgent) { CAPS = k.caps; return CAPS; } } catch (_) {}
+    const MS = window.ManagedMediaSource || window.MediaSource;
+    const ok = (t) => { try { return !!((MS && MS.isTypeSupported && MS.isTypeSupported(t)) || pl.v.canPlayType(t) !== ""); } catch (_) { return false; } };
+    const h = (t) => (ok(t) ? 1080 : 0);
+    CAPS = {
+      v: 1, src: "web", avc: h('video/mp4; codecs="avc1.640028"'), avc10: h('video/mp4; codecs="avc1.6E0028"'),
+      hevc: h('video/mp4; codecs="hvc1.1.6.L120.90"'), hevc10: h('video/mp4; codecs="hvc1.2.4.L120.90"'),
+      av1: h('video/mp4; codecs="av01.0.08M.08"'), av110: h('video/mp4; codecs="av01.0.08M.10"'),
+      vp9: h('video/mp4; codecs="vp09.00.40.08"'), vp910: h('video/mp4; codecs="vp09.02.40.10"'), mpeg2: 0, dv: ok('video/mp4; codecs="dvh1.08.06"') ? 1 : 0,
+      hdr: window.matchMedia && matchMedia("(dynamic-range: high)").matches ? 1 : 0,
+    };
+    // 4K where the browser says it decodes it smoothly (MediaCapabilities), else 1080p at most. Ready for the next play
+    const big = { avc: "avc1.640033", hevc: "hvc1.1.6.L153.90", hevc10: "hvc1.2.4.L153.90", av1: "av01.0.12M.08", av110: "av01.0.12M.10", vp9: "vp09.00.51.08", vp910: "vp09.02.51.10" };
+    const caps = CAPS;
+    if (navigator.mediaCapabilities && navigator.mediaCapabilities.decodingInfo) {
+      Promise.all(Object.entries(big).filter(([k]) => caps[k]).map(([k, c]) => navigator.mediaCapabilities.decodingInfo({ type: "media-source", video: { contentType: `video/mp4; codecs="${c}"`, width: 3840, height: 2160, bitrate: 20e6, framerate: 24 } })
+        .then((r) => { if (r.supported && r.smooth) caps[k] = 2160; }).catch(() => {})))
+        .then(() => { try { localStorage.setItem(CAPS_KEY, JSON.stringify({ at: Date.now(), ua: navigator.userAgent, caps })); } catch (_) {} });
+    }
+    return CAPS;
+  }
+  // The same rules as the server's video_playable: can this screen show this video (a probe of it) as it is
+  function videoOk(v) {
+    if (!v || !v.codec) return true;
+    const c = deviceCaps(), key = { h264: "avc", hevc: "hevc", av1: "av1", vp9: "vp9", mpeg2video: "mpeg2" }[v.codec];
+    if (!key) return codecOk(v.codec);
+    let bits = v.bits || (/\b10\b/.test(String(v.profile || "")) ? 10 : 8);
+    if (v.dovi && !c.dv) { if (v.dv_profile === 5) return false; bits = Math.max(bits, 10); }
+    const have = c[bits > 8 ? key + "10" : key] || 0;
+    return have > 0 && (!v.height || v.height <= have + 16);
+  }
+  // Titles (by codec and size) that showed no picture on this device: they go straight to the converted picture next time
+  const VT_KEY = "kino-vt-v1";
+  const vtPrint = (v) => (v && v.codec ? [v.codec, v.profile || "", v.bits || "", v.height || "", v.transfer || "", v.dv_profile || ""].join("|") : "");
+  function vtNeeded(info) {
+    try { const l = JSON.parse(localStorage.getItem(VT_KEY) || "[]"); return l.includes(info.id) || (!!vtPrint(info.video) && l.includes(vtPrint(info.video))); } catch (_) { return false; }
+  }
+  function vtRemember(info) {
+    try { const l = JSON.parse(localStorage.getItem(VT_KEY) || "[]").filter((x) => x !== info.id && x !== vtPrint(info.video)); l.push(info.id); if (vtPrint(info.video)) l.push(vtPrint(info.video)); localStorage.setItem(VT_KEY, JSON.stringify(l.slice(-60))); } catch (_) {}
   }
 
   function showMsg(title, text, actions = "") {
@@ -5262,7 +5556,7 @@
     }, 5000);
     window.KinoAndroid.playNative(JSON.stringify({
       loader, startBudget: budget,
-      isStream: !!info.stream, torbox: !!(info.stream && !info.src), moreSources: moreSources(fid),
+      isStream: !!info.stream, torbox: !!(info.stream && !info.src), moreSources: moreSources(fid), canConvert: !!info.convert,
       art, video: info.video || {}, credits: info.credits || 0, autoplay: prefs.autoplay !== false, loadStats: prefs.load_stats !== false,
       subSize: prefs.sub_size || "m", titleId: info.title_id || (t && t.id) || null,
       next: n ? { id: n.id || null, video_id: n.video_id || null, name: n.name ? nice(n.name) : null, season: n.season ?? null, episode: n.episode ?? null, thumbnail: n.thumbnail || null } : null,
@@ -5271,7 +5565,8 @@
       audioN, audioChosen: audioN !== info.default_audio, audioLang: langCode(prefs.audio_lang), subLang: langCode(prefs.sub_lang), subs,
       checkFake: !!(info.stream && (info.kind === "movie" || info.kind === "series")), expect: info.expect || 0, autoNextSource: !!prefs.auto_next_source,
       intro: info.intro, autoSkip: !!prefs.skip_intro, stillMins: Number(prefs.still_watching) || 0, dovi: !!(info.video && info.video.dovi),
-      forceHls: !!(info.video && info.video.codec && !["h264", "hevc", "av1", "vp9", "mpeg4", "mpeg2video", "vp8"].includes(info.video.codec)),
+      forceHls: !!(info.video && info.video.codec && (!["h264", "hevc", "av1", "vp9", "mpeg4", "mpeg2video", "vp8"].includes(info.video.codec)
+        || (info.video.codec === "h264" && (info.video.bits > 8 || /\b10\b/.test(info.video.profile || ""))) || (info.video.dovi && info.video.dv_profile === 5))),
     }));
     return true;
   }
@@ -5544,6 +5839,7 @@
     pl.cookieless = false;
     pl.info = info; pl.cues = null; pl.subId = null; pl.upNextShown = false; pl.introSkipped = false; pl.fakeAsked = false; pl.greenChecked = false; pl.frameAt = 0;
     pl.playedAt = 0; pl.stalls = []; pl.bufStart = 0; pl.lastSeek = 0; pl.stallAskedAt = 0; pl.sameRetries = 0; pl.hlsRestarts = []; pl.ad = 0; pl.openAt = Date.now(); pl.startLogged = false;
+    pl.vtTried = false; pl.decision = ""; pl.decisionWhy = ""; pl.firstFrameAt = 0; pl.infoLogged = false;
     pl.title = opts.title || null;
     const prefs = info.prefs || {};
     subLook(prefs);
@@ -5563,6 +5859,14 @@
         const p = await prepareSource(fid, my);
         if (p === false || my !== PLAY_N || pl.info !== info) return;
         if (p) { closePlayer(true, true); prepFailed(fid, opts.from, p); return; }
+      }
+      // A source whose picture this screen can't show (known from an earlier look, or it showed no picture here before): the server converts it
+      if (info.convert && (!videoOk(info.video) || vtNeeded(info))) {
+        await startHls(opts.from != null ? opts.from : info.resume || 0, { vt: true });
+        pl.evStarted = false; pl.subUserSet = false;
+        pl.saveT = setInterval(saveProgress, 10000);
+        wakeUi();
+        return;
       }
       pl.mode = "direct";
       loadPhase(3, "Starting");
@@ -5589,6 +5893,12 @@
           pl.v.src = info.src;
           pl.v.addEventListener("loadedmetadata", () => { if (pl.info !== info || my !== PLAY_N) return; if (at0) pl.v.currentTime = at0; }, { once: true });
           pl.v.play().catch(() => {});
+          return;
+        }
+        // A picture this browser can't decode (3) or a file it can't read (4): the server converts it, once, if it can
+        if ((code === 3 || code === 4) && info.convert && !pl.vtTried) {
+          plog("no_picture", null, { why: `media error ${code}`, mode: "direct", codec: info.vdesc || "" });
+          startHls(pl.v.currentTime || (opts.from || 0), { vt: true });
           return;
         }
         // Online sources often stall on the first try, one more go before saying it won't play
@@ -5644,20 +5954,17 @@
     const dlBtn = info.download ? `<a class="btn secondary small" href="${esc(info.download)}&save=1">${ic("download")} Download</a>
       <button class="btn secondary small" id="copyLink">${ic("link")} Copy link for VLC</button>` : "";
 
-    if (info.direct && codecOk(vcodec) && pl.audio === info.default_audio) {
+    if (info.direct && codecOk(vcodec) && videoOk(info.video) && !vtNeeded(info) && pl.audio === info.default_audio) {
       pl.mode = "direct";
       loadPhase(3, "Starting");
       loadNote(["Direct play", vcodec && vcodec.toUpperCase(), ...(info.badges || [])].filter(Boolean).join(" · "));
       pl.v.src = `/api/stream/${fid}/direct`;
       pl.v.addEventListener("loadedmetadata", () => { if (pl.info !== info || my !== PLAY_N) return; if (start) pl.v.currentTime = start; }, { once: true });
       pl.v.play().catch(() => {});
-    } else if (!codecOk(vcodec)) {
-      loadHide();
-      showMsg("This browser can't play this video", `It uses ${String(vcodec).toUpperCase()} video. Safari or Chrome on a Mac usually can, or you can download it and use VLC.`, dlBtn);
-      wireCopy(info);
-      return;
     } else {
-      await startHls(start);
+      // The server copies the picture when this screen decodes it, and converts it (8 bit H.264) when it doesn't. A browser that can't decode the
+      // video at all used to get "This browser can't play this video", the server converts it now
+      await startHls(start, { vt: vtNeeded(info) });
     }
     pl.v.playbackRate = pl.rate;
     const pickSub = () => {
@@ -5688,9 +5995,13 @@
     };
   }
 
-  async function startHls(t) {
+  // o.vt: convert the picture whatever the server would pick (it showed no picture when copied or played directly). Remembered for the rest of
+  // this play, so a restart after a pause or a seek converts it again
+  async function startHls(t, o = {}) {
     // Moving on to another source closes this one first, anything still on its way here from the old one has nothing to start
     if (!pl.info) return;
+    if (o.vt) pl.vtTried = true;
+    const vt = !!pl.vtTried;
     const my = PLAY_N;
     // Every call gets its own number, if a newer one starts while this waits for the server this one stands down
     const mine = pl.hlsSeq = (pl.hlsSeq || 0) + 1;
@@ -5703,9 +6014,14 @@
     const vc = pl.info.video || {};
     loadPhase(3, "Starting");
     const au = (pl.info.audio || []).find((x) => x.n === pl.audio);
-    loadNote([vc.codec && !["h264", "hevc", "av1", "vp9"].includes(vc.codec) ? "converting the video for this screen" : "", au && au.label, vc.dovi ? "Dolby Vision to HDR" : "", t > 1 ? `from ${clock(t)}` : ""].filter(Boolean).join(" · "));
+    const conv = vt || (vc.codec && (!["h264", "hevc", "av1", "vp9"].includes(vc.codec) || !videoOk(vc)));
+    loadNote([o.vt ? "Switching to a compatible stream" : "", conv ? "converting the video for this screen" : "", au && au.label, vc.dovi && !conv ? "Dolby Vision to HDR" : "", t > 1 ? `from ${clock(t)}` : ""].filter(Boolean).join(" · "));
     try {
-      r = await api(`/api/${pl.cookieless ? "cast" : "play"}/${pl.info.id}`, { t, audio: pl.audio, hevc: pl.cookieless ? false : codecOk("hevc"), ad: pl.ad || 0 });
+      const body = { t, audio: pl.audio, hevc: pl.cookieless ? false : codecOk("hevc"), ad: pl.ad || 0 };
+      if (!pl.cookieless) body.caps = deviceCaps();
+      if (vt) body.vt = true;
+      r = await api(`/api/${pl.cookieless ? "cast" : "play"}/${pl.info.id}`, body);
+      pl.decision = r.decision || (vt ? "transcode" : "copy"); pl.decisionWhy = r.why || "";
       if (pl.cookieless) r.url = location.origin + r.url;  // for AirPlay, a link that works without this page's login
     } catch (e) {
       if (my !== PLAY_N || !pl.info || mine !== pl.hlsSeq) return;
@@ -6411,6 +6727,33 @@
     pl.advT = t;
   });
   v.addEventListener("progress", drawTime);
+  // What happened with this play, once, five seconds into it: the file's video, direct or copied or converted (and why), frames shown and
+  // dropped, how long to the first picture. Goes to the Playback Problems card. With ?debug=1 (once per device, ?debug=0 ends it) a small box
+  // on the player shows the same, live
+  const DEBUG = (() => { try { const q = new URLSearchParams(location.search).get("debug"); if (q != null) localStorage.setItem("kino-debug", q === "1" ? "1" : "0"); return localStorage.getItem("kino-debug") === "1"; } catch (_) { return false; } })();
+  function webPlayInfo() {
+    const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null, info = pl.info || {};
+    return { engine: "web", mode: pl.mode === "hls" ? pl.decision || "copy" : pl.mode, why: pl.decisionWhy || undefined, codec: info.vdesc || (info.video && info.video.codec) || "",
+      size: `${v.videoWidth}x${v.videoHeight}`, frames: q ? q.totalVideoFrames : null, dropped: q ? q.droppedVideoFrames : null,
+      first_frame: pl.firstFrameAt && pl.openAt ? Math.round((pl.firstFrameAt - pl.openAt) / 100) / 10 : null, caps: (deviceCaps() || {}).src || "", app: ANDROID ? window.KinoAndroid.version() : undefined };
+  }
+  v.addEventListener("playing", () => {
+    if (!pl.info || pl.info.live) return;
+    if (!pl.firstFrameAt) {
+      pl.firstFrameAt = Date.now();
+      if (typeof v.requestVideoFrameCallback === "function") v.requestVideoFrameCallback(() => { pl.firstFrameAt = Date.now(); });
+    }
+    const id = pl.info.id;
+    setTimeout(() => { if (!pl.info || pl.info.id !== id || pl.infoLogged || pl.el.hidden) return; pl.infoLogged = true; plog("play_info", pl.firstFrameAt && pl.openAt ? (pl.firstFrameAt - pl.openAt) / 1000 : null, webPlayInfo()); }, 5000);
+  });
+  if (DEBUG) {
+    const box = document.createElement("pre");
+    box.className = "pl-debug";
+    box.style.cssText = "position:absolute;top:8px;left:8px;z-index:9;margin:0;padding:6px 8px;font:12px/1.35 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,0.6);border-radius:6px;pointer-events:none;max-width:60vw;white-space:pre-wrap";
+    pl.el.appendChild(box);
+    setInterval(() => { if (pl.el.hidden || !pl.info) { box.textContent = ""; return; } const d = webPlayInfo(); box.textContent = Object.entries(d).filter(([, x]) => x != null && x !== "").map(([k, x]) => `${k}: ${x}`).join("\n"); }, 1000);
+    window.kinoDebugPlay = (fid, o) => playFile(fid, o || {});
+  }
   v.addEventListener("waiting", () => { if (!LOAD.on) spinner(true); if (!pl.bufStart) { pl.bufStart = Date.now(); pl.bufAhead = aheadNow(); } });
   v.addEventListener("playing", () => {
     // For the playback log: how long it took to start, and every stop to load with how much was ready when it happened
@@ -6448,14 +6791,27 @@
   // Sound but no picture: some TVs' web video plays the audio of a film and shows one frozen frame. Six seconds into a film the page looks at how many
   // pictures were really shown, and if there were none (or next to none) it hands the film over to the app's own player, from the same spot. Not for a
   // film that was sent to the web player on purpose (the app's player had failed on it), so it can't bounce back and forth
+  // A picture this screen can't decode while the sound plays (HEVC 10 bit, Dolby Vision 5, AV1 on an older TV): four seconds of sound with no
+  // picture size or no frames shown, and the server converts the picture instead (8 bit H.264), with one line on the loading screen. This title
+  // (and others like it) go straight to the converted picture on this device after that
   v.addEventListener("playing", () => {
     clearTimeout(pl.picT);
-    if (!nativeOk() || !pl.info || pl.info.live || pl.mode === "live" || (pl.opts && pl.opts.web) || pl.switchedNative === pl.info.id) return;
+    if (!pl.info || pl.info.live || pl.mode === "live" || pl.info.offline) return;
     const id = pl.info.id;
     pl.picT = setTimeout(() => {
       if (pl.el.hidden || v.paused || !pl.info || pl.info.id !== id) return;
       const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null, frames = q ? q.totalVideoFrames : -1;
-      if (v.currentTime < 3 || !(v.videoWidth === 0 || frames === 0 || (frames > 0 && frames < 3))) return;
+      if (v.currentTime < 2 || !(v.videoWidth === 0 || frames === 0 || (frames > 0 && frames < 3))) return;
+      const info = pl.info, canConv = !pl.vtTried && !pl.cookieless && (!info.stream || info.convert || !info.src);
+      plog("no_picture", null, { why: `no picture after 4 s (${v.videoWidth}x${v.videoHeight}, ${frames} frames)`, mode: pl.mode === "hls" ? pl.decision || "copy" : "direct", codec: info.vdesc || (info.video && info.video.codec) || "" });
+      if (canConv) {
+        vtRemember(info);
+        const tt = pl.title;
+        loadShow(tt ? { background: tt.background, logo: tt.logo } : info.art, tt ? tt.name : info.show || info.name);
+        startHls(pos(), { vt: true });
+        return;
+      }
+      if (!nativeOk() || (pl.opts && pl.opts.web) || pl.switchedNative === id) return;
       pl.switchedNative = id;
       const at = pos(), o = { ...(pl.opts || {}), from: at, web: false };
       toast("No picture in the web player, switching to the Kino Player", 5000);

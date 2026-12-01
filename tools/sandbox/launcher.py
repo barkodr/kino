@@ -176,7 +176,7 @@ class Sandbox:
         src = self.videos / "episode.mp4"
         # Orbit of Ash: Cinemeta has no background for it, so its Library card has a poster and no banner
         items = [("torrents/Glass Orchard (2018)/Glass.Orchard.2018.1080p.WEB-DL.mp4",), ("torrents/Orbit of Ash (2025)/Orbit.of.Ash.2025.1080p.WEB-DL.mp4",)] + \
-                [(f"torrents/Little.Foxes.S01.1080p.WEB-DL/Little.Foxes.S01E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3)] + \
+                [(f"torrents/Little.Foxes.S02.1080p.WEB-DL/Little.Foxes.S02E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3)] + \
                 [(f"torrents/Ridge.Patrol.S02.1080p.WEB-DL/Ridge.Patrol.S02E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2)] + \
                 [(f"torrents/Mercy.Bay.S03.1080p.WEB-DL/Mercy.Bay.S03E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3, 4)]
         for (rel,) in items:
@@ -214,7 +214,8 @@ class Sandbox:
         ids = {}
         while time.time() < end and len(ids) < len(want):
             for t in c.get("/api/library").json().get("titles", []):
-                if t.get("name") in want and t.get("id") and t.get("kind") == "series":
+                # Matched too (an imdb id): the New Episodes rules need the episodes' air dates (docs/new-episodes.md)
+                if t.get("name") in want and t.get("id") and t.get("kind") == "series" and t.get("imdb"):
                     ids[t["name"]] = t["id"]
             if len(ids) < len(want):
                 time.sleep(1)

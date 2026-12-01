@@ -23,6 +23,12 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.source.LoadEventInfo;
+import androidx.media3.exoplayer.source.MediaLoadData;
+
+import java.io.IOException;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.PlayerView;
@@ -50,9 +56,17 @@ class ExoEngine implements Engine {
         if (!subLang.isEmpty()) pb.setPreferredTextLanguage(subLang).setSelectUndeterminedTextLanguage(false);
         ts.setParameters(pb.build());
         http = new DefaultHttpDataSource.Factory().setUserAgent(ua).setDefaultRequestProperties(headers)
-                .setConnectTimeoutMs(20000).setReadTimeoutMs(30000).setAllowCrossProtocolRedirects(false);
+                .setConnectTimeoutMs(20000).setReadTimeoutMs(30000).setAllowCrossProtocolRedirects(true);
+        // A piece that fails to load is asked for again after 1, 2, 4, 8 s (it was 1 s more each time), so a source that is busy for a moment
+        // gets room to answer instead of a burst of new connections. Each try is counted for the debug box
+        LoadErrorHandlingPolicy retry = new DefaultLoadErrorHandlingPolicy(5) {
+            @Override public long getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo e) {
+                long d = super.getRetryDelayMsFor(e);
+                return d == C.TIME_UNSET ? d : Math.min(8000, 1000L << Math.max(0, Math.min(3, e.errorCount - 1)));
+            }
+        };
         player = new ExoPlayer.Builder(c, new DefaultRenderersFactory(c).setEnableDecoderFallback(true))
-                .setTrackSelector(ts).setMediaSourceFactory(new DefaultMediaSourceFactory(http))
+                .setTrackSelector(ts).setMediaSourceFactory(new DefaultMediaSourceFactory(http).setLoadErrorHandlingPolicy(retry))
                 .setLoadControl(loadControl(c, lowRam))
                 .build();
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
@@ -96,6 +110,10 @@ class ExoEngine implements Engine {
         });
         player.addAnalyticsListener(new AnalyticsListener() {
             @Override public void onBandwidthEstimate(EventTime t, int loadMs, long bytes, long bitrate) { l.onBandwidth(bitrate); }
+            @Override public void onVideoDecoderInitialized(EventTime t, String name, long initializedTimestampMs, long initializationDurationMs) { decoder = name; }
+            @Override public void onDroppedVideoFrames(EventTime t, int n, long elapsedMs) { dropped += n; }
+            @Override public void onLoadError(EventTime t, LoadEventInfo li, MediaLoadData md, IOException e, boolean cancelled) { if (!cancelled) reconnects++; }
+            @Override public void onLoadCompleted(EventTime t, LoadEventInfo li, MediaLoadData md) { bytes += li.bytesLoaded; }
         });
     }
 
@@ -112,6 +130,33 @@ class ExoEngine implements Engine {
         return new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(lowRam ? 30000 : 40000, lowRam ? 60000 : 90000, 2500, 8000)
                 .setTargetBufferBytes(bytes).setPrioritizeTimeOverSizeThresholds(false).build();
+    }
+
+    String decoder = "";
+    int dropped, reconnects;
+    long bytes;
+
+    /** Why the picture can't be shown: the file has a video track and this device has no decoder for any of it. Exoplayer then quietly plays
+     *  the sound alone over black (what "sound but no picture" was). null when the picture can play */
+    String videoProblem() {
+        Tracks t = player.getCurrentTracks();
+        if (!t.containsType(C.TRACK_TYPE_VIDEO)) return null;
+        for (Tracks.Group g : t.getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_VIDEO) continue;
+            for (int i = 0; i < g.length; i++) if (g.isTrackSupported(i, false)) return null;
+        }
+        return "no decoder for " + videoFormat();
+    }
+
+    /** The video as exoplayer sees it, like video/hevc hvc1.2.4.L153 3840x2160 HDR10 */
+    String videoFormat() {
+        for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_VIDEO || g.length == 0) continue;
+            Format f = g.getTrackFormat(0);
+            String hdr = f.colorInfo == null ? "" : f.colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084 ? " HDR10" : f.colorInfo.colorTransfer == C.COLOR_TRANSFER_HLG ? " HLG" : "";
+            return (f.sampleMimeType == null ? "?" : f.sampleMimeType) + (f.codecs == null ? "" : " " + f.codecs) + (f.width > 0 ? " " + f.width + "x" + f.height : "") + hdr;
+        }
+        return "";
     }
 
     @Override public String name() { return "exo"; }

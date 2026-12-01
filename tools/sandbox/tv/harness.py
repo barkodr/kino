@@ -37,6 +37,7 @@ SCREENS = {
     "ipad": {"viewport": (820, 1180), "ua": "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
              "mobile": True, "touch": True, "dsf": 2},
     "laptop": {"viewport": (1366, 860), "ua": EDGE_UA},
+    "desktop": {"viewport": (1920, 1080), "ua": EDGE_UA},
 }
 
 # What a Google TV remote sends into the WebView. Android turns DPAD keys into ordinary arrow key events in the page (keyCode 19-22 become
@@ -379,7 +380,7 @@ WEAK_JS = "Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 4
 
 @contextlib.contextmanager
 def open_screen(base_url, screen="tv", profile=1, name=None, artifacts=None, br=None, online=False, trailers=True, weak=False):
-    """A page of Kino with a profile open, on one of SCREENS (tv, tv1080, iphone, ipad, laptop). Only this machine is reachable unless
+    """A page of Kino with a profile open, on one of SCREENS (tv, tv1080, iphone, ipad, laptop, desktop). Only this machine is reachable unless
     online=True. trailers=True answers YouTube with a fake player (cards grow like on a real TV), weak=True reports a 4 core 2 GB device"""
     spec = SCREENS[screen]
     with (contextlib.nullcontext(br) if br else browser()) as b:

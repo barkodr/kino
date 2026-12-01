@@ -513,6 +513,11 @@ def ua_family(ua):
     """Browser plus os, like chrome on windows. Stays the same through browser updates but not across browsers,
     so cookies copied into another browser (edge and brave copy chromes on first run) dont carry the admin over"""
     ua = str(ua or "")
+    # The app's Android Player (MediaPlayer, apps before 5.4) fetched the video with its own User-Agent ("stagefright/1.2 (Linux;Android 14)"),
+    # so the app's profile cookie didn't count, every request got "Pick a profile first" and it sat buffering, then Reconnecting. It is the
+    # app's own player, the same device, so it counts as the app (the User-Agent never was a secret, the signed device cookie is what counts)
+    if ua.startswith("stagefright/"):
+        ua = "KinoAndroid " + ua
     br = next((n for k, n in (("KinoAndroid", "kinoapp"), ("Silk", "silk"), ("Edg", "edge"), ("OPR", "opera"), ("Brave", "brave"),
                                ("SamsungBrowser", "samsung"), ("Firefox", "firefox"), ("Chrome", "chrome"), ("Safari", "safari")) if k in ua), "other")
     os_ = next((n for k, n in (("Android", "android"), ("iPhone", "ios"), ("iPad", "ios"), ("Windows", "windows"), ("Mac OS", "mac"),
@@ -1213,8 +1218,195 @@ async def rescan():
 
 # ---------------------------------------------------------------- ffprobe
 
-def run_probe(path):
+def pix_bits(pix_fmt, raw=None, profile=None):
+    """Bits per colour sample: 10 for yuv420p10le, Main 10, High 10 and the like, else 8"""
+    try:
+        if raw and int(raw) > 8:
+            return int(raw)
+    except (TypeError, ValueError):
+        pass
+    m = re.search(r"p(\d{2})(?:le|be)?$", str(pix_fmt or ""))
+    if m:
+        return int(m.group(1))
+    return 10 if re.search(r"\b10\b|Main 10|High 10", str(profile or "")) else 8
+
+
+def vbits(v):
+    """Bit depth of a probe's video, also for probes cached before bits was kept (from the profile name: Main 10, High 10)"""
+    v = v or {}
+    return int(v.get("bits") or pix_bits(v.get("pix_fmt"), None, v.get("profile")))
+
+
+def mp4_faststart(path):
+    """True when an mp4's index (moov) comes before the picture data (mdat), so a player can start from the first bytes. False when it is at
+    the end: the player has to jump to the end of the file first (one more far read over the Storage Box). None when it can't tell"""
+    try:
+        with open(path, "rb") as fh:
+            off, size = 0, os.fstat(fh.fileno()).st_size
+            for _ in range(32):
+                fh.seek(off)
+                h = fh.read(16)
+                if len(h) < 8:
+                    return None
+                n, kind = int.from_bytes(h[:4], "big"), h[4:8]
+                if n == 1 and len(h) >= 16:
+                    n = int.from_bytes(h[8:16], "big")
+                if kind == b"moov":
+                    return True
+                if kind == b"mdat":
+                    return False
+                if n < 8 or off + n > size:
+                    return None
+                off += n
+    except OSError:
+        return None
+    return None
+
+
+# ---------------------------------------------------------------- what a screen can decode, and what the server does about it
+# A screen tells Kino what its video decoders can do (the app asks Android's MediaCodecList, a browser its MediaSource). caps maps a codec key to
+# the biggest picture height it decodes smoothly, 0 for none: avc, avc10 (High 10), hevc, hevc10 (Main 10), av1, av110, vp9, vp910, mpeg2,
+# plus dv (Dolby Vision decoder) and hdr (the screen shows HDR10). A screen that says nothing (an old app or page) gets the old rules.
+CAP_KEYS = ("avc", "avc10", "hevc", "hevc10", "av1", "av110", "vp9", "vp910", "mpeg2", "dv", "hdr")
+CODEC_KEY = {"h264": "avc", "hevc": "hevc", "av1": "av1", "vp9": "vp9", "mpeg2video": "mpeg2"}
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
+
+
+def parse_caps(raw):
+    """A screen's decoder list from the page or the app (a dict or its JSON). None when it is missing or makes no sense"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw[:2000])
+        except ValueError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k in CAP_KEYS:
+        v = raw.get(k)
+        if isinstance(v, bool):
+            v = int(v)
+        if isinstance(v, (int, float)) and 0 <= v <= 10000:
+            out[k] = int(v)
+    if not any(out.get(k) for k in ("avc", "hevc", "av1", "vp9")):
+        return None  # nothing at all decodes, that is a broken report rather than a screen
+    out["src"] = str(raw.get("src") or "")[:12]
+    return out
+
+
+def video_playable(v, caps):
+    """(True, "") when this screen can show this video as it is, else (False, why). v is a probe's video, caps from parse_caps"""
+    codec = (v or {}).get("codec")
+    key = CODEC_KEY.get(codec)
+    if not key:
+        return False, f"{str(codec or 'unknown').upper()} video"
+    bits = vbits(v)
+    h = int((v or {}).get("height") or 0)
+    if v.get("dovi") and not caps.get("dv"):
+        # Profile 5 has no normal HDR picture under the Dolby layer: without a Dolby Vision decoder it is green and purple, or nothing
+        if v.get("dv_profile") == 5:
+            return False, "Dolby Vision 5"
+        bits = max(bits, 10)  # 7 and 8 have an HDR10 picture under it (the server takes the Dolby layer off)
+    if bits > 8 and key == "mpeg2":
+        return False, "10 bit MPEG-2"
+    k = key + ("10" if bits > 8 else "")
+    have = caps.get(k, 0)
+    name = {"avc": "H.264", "hevc": "HEVC", "av1": "AV1", "vp9": "VP9", "mpeg2": "MPEG-2"}[key] + (" 10 bit" if bits > 8 else "")
+    if not have:
+        return False, f"{name}, this screen has no decoder for it"
+    if h and h > have + 16:
+        return False, f"{name} at {h}p, this screen decodes up to {have}p"
+    return True, ""
+
+
+def decide_play(v, caps, container_ok=True, legacy_hevc=None):
+    """How a video gets to a screen. mode: direct (the file as it is), copy (the server repackages it as a stream, the picture untouched),
+    transcode (the server converts the picture to 8 bit H.264, tone mapped to SDR when the screen has no HDR, no bigger than it decodes).
+    container_ok: the file's container and sound already suit the player. legacy_hevc: the old one-flag answer (an app or page from before caps)"""
+    v = v or {}
+    codec = v.get("codec")
+    hdr = v.get("transfer") in HDR_TRANSFERS or bool(v.get("dovi"))
+    if caps:
+        ok, why = video_playable(v, caps)
+        if ok and not container_ok and v.get("dovi") and v.get("dv_profile") == 5:
+            # Repackaged, the Dolby layer comes off (see play_start) and profile 5 has no plain picture under it
+            return {"mode": "transcode", "why": "Dolby Vision 5 can't be repackaged", "tonemap": not caps.get("hdr"), "max_h": min(1080, caps.get("avc") or 1080)}
+        if ok:
+            return {"mode": "direct" if container_ok else "copy", "why": "", "tonemap": False, "max_h": 0}
+        max_h = min(1080, caps.get("avc") or 1080)
+        return {"mode": "transcode", "why": why, "tonemap": hdr and not caps.get("hdr"), "max_h": max_h}
+    # The old rules, for a screen that sent no list: copy what most screens decode, convert the rest. H.264 High 10 is converted even so,
+    # nearly no TV or browser decodes it (it played the sound over a black picture)
+    bits = vbits(v)
+    if v.get("dovi") and v.get("dv_profile") == 5:
+        # Dolby Vision 5 has no plain HDR picture under it: copied for a screen that didn't say it has Dolby Vision, the colours come out green and purple
+        return {"mode": "transcode", "why": "Dolby Vision 5", "tonemap": True, "max_h": 1080}
+    if codec == "hevc" and legacy_hevc is False:
+        return {"mode": "transcode", "why": "this screen can't decode HEVC", "tonemap": hdr, "max_h": 1080}
+    if codec == "h264" and bits > 8:
+        return {"mode": "transcode", "why": "H.264 10 bit", "tonemap": False, "max_h": 1080}
+    if codec in ("h264", "hevc", "av1", "vp9"):
+        return {"mode": "direct" if container_ok else "copy", "why": "", "tonemap": False, "max_h": 0}
+    return {"mode": "transcode", "why": f"{str(codec or 'unknown').upper()} video", "tonemap": hdr, "max_h": 1080}
+
+
+def transcode_args(v, decision, tonemap_ok, crf="21"):
+    """ffmpeg video arguments for a converted picture: 8 bit H.264, at most max_h tall, HDR tone mapped to SDR when asked and possible"""
+    h = int((v or {}).get("height") or 0)
+    max_h = int(decision.get("max_h") or 1080)
+    vf = []
+    if decision.get("tonemap") and tonemap_ok:
+        vf.append("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+    if h > max_h:
+        vf.append(f"scale=-2:{max_h}")
+    vf.append("format=yuv420p")
+    # A big source (4K) is a lot of decoding on a server with no graphics card, so the encoder takes the quicker setting
+    preset = "superfast" if h > 1200 else "veryfast"
+    return ["-vf", ",".join(vf), "-c:v", "libx264", "-preset", preset, "-crf", crf, "-profile:v", "high", "-level:v", "4.1", "-pix_fmt", "yuv420p"]
+
+
+def vdesc(v):
+    """One short line about a video for the logs and the debug box: HEVC Main 10 10 bit 2160p HDR10 (Dolby Vision 8)"""
+    v = v or {}
+    if not v.get("codec"):
+        return ""
+    hdr = "HLG" if v.get("transfer") == "arib-std-b67" else "HDR10" if v.get("transfer") == "smpte2084" else ""
+    dv = f"Dolby Vision {v.get('dv_profile')}" if v.get("dovi") and v.get("dv_profile") else "Dolby Vision" if v.get("dovi") else ""
+    return " ".join(str(x) for x in (str(v["codec"]).upper(), v.get("profile") or "", f"{vbits(v)} bit" if vbits(v) > 8 else "",
+                                         f"{v['height']}p" if v.get("height") else "", hdr, f"({dv})" if dv else "") if x)
+
+
+CONVERT_MAX_H = int(env("CONVERT_MAX_HEIGHT", "2160"))  # the tallest source the server converts (no graphics card, 4K takes a lot of CPU)
+
+
+async def addon_probe(r):
+    """An addon source for the server's converter: the address it leads to (after the addon's and the debrid service's redirects), the headers
+    the addon asked for, and what is in it (ffprobe, kept like a TorBox copy's so a second start doesn't ask again)"""
+    client, up = await pd_open(r["url"], {"Range": "bytes=0-0"}, "play")
+    try:
+        final, status, ctype = str(up.request.url), up.status_code, up.headers.get("content-type", "")
+    finally:
+        await up.aclose()
+        await client.aclose()
+    if not video_answer(status, ctype):
+        raise HTTPException(502, f"{urlparse(r['url']).hostname or 'The source'} didn't send a video (it answered {status})")
+    hdrs = {**(SRC_HEADERS.get(r["url"]) or {}), "User-Agent": "Kino (Stremio addon client)"}
+    rows = db().q("SELECT data FROM probe WHERE path = ?", (r["url"],))
+    if rows:
+        return final, hdrs, json.loads(rows[0]["data"])
+    try:
+        data = await asyncio.wait_for(asyncio.to_thread(run_probe, final, hdrs), 45)
+    except (asyncio.TimeoutError, subprocess.TimeoutExpired):
+        raise HTTPException(504, "The source took too long to say what is in the file")
+    if data.get("video"):
+        db().q("INSERT OR REPLACE INTO probe VALUES (?,?,?,?)", (r["url"], 0, 0, json.dumps(data)))
+    return final, hdrs, data
+
+
+def run_probe(path, headers=None):
     net = ["-protocol_whitelist", "http,https,tcp,tls,crypto"] if str(path).startswith(("http://", "https://")) else []
+    if net and headers:
+        net += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
     out = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
                           "-show_chapters", *net, path], capture_output=True, timeout=120)
     j = json.loads(out.stdout or b"{}")
@@ -1225,10 +1417,13 @@ def run_probe(path):
         t = s.get("codec_type")
         tags = s.get("tags") or {}
         if t == "video" and video is None and (s.get("disposition") or {}).get("attached_pic") != 1:
+            sdl = s.get("side_data_list") or []
+            dv = next((sd for sd in sdl if "DOVI" in str(sd.get("side_data_type", "")) or "Dolby Vision" in str(sd.get("side_data_type", ""))), None)
             video = {"codec": s.get("codec_name"), "width": s.get("width"), "height": s.get("height"),
                      "transfer": s.get("color_transfer"), "profile": s.get("profile"),
-                     "dovi": any("DOVI" in str(sd.get("side_data_type", "")) or "Dolby Vision" in str(sd.get("side_data_type", ""))
-                                 for sd in s.get("side_data_list") or [])}
+                     "dovi": dv is not None, "dv_profile": dv.get("dv_profile") if dv else None,
+                     "pix_fmt": s.get("pix_fmt"), "bits": pix_bits(s.get("pix_fmt"), s.get("bits_per_raw_sample"), s.get("profile")),
+                     "level": s.get("level"), "tag": s.get("codec_tag_string")}
         elif t == "audio":
             audio.append({"n": a_i, "codec": s.get("codec_name"), "channels": s.get("channels"),
                           "profile": s.get("profile"), "lang": tags.get("language"), "title": tags.get("title"),
@@ -1241,15 +1436,19 @@ def run_probe(path):
             s_i += 1
     chapters = [{"start": float(c.get("start_time") or 0), "end": float(c.get("end_time") or 0),
                  "title": (c.get("tags") or {}).get("title", "")} for c in j.get("chapters") or []]
-    return {"duration": float(fmt.get("duration") or 0), "container": fmt.get("format_name", ""),
-            "video": video, "audio": audio, "subs": subs, "chapters": chapters}
+    out = {"duration": float(fmt.get("duration") or 0), "container": fmt.get("format_name", ""),
+           "video": video, "audio": audio, "subs": subs, "chapters": chapters}
+    if not net and ("mp4" in out["container"] or "mov" in out["container"]):
+        out["faststart"] = mp4_faststart(path)
+    return out
 
 
 async def get_probe(f):
     rows = db().q("SELECT size, mtime, data FROM probe WHERE path = ?", (f["path"],))
     if rows and rows[0]["size"] == f["size"] and abs(rows[0]["mtime"] - f["mtime"]) < 1:
         data = json.loads(rows[0]["data"])
-        if "chapters" in data:
+        # Looked at again once when it was looked at before the bit depth and the Dolby Vision profile were kept (they decide copy or convert)
+        if "chapters" in data and (not data.get("video") or "pix_fmt" in data["video"]):
             return data
     data = await asyncio.to_thread(run_probe, f["path"])
     db().q("INSERT OR REPLACE INTO probe VALUES (?,?,?,?)", (f["path"], f["size"], f["mtime"], json.dumps(data)))
@@ -2856,6 +3055,11 @@ def stream_file(st):
     return None
 
 
+def cont_hidden(pid):
+    """What this profile took out of Continue Watching: title key -> when"""
+    return {r["key"]: r["at"] for r in db().q("SELECT key, at FROM cont_hidden WHERE profile_id = ?", (pid,))} if pid else {}
+
+
 def continue_list(summ, wm, pid=None):
     """Whats part way through, newest first, one card per show. A show only ever gets the episode your on: the one played last (by when, not the
     highest number, so going back to an older episode shows that one) or when that one is finished the next one after it. Library episodes and
@@ -2865,7 +3069,7 @@ def continue_list(summ, wm, pid=None):
     by_id = {s["id"]: s for s in summ}
     lib_meta = lib_by_meta_id(summ)
     # Things someone removed from Continue Watching stay gone until they watch them again
-    hidden = {r["key"]: r["at"] for r in db().q("SELECT key, at FROM cont_hidden WHERE profile_id = ?", (pid,))} if pid else {}
+    hidden = cont_hidden(pid)
     addons = None
     sp_cache = {}
     for r in rows:
@@ -2981,11 +3185,13 @@ def stream_prog(pid, show, cache):
     return cache[show]
 
 
-def recent_list(summ, wm, skip, limit=20):
+def recent_list(summ, wm, skip, limit=20, hidden=None):
     """Everything this profile played lately, newest first, one tile per title (a show once, whichever episode it was). Finished things count too, unlike
     Continue Watching, so a show can be opened from here to pick the next episode. Titles that are already in Continue Watching (skip) aren't repeated,
-    a show counts as the same one whether it was played from the Library or the addons"""
+    a show counts as the same one whether it was played from the Library or the addons. Something taken out of Continue Watching (hidden) stays out
+    of here too until it is played again, it used to come straight back as a played lately card in the same row"""
     out, seen = [], set(skip)
+    hidden = hidden or {}
     by_id = {s["id"]: s for s in summ}
     lib_meta = lib_by_meta_id(summ)
     for r in sorted(wm.values(), key=lambda r: r["updated"], reverse=True):
@@ -3002,6 +3208,8 @@ def recent_list(summ, wm, skip, limit=20):
             if keys & seen:
                 continue
             seen |= keys
+            if max((hidden.get(k, 0) for k in keys), default=0) >= r["updated"]:
+                continue
             se = stream_se(st)
             if lib:
                 out.append({**lib, "last": r["updated"], "season": se[0], "episode": se[1]})
@@ -3014,10 +3222,12 @@ def recent_list(summ, wm, skip, limit=20):
             sm = f and by_id.get(f["title_id"])
             if not t or not sm:
                 continue
-            keys = {t["id"], sm["imdb"]} if sm["kind"] == "series" and sm.get("imdb") else {t["id"]}
+            keys = {t["id"], sm["imdb"]} if sm.get("imdb") else {t["id"]}
             if keys & seen:
                 continue
             seen |= keys
+            if max((hidden.get(k, 0) for k in keys), default=0) >= r["updated"]:
+                continue
             out.append({**sm, "last": r["updated"], "season": f["season"], "episode": f["episode"]})
         if len(out) >= limit:
             break
@@ -3717,23 +3927,14 @@ async def home(request: Request, p=Depends(current_profile)):
         s["score"] = rec_score(s, weights, now) + interest_boost(s, ints)
     by_score = sorted(pool, key=lambda s: s["score"], reverse=True)
 
-    cont = continue_list(summ, wm, p["id"])
+    mine, cont, shelves = own_rows(p, summ, wm)
+    played = [t for sh in shelves if sh["id"] == "continue" for t in sh["items"] if t.get("recent")]
     # The hero is only ever featured titles, never a big Continue Watching slide for whatever was watched last (Home looked like a different
     # page every time). Things your part way through are left out of it too, they are in the Continue Watching row right below.
     # What fits the profile best when theres something to go on, otherwise the top of the catalogs, films and shows taking turns
     busy = {k for c in cont for k in (c.get("id"), c.get("imdb")) if k}
     hero_pool = [s for s in (by_score if has_signal else mix_kinds(pool)) if s["background"] and not s["watched"] and s["imdb"] not in busy]
     hero = hero_pool[:20]  # more than the 5 shown, the ones without a banner come out further down
-    shelves = []
-    mine, fresh = mylist_items(p, summ, wm)
-    if fresh:
-        shelves.append({"id": "fresh", "title": "New Episodes in My List", "style": "fresh", "items": fresh, "mix": "own"})
-    # One row: what is part way through first (with its progress bar), then everything else played lately (finished films, shows to pick the next episode of)
-    # Shows go by their library id and their imdb id, so one in Continue Watching isnt repeated further along under the other
-    played = recent_list(summ, wm, {k for c in cont for k in (c.get("id"), c.get("imdb") if c.get("kind") == "series" else None) if k})
-    if cont or played:
-        shelves.append({"id": "continue", "title": f"Continue Watching for {p['name']}", "style": "continue", "items": cont + [{**r, "recent": True} for r in played], "mix": "own"})
-
     # Personal rows, best first. How many of them make it onto Home, and where, is taste.plan_home's job (the Home mix in docs/interests.md)
     personal = []
     ranked = sorted(ints, key=lambda i: -(i.get("weight") if i.get("weight") is not None else taste.MANUAL_WEIGHT))
@@ -3884,7 +4085,41 @@ async def home(request: Request, p=Depends(current_profile)):
             with_art(sh["items"])
     with_art(hero)
     return {"hero": hero, "shelves": shelves, "empty": not summ and not hero and not any(sh["items"] or sh.get("pending") for sh in shelves), "storage": storage_state() if admin_user(request) else None, "scanning": LIB["scanning"], "error": LIB["error"],
-            "mounted": box_mounted(), "mix": mix_info}
+            "mounted": box_mounted(), "mix": mix_info, "refreshing": bool(SERIES_REFRESHING)}
+
+
+def own_rows(p, summ, wm):
+    """The profile's own rows at the top of Home: New Episodes in My List and Continue Watching. Returns My List, the Continue Watching cards and
+    the two rows. /api/home/mine gives the two rows alone, so the page can bring them up to date in place"""
+    shelves = []
+    mine, fresh = mylist_items(p, summ, wm)
+    cont = continue_list(summ, wm, p["id"])
+    shown = cont + fresh
+    # The same episode never twice at the top of Home (docs/new-episodes.md): already started, it stays in Continue Watching where it resumes and
+    # the New Episodes card goes; not started, the New Episodes card stays and the Continue Watching "Next episode" card for it goes
+    key = lambda c: (c.get("id"), c.get("season"), c.get("episode"))
+    resuming = {key(c) for c in cont if c.get("pos")}
+    fresh = [f for f in fresh if key(f) not in resuming]
+    same = {key(f) for f in fresh}
+    cont = [c for c in cont if not (not c.get("pos") and key(c) in same)]
+    if fresh:
+        shelves.append({"id": "fresh", "title": "New Episodes in My List", "style": "fresh", "items": fresh, "mix": "own"})
+    # One row: what is part way through first (with its progress bar), then everything else played lately (finished films, shows to pick the next episode of)
+    # A title goes by its library id and its imdb id, so one in Continue Watching isnt repeated further along under the other (a film from the
+    # addons was: its card and a played lately card for the same film)
+    played = recent_list(summ, wm, {k for c in shown for k in (c.get("id"), c.get("imdb")) if k}, hidden=cont_hidden(p["id"]))
+    if cont or played:
+        shelves.append({"id": "continue", "title": f"Continue Watching for {p['name']}", "style": "continue", "items": cont + [{**r, "recent": True} for r in played], "mix": "own"})
+    return mine, cont, shelves
+
+
+@app.get("/api/home/mine")
+async def home_mine(p=Depends(current_profile)):
+    """Only New Episodes and Continue Watching, for the page to update those rows in place: after taking a card out, after a show's episode list
+    was asked again in the background (refreshing), and now and then while Home stays open (a new episode on the Storage Box)"""
+    summ, wm, _ = all_summaries(p["id"])
+    _, _, shelves = own_rows(p, summ, wm)
+    return {"shelves": shelves, "refreshing": bool(SERIES_REFRESHING)}
 
 
 # The order of Home's rows, top to bottom, in one place. New Episodes and Continue Watching are always on top and My List is always last.
@@ -5935,7 +6170,7 @@ async def file_info(fid: str, request: Request, p=Depends(current_profile)):
     a = next((x for x in pr["audio"] if x.get("default")), pr["audio"][0] if pr["audio"] else None)
     # Dolby Vision files always go through the server so the dolby layer can be taken off, see play_start
     direct = ("mp4" in pr["container"] or "mov" in pr["container"]) and v.get("codec") in ("h264", "hevc") \
-        and (a is None or a.get("codec") in ("aac", "mp3")) and not v.get("dovi")
+        and (a is None or a.get("codec") in ("aac", "mp3")) and not v.get("dovi") and not (v.get("codec") == "h264" and vbits(v) > 8)
     subs = [{"id": s["id"], "label": s["label"], "lang": s["label"], "kind": "file"} for s in f["ext_subs"]]
     for s in pr["subs"]:
         if s["codec"] in TEXT_SUB_CODECS:
@@ -6007,7 +6242,7 @@ async def file_info(fid: str, request: Request, p=Depends(current_profile)):
                        "label": " ".join(str(y) for y in (x.get("title") or lang_name(x.get("lang")),
                                                           x.get("codec", "").upper(), f"{x.get('channels')}ch") if y)}
                       for x in pr["audio"]],
-            "default_audio": a["n"] if a else 0, "direct": direct, "subs": subs, "badges": badges(pr),
+            "default_audio": a["n"] if a else 0, "direct": direct, "subs": subs, "badges": badges(pr), "vdesc": vdesc(v), "faststart": pr.get("faststart"),
             "download": dl, "resume": row[0]["pos"] if row and not row[0]["watched"] else 0,
             "season": f["season"], "episode": f["episode"], "title_id": f["title_id"],
             "intro": intro, "credits": credits, "next": nxt, "prefs": p["prefs"], "is_admin": bool(admin_user(request)),
@@ -6050,8 +6285,11 @@ async def range_response(path, request, download_name=None):
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     if download_name:
         headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(download_name)
-    return StreamingResponse(read_ahead(path, start, end), status_code=status, headers=headers,
-                             media_type=MIME.get(Path(path).suffix.lower(), "application/octet-stream"))
+    mt = MIME.get(Path(path).suffix.lower(), "application/octet-stream")
+    if request.method == "HEAD":
+        # Some players ask what is there first (size, ranges). It used to be 405, now the same headers with no body and nothing read
+        return Response(status_code=status, headers=headers, media_type=mt)
+    return StreamingResponse(read_ahead(path, start, end), status_code=status, headers=headers, media_type=mt)
 
 
 # Reads for direct play get there own threads, so a slow or frozen Storage Box cant use up the ones the rest of the app needs
@@ -6116,7 +6354,7 @@ async def read_ahead(path, start, end):
                 f.add_done_callback(done)
 
 
-@app.get("/api/stream/{fid}/direct")
+@app.api_route("/api/stream/{fid}/direct", methods=["GET", "HEAD"])
 async def stream_direct(fid: str, request: Request, p=Depends(current_profile)):
     f = file_or_404(fid)
     kids_block_file(p, f)
@@ -6130,7 +6368,7 @@ def count_direct(r):
     return r
 
 
-@app.get("/api/dl/{fid}")
+@app.api_route("/api/dl/{fid}", methods=["GET", "HEAD"])
 async def download(fid: str, u: str, exp: int, sig: str, request: Request):
     # Signed link so it works in vlc or a download manager without cookies, runs out after 6 hours
     if exp < time.time() or not hmac.compare_digest(sig, sign(fid, u, exp)):
@@ -6160,12 +6398,15 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
     if fid.startswith("s"):
         r = stream_row(fid)
         await kids_block_stream(p, r)
+        in_hdrs = None
         if r["url"].startswith("torbox:"):
             url, pr = await tb_probe(r)
         elif is_hls(r["url"]):
             url, pr = await hls_probe(r)
         else:
-            raise HTTPException(400, "That stream plays directly")
+            # An addon's own source (Torrentio and the like, a debrid link behind it): converted when the screen showed no picture from it,
+            # or it says it can't decode it. ffmpeg reads the address it leads to, with the headers the addon asked for
+            url, in_hdrs, pr = await addon_probe(r)
         f = {"id": fid, "path": url}
     else:
         f = file_or_404(fid)
@@ -6195,21 +6436,23 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
         raise HTTPException(429, "Too many people are watching right now, try again in a minute")
 
     codec = v.get("codec")
-    # The player says if this screen can decode hevc, if it cant a 1080p or smaller file gets converted instead
-    if codec == "hevc" and body.get("hevc") is False and (v.get("height") or 9999) <= 1080:
-        codec = "convert"
-    if codec == "hevc" and body.get("hevc") is False:
-        raise HTTPException(415, "This screen can't play this 4K HEVC file and it's too big to convert here. Try another version, or the app on a newer device")
-    if codec in ("h264", "hevc", "av1", "vp9"):
+    # What this screen decodes (caps, from the app or the page) decides between copying the picture and converting it. vt: the player had the
+    # picture copied before and showed nothing (sound over black), so this time it is converted whatever the list says
+    caps = parse_caps(body.get("caps"))
+    dec = decide_play(v, caps, container_ok=False, legacy_hevc=body.get("hevc"))
+    if body.get("vt") and dec["mode"] != "transcode":
+        dec = {"mode": "transcode", "why": "no picture when it was copied", "tonemap": (v.get("transfer") in HDR_TRANSFERS or bool(v.get("dovi"))) and not (caps or {}).get("hdr"),
+               "max_h": min(1080, (caps or {}).get("avc") or 1080)}
+    if dec["mode"] == "transcode" and (v.get("height") or 0) > CONVERT_MAX_H:
+        raise HTTPException(415, f"This screen can't play this video as it is ({dec['why']}) and at {v.get('height')}p it is too big to convert here. Try another version")
+    if dec["mode"] != "transcode":
         vargs = ["-c:v", "copy"] + (["-tag:v", "hvc1"] if codec == "hevc" else [])
         if codec == "hevc" and v.get("dovi"):
             # Dolby Vision layers come off so screens without it get the normal HDR picture, not colour noise
             vargs += ["-bsf:v", "filter_units=remove_types=62|63"]
-    elif (v.get("height") or 9999) <= 1080:
-        # Old codecs like xvid get converted, only up to 1080p cause the vps has no gpu
-        vargs = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p"]
     else:
-        raise HTTPException(415, f"{codec} video above 1080p can't be converted on this server, use Download instead")
+        # Converted to 8 bit H.264, which every screen decodes. A big source (4K) comes down to 1080p, HDR is tone mapped when the screen has none
+        vargs = transcode_args(v, dec, FF_INFO.get("tonemap"))
 
     # Copied video can only start on a keyframe but the audio starts exactly where you asked, so after a skip the two begin
     # at diferent times. The mp4 muxer writes that gap as an empty edit in the header and chrome, hls.js and exoplayer all
@@ -6247,6 +6490,11 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
             args += ["-readrate_catchup", "8"]
     if t > 0:
         args += ["-ss", f"{t:.3f}"]
+    if str(f["path"]).startswith(("http://", "https://")):
+        # An online source: only web addresses, and a dropped connection is picked up again instead of ending the stream
+        args += ["-protocol_whitelist", "http,https,tcp,tls,crypto", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "8"]
+        if in_hdrs:
+            args += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in in_hdrs.items())]
     args += ["-i", f["path"], "-map", "0:v:0", "-map", f"0:a:{a}?", *vargs,
              "-c:a", "aac", "-ac", "2", "-b:a", "192k", "-af", afilter, "-sn", "-dn", "-max_muxing_queue_size", "2048",
              "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event", "-hls_segment_type", "fmp4",
@@ -6262,9 +6510,13 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
         if pl.exists() and "#EXTINF" in pl.read_text(errors="ignore"):
             break
         if proc.returncode is not None:
-            err = (out / "ffmpeg.log").read_text(errors="ignore")[-400:]
+            # The folder can already be gone: a newer start from the same device stopped this one (it was a 500 FileNotFoundError then)
+            try:
+                err = (out / "ffmpeg.log").read_text(errors="ignore")[-400:]
+            except OSError:
+                err = "a newer start on this device took over"
             kill_session(sid)
-            raise HTTPException(500, f"The player couldn't start: {err or 'ffmpeg stopped'}")
+            raise HTTPException(500 if out.exists() else 409, f"The player couldn't start: {err or 'ffmpeg stopped'}")
         await asyncio.sleep(0.25)
     else:
         kill_session(sid)
@@ -6272,8 +6524,9 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
         raise HTTPException(504, "The Storage Box took too long to respond, try again")
     # How long the converted stream took to get its first piece out, slow ones are the Storage Box (or a far away source) answering slowly
     playlog("hls_start", fid, media_src(fid), ua_platform(request.headers.get("user-agent")), p["id"], time.time() - started,
-            {"at": round(t), "copy": vargs[:2] == ["-c:v", "copy"], "probe": round(probe_s, 2)})
-    return {"sid": sid, "url": f"/api/hls/{sid}/index.m3u8", "offset": offset}
+            {"at": round(t), "copy": vargs[:2] == ["-c:v", "copy"], "probe": round(probe_s, 2), "mode": dec["mode"], "why": dec["why"][:80] or None,
+             "codec": vdesc(v), "caps": (caps or {}).get("src") or None, "vt": bool(body.get("vt")) or None})
+    return {"sid": sid, "url": f"/api/hls/{sid}/index.m3u8", "offset": offset, "decision": dec["mode"], "why": dec["why"], "video": vdesc(v)}
 
 
 async def video_start(path, t):
@@ -7722,6 +7975,7 @@ async def meta_lookup(kind, mid, full=False):
 # marked upcoming, and no source can take away a season another one has
 SERIES_META_SECS = hours_env("SERIES_META_HOURS", 6, 1, 72) * 3600
 SERIES_REFRESH_AT = {}  # show id -> when it was last asked again from Continue Watching
+SERIES_REFRESHING = set()  # shows being asked again right now, Home says so and the page fetches its own rows again once they are done
 EP_FIELDS = ("name", "overview", "thumbnail", "released")
 
 
@@ -7822,18 +8076,23 @@ def refresh_series_soon(t, show):
     SERIES_REFRESH_AT[k] = time.time()
 
     async def go():
-        if t:
-            await refresh_lib_series(t)
-        elif show:
-            m, _ = cached_meta(f"ext:series:{show}")
-            if m and m.get("id"):
-                m["merged_at"] = 0
-                meta_put(f"ext:series:{show}", m)
-            await meta_lookup("series", show, full=True)
+        try:
+            if t:
+                await refresh_lib_series(t)
+            elif show:
+                m, _ = cached_meta(f"ext:series:{show}")
+                if m and m.get("id"):
+                    m["merged_at"] = 0
+                    meta_put(f"ext:series:{show}", m)
+                await meta_lookup("series", show, full=True)
+        finally:
+            SERIES_REFRESHING.discard(k)
     try:
-        asyncio.get_running_loop().create_task(go())
+        loop = asyncio.get_running_loop()
     except RuntimeError:
-        pass
+        return
+    SERIES_REFRESHING.add(k)
+    loop.create_task(go())
 
 
 def same_title(a, b):
@@ -8688,12 +8947,16 @@ async def stream_file_info(sid, p, request):
                 "audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "",
                            "label": " ".join(str(y) for y in (x.get("title") or lang_name(x.get("lang")), x.get("codec", "").upper(), f"{x.get('channels')}ch") if y)}
                           for x in pr["audio"]],
-                "default_audio": a["n"] if a else 0, "subs": [], "badges": badges(pr), "duration": pr.get("duration"),
+                "default_audio": a["n"] if a else 0, "subs": [], "badges": badges(pr), "duration": pr.get("duration"), "vdesc": vdesc(pr.get("video")),
                 "download": None if is_hls(r["url"]) else f"/api/rstream/{sid}?dl=1", **common}
     ext = Path(urlparse(r["url"]).path).suffix.lower()
     cdn = await direct_link(r)  # only for addons set to Direct Play, the web player uses it and falls back to src, the app always uses src
-    return {"id": sid, "stream": True, "name": r["name"], "src": f"/api/rstream/{sid}", "cdn": cdn, "direct": True,
-            "video": {"codec": None}, "audio": [], "default_audio": 0, "subs": [], "badges": [],
+    # What is in it, when the server's converter has looked before (it is not looked at here, that would hold up every start). convert: the
+    # server can convert this source when the screen shows no picture from it (servers before this said 400 to that)
+    known = db().q("SELECT data FROM probe WHERE path = ?", (r["url"],))
+    kv = (json.loads(known[0]["data"]).get("video") if known else None) or {"codec": None}
+    return {"id": sid, "stream": True, "name": r["name"], "src": f"/api/rstream/{sid}", "cdn": cdn, "direct": True, "convert": True,
+            "video": kv, "vdesc": vdesc(kv), "audio": [], "default_audio": 0, "subs": [], "badges": [],
             "download": f"/api/rstream/{sid}?dl=1", "resume": w[0]["pos"] if w and not w[0]["watched"] else 0,
             "season": cur["season"] if cur else None, "episode": cur["episode"] if cur else None,
             "ep_name": cur.get("name") if cur else None, "show_id": show_of(r["video_id"]) if cur else None,
@@ -8875,7 +9138,7 @@ async def pd_open(url, headers, kind="play", _again=True, first_wait=None):
         raise
 
 
-@app.get("/api/rstream/{sid}")
+@app.api_route("/api/rstream/{sid}", methods=["GET", "HEAD"])
 async def rstream(sid: str, request: Request, dl: int = 0, p=Depends(current_profile)):
     r = stream_row(sid)
     await kids_block_stream(p, r)
@@ -9263,6 +9526,13 @@ async def stream_proxy(r, request, dl=0):
     if dl:
         name = re.sub(r"[^\w .()-]", "", r["name"])[:80] or "video"
         out["Content-Disposition"] = f'attachment; filename="{name}{Path(urlparse(r["url"]).path).suffix}"'
+    if up.status_code == 206 or "content-range" in out:
+        out.setdefault("accept-ranges", "bytes")  # it answered a range, so it takes them, whatever it said
+    if request.method == "HEAD":
+        # Only what is there (size, ranges, type): the source's answer is closed before any of the file comes
+        await up.aclose()
+        await client.aclose()
+        return Response(status_code=up.status_code, headers=out, media_type=ctype or "video/mp4")
 
     uh = up_host(urlparse(r["url"]).hostname or "")
 
@@ -9505,9 +9775,98 @@ def in_list(pid, key):
     return bool(db().q(f"SELECT 1 FROM mylist WHERE profile_id IN ({ids_sql(ids)}) AND key = ?", (*ids, key)))
 
 
+# ---------------------------------------------------------------- new episodes: one rule set for the Home card and the alerts
+# The rules and the settings are written up in docs/new-episodes.md
+NEW_EP_CARD_DAYS = num_env("NEW_EPISODE_CARD_DAYS", 30, 1, 365)
+NEW_EP_ALERT_DAYS = num_env("NEW_EPISODE_ALERT_DAYS", 7, 1, 90)
+NEW_EP_SKIPS = int(num_env("NEW_EPISODE_SKIPS_OK", 0, 0, 5))
+NEW_EP_ABANDON_DAYS = num_env("NEW_EPISODE_ABANDON_DAYS", 365, 30, 3650)
+
+
+def aired_at(released):
+    """When an episode aired, as a time (UTC), from the details' released field. None when it has no date"""
+    r = str(released or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}", r):
+        return None
+    try:
+        if len(r) == 10:
+            return datetime.datetime.strptime(r, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc).timestamp()
+        return datetime.datetime.fromisoformat(r.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def ep_done(w):
+    """A progress row counts as watched: marked so, or 93% in (the mark Continue Watching uses)"""
+    return bool(w and (w.get("watched") or (w.get("dur") and (w.get("pos") or 0) / w["dur"] >= 0.93)))
+
+
+def episode_news(eps, now, days, in_list=True, skips=None, abandon_days=None):
+    """The rule set (docs/new-episodes.md). eps: one dict per episode with season, episode, aired (time or None), watched, played (it has a
+    progress row), last (its last activity, 0 for none) and new_ok (it may count as new: the Library has its file and it was not seen yet).
+    Gives None, or {"kind": "season" or "episode", "first": the episode to play, "new": the new episodes, "count"}"""
+    skips = NEW_EP_SKIPS if skips is None else skips
+    abandon_days = NEW_EP_ABANDON_DAYS if abandon_days is None else abandon_days
+    se = lambda e: (e["season"], e["episode"])
+    # Rule 3: specials, episodes with no air date and ones not out yet never count
+    reg = sorted([e for e in eps if (e.get("season") or 0) >= 1 and e.get("episode") is not None and e.get("aired") and e["aired"] <= now], key=se)
+    # Rule 2: never started
+    if not any(e["watched"] for e in reg):
+        return None
+    # Rule 7: left long ago and not in My List
+    last = max((e.get("last") or 0 for e in eps), default=0)
+    if not in_list and now - last > abandon_days * 86400:
+        return None
+    new = [e for e in reg if not e["watched"] and e.get("new_ok") and now - e["aired"] <= days * 86400]
+    if not new:
+        return None
+    first = new[0]
+    before = [e for e in reg if se(e) < se(first)]
+    left = [e for e in before if not e["watched"]]
+    if left:
+        # Rule 1 with rules 4 and 8: only when the episode right before the new one is watched, earlier ones that were played before (a rewatch
+        # cleared their mark) don't block, and at most `skips` never played ones
+        if not before[-1]["watched"] or len([e for e in left if not e.get("played")]) > skips:
+            return None
+    # Rules 5 and 6: one per show, a new season when it starts one and there is an earlier season
+    starts = first["episode"] == min(e["episode"] for e in reg if e["season"] == first["season"])
+    kind = "season" if starts and any(e["season"] < first["season"] for e in reg) else "episode"
+    return {"kind": kind, "first": first, "new": new, "count": len(new)}
+
+
+def show_episodes(pid, t, wm, seen_after=None, sp=None):
+    """The episode list episode_news works on, for a Library show: the details' episodes (the merged list) and the Library's files together.
+    seen_after: a file that came before this time was already seen (the card's checked time), it is not new"""
+    m = meta_for(t) or {}
+    mid = m.get("id")
+    if sp is None:
+        sp = stream_progress(pid, mid) if mid else {}
+    out = {}
+    for v in m.get("videos") or []:
+        if v.get("season") is None or v.get("episode") is None:
+            continue
+        out[(v["season"], v["episode"])] = {"season": v["season"], "episode": v["episode"], "aired": aired_at(v.get("released")), "name": v.get("name"),
+                                            "thumbnail": v.get("thumbnail"), "vid": ep_video_id(mid, v) if mid else None, "file": None}
+    for fid in t["files"]:
+        f = LIB["files"].get(fid)
+        if not f or f.get("season") is None or f.get("episode") is None:
+            continue
+        e = out.setdefault((f["season"], f["episode"]), {"season": f["season"], "episode": f["episode"], "aired": None, "name": None, "thumbnail": None,
+                                                         "vid": f"{mid}:{f['season']}:{f['episode']}" if mid else None, "file": None})
+        if not e["file"]:
+            e["file"] = f
+    for e in out.values():
+        rows = [w for w in ((wm.get(e["file"]["id"]) if e["file"] else None), sp.get(e["vid"]) if e["vid"] else None) if w]
+        e["watched"] = any(ep_done(w) for w in rows)
+        e["played"] = bool(rows)
+        e["last"] = max((w.get("updated") or 0 for w in rows), default=0)
+        e["new_ok"] = bool(e["file"]) and (not seen_after or e["file"]["mtime"] > seen_after)
+    return list(out.values())
+
+
 # ---------------------------------------------------------------- alerts: new episodes and new seasons
-# A profile follows a show when it is on its list or it has watched something from it. When a file for a followed show arrives (after the profile started
-# following it, so nothing floods when this first runs) there is an alert. The first file of a season that was not there before is a "new season" alert.
+# A profile follows a show when it is on its list or it has watched something from it. Which episodes alert is episode_news (docs/new-episodes.md):
+# caught up, aired in the last NEW_EPISODE_ALERT_DAYS, in the Library. One stored alert per episode, shown as one per show
 def followed_series(pid):
     out = set()
     lib_imdb = {}
@@ -9527,38 +9886,39 @@ def followed_series(pid):
     return {tid for tid in out if tid in LIB["titles"] and LIB["titles"][tid]["kind"] == "series"}
 
 
-def make_alerts():
+def make_alerts(only=None):
     now = time.time()
-    for prof in db().q("SELECT id FROM profiles WHERE pending = 0 AND (members IS NULL OR members = '')"):
+    profs = [{"id": only}] if only else db().q("SELECT id FROM profiles WHERE pending = 0 AND (members IS NULL OR members = '')")
+    for prof in profs:
         pid = prof["id"]
         wm = watch_map(pid)
+        listed = {r["title_id"] or (r["key"][4:] if r["key"].startswith("lib:") else r["key"]) for r in db().q("SELECT key, title_id FROM mylist WHERE profile_id = ?", (pid,))}
         for tid in followed_series(pid):
             t = LIB["titles"][tid]
-            files = [LIB["files"][f] for f in t["files"] if f in LIB["files"]]
-            seasons = [f["season"] for f in files if f.get("season") is not None]
-            row = db().q("SELECT since, max_season FROM alert_follow WHERE profile_id = ? AND title_id = ?", (pid, tid))
-            if not row:
-                db().q("INSERT OR IGNORE INTO alert_follow VALUES (?,?,?,?)", (pid, tid, now, max(seasons) if seasons else 0))
-                continue  # first time this show is seen for the profile, what is there now is not news
-            since, top = row[0]["since"], row[0]["max_season"] or 0
-            new = [f for f in files if f["mtime"] > since and f.get("season") is not None and f.get("episode") is not None and not (wm.get(f["id"]) or {}).get("watched")]
-            for f in sorted(new, key=lambda f: (f["season"], f["episode"])):
-                kind = "season" if f["season"] > top else "episode"
-                top = max(top, f["season"])
+            m = meta_light(t) or {}
+            news = episode_news(show_episodes(pid, t, wm), now, NEW_EP_ALERT_DAYS, in_list=bool({tid, m.get("id")} & listed))
+            if not news:
+                continue
+            for e in news["new"]:
+                kind = "season" if news["kind"] == "season" and e is news["first"] else "episode"
                 db().q("INSERT OR IGNORE INTO alerts (profile_id, title_id, kind, season, episode, file_id, at) VALUES (?,?,?,?,?,?,?)",
-                       (pid, tid, kind, f["season"], f["episode"], f["id"], now))
-            if top != (row[0]["max_season"] or 0):
-                db().q("UPDATE alert_follow SET max_season = ? WHERE profile_id = ? AND title_id = ?", (top, pid, tid))
+                       (pid, tid, kind, e["season"], e["episode"], e["file"]["id"], now))
 
 
 @app.get("/api/alerts")
 async def alerts_get(p=Depends(current_profile)):
+    # Made for this profile now too, so finishing the last earlier episode brings its alert without waiting for the next library scan
+    if not p.get("members"):
+        try:
+            make_alerts(p["id"])
+        except Exception:
+            log.exception("making alerts failed")
     wm = watch_map(p["id"])
     groups = {}
     for r in db().q("SELECT * FROM alerts WHERE profile_id = ? AND dismissed = 0 ORDER BY at DESC, id DESC", (p["id"],)):
         t = LIB["titles"].get(r["title_id"])
         f = LIB["files"].get(r["file_id"])
-        if not t or not f or (wm.get(f["id"]) or {}).get("watched"):
+        if not t or not f or ep_done(wm.get(f["id"])):
             continue  # the file is gone, or it has been watched since, nothing to tell
         m = meta_light(t) or {}
         if p.get("kids") and not kids_ok(m.get("genres"), kid_key(m.get("id"), t["id"])):
@@ -9578,7 +9938,8 @@ async def alerts_get(p=Depends(current_profile)):
         g.update(season=first["season"], episode=first["episode"], file_id=first["file_id"], ep_name=ep.get("name"))
         del g["eps"]
         items.append(g)
-    return {"unread": sum(g["unread"] for g in items), "items": items}
+    # One per show: the dot counts shows with something unread, not episodes
+    return {"unread": sum(1 for g in items if g["unread"]), "items": items}
 
 
 @app.post("/api/alerts/read")
@@ -9635,6 +9996,10 @@ async def mylist_get(p=Depends(current_profile)):
 async def mylist_remove(key: str, p=Depends(current_profile)):
     ids = group_ids(p["id"])
     db().q(f"DELETE FROM mylist WHERE profile_id IN ({ids_sql(ids)}) AND key = ?", (*ids, key))
+    # Its alerts go with it (docs/new-episodes.md, rule 9)
+    tids = {key[4:]} if key.startswith("lib:") else {t["id"] for t in LIB["titles"].values() if (meta_light(t) or {}).get("id") == key}
+    for tid in tids:
+        db().q(f"UPDATE alerts SET dismissed = 1, read = 1 WHERE profile_id IN ({ids_sql(ids)}) AND title_id = ?", (*ids, tid))
     return {"ok": True}
 
 
@@ -9652,15 +10017,13 @@ def mylist_items(p, summ, wm):
             items.append(s)
             t = LIB["titles"].get(s["id"])
             if t and t["kind"] == "series":
-                since = max(r["added"], r["checked"] or 0)
-                new = [LIB["files"][f] for f in t["files"] if LIB["files"][f]["mtime"] > since and not (wm.get(f) or {}).get("watched")]
-                if new:
-                    first = min(new, key=lambda f: (f["season"] or 0, f["episode"] or 0))
-                    m = meta_for(t) or {}
-                    ep = next((v for v in m.get("videos", []) if v["season"] == first["season"] and v["episode"] == first["episode"]), {})
-                    fresh.append({**s, "new_count": len(new), "file_id": first["id"], "season": first["season"],
-                                  "episode": first["episode"], "ep_name": ep.get("name"), "thumbnail": ep.get("thumbnail"),
-                                  "newest": max(f["mtime"] for f in new)})
+                # The shared rules (docs/new-episodes.md): caught up, started, aired lately, in the Library, not seen since it came
+                news = episode_news(show_episodes(p["id"], t, wm, seen_after=r["checked"]), time.time(), NEW_EP_CARD_DAYS)
+                if news:
+                    first = news["first"]
+                    fresh.append({**s, "new_count": news["count"], "new_kind": news["kind"], "file_id": first["file"]["id"], "season": first["season"],
+                                  "episode": first["episode"], "ep_name": first["name"], "thumbnail": first["thumbnail"],
+                                  "newest": max(e["aired"] for e in news["new"])})
         elif not r["key"].startswith("lib:") and not r["title_id"]:
             item = ext_preview({"id": r["key"], "name": r["name"], "poster": r["poster"]}, r["kind"])
             if not p.get("kids") or kids_ok(item["genres"], r["key"]):
@@ -9771,7 +10134,7 @@ async def clientlog_get(admin=Depends(require_admin)):
 # so a stall can be matched to a cause. Only the profile id is kept, at most PLAYLOG_MAX rows and PLAYLOG_DAYS days
 PLAYLOG_MAX = int(num_env("PLAYLOG_MAX", 5000, 100, 100000))
 PLAYLOG_DAYS = num_env("PLAYLOG_DAYS", 14, 1, 365)
-PLAYLOG_KINDS = {"start", "stall", "seek_wait", "slow_piece", "hls_error", "hls_restart", "error", "handoff",  # from the players (handoff: moving on to the next episode)
+PLAYLOG_KINDS = {"start", "stall", "seek_wait", "slow_piece", "hls_error", "hls_restart", "error", "handoff", "play_info", "no_picture",  # from the players (handoff: moving on to the next episode, play_info: codec, decision, first picture)
                  "hls_start", "ffmpeg_died", "slow_storage"}  # from the server
 PLAYLOG_N = [0]
 
@@ -9883,7 +10246,7 @@ async def extlink(fid: str, request: Request, p=Depends(current_profile)):
     return {"url": ext_link(fid, client_ip(request), name)}
 
 
-@app.get("/api/x/{fid}/{name}")
+@app.api_route("/api/x/{fid}/{name}", methods=["GET", "HEAD"])
 async def ext_play(fid: str, name: str, request: Request):
     if not ext_link_ok(str(request.url.path) + "?" + request.url.query, client_ip(request)):
         raise HTTPException(403, "This link ran out or was made for another device, open it from Kino again")
@@ -10250,7 +10613,9 @@ async def tb_probe(r):
     url = await tb_link(*tb_parts(r["url"]))
     rows = db().q("SELECT data FROM probe WHERE path = ?", (r["url"],))
     if rows:
-        return url, json.loads(rows[0]["data"])
+        data = json.loads(rows[0]["data"])
+        if not data.get("video") or "pix_fmt" in data["video"]:
+            return url, data
     data = await asyncio.to_thread(run_probe, url)
     db().q("INSERT OR REPLACE INTO probe VALUES (?,?,?,?)", (r["url"], 0, 0, json.dumps(data)))
     return url, data

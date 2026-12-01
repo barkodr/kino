@@ -38,6 +38,10 @@ DEFAULTS = {
     # The fake metahub pictures, per title id (tt...): missing answers 404 even when the title has the picture (art that comes later),
     # error answers 503, slow waits `seconds` first. Kinds limits it to some pictures (background, poster, logo, thumb), empty means all
     "img": {"missing": [], "error": [], "slow": [], "seconds": 0, "kinds": []},
+    # TorBox's download server. video: serve this file from the videos folder instead (a codec test file, an mp4 with its index at the end).
+    # kbps: bandwidth cap per connection (a slow link). close_after_kb: each answer stops after this much (a server that drops connections).
+    # max_conns: more connections at once than this get 429 (a CDN that allows one or two per link)
+    "dl": {"video": "", "kbps": 0, "close_after_kb": 0, "max_conns": 0},
 }
 
 
@@ -420,13 +424,46 @@ def torbox_app():
 
     @app.get("/dl/{tok}/{name}")
     async def dl(tok: str, name: str, request: Request):
-        W.note("torbox", "download", file=name, range=request.headers.get("range"))
-        p = VIDEOS / Path(name).name
+        c = W.cfg["dl"]
+        p = VIDEOS / Path(c.get("video") or name).name
+        W.note("torbox", "download", file=p.name, range=request.headers.get("range"), conns=DL["active"] + 1)
         if not p.exists():
             return Response(b"gone", status_code=404)
-        return serve_file(p, request)
+        if c.get("max_conns") and DL["active"] >= int(c["max_conns"]):
+            W.note("torbox", "download_refused", conns=DL["active"] + 1)
+            return JSONResponse({"error": "too many connections"}, status_code=429, headers={"Retry-After": "2"})
+        r = serve_file(p, request)
+        kbps, cut = float(c.get("kbps") or 0), int(c.get("close_after_kb") or 0) * 1024
+        if not isinstance(r, StreamingResponse) or not (kbps or cut or c.get("max_conns")):
+            return r
+        inner = r.body_iterator
+
+        async def paced():
+            DL["active"] += 1
+            sent, t0 = 0, time.time()
+            try:
+                async for b in inner:
+                    if cut and sent + len(b) > cut:
+                        b = b[:max(0, cut - sent)]
+                    sent += len(b)
+                    if b:
+                        yield b
+                    if cut and sent >= cut:
+                        W.note("torbox", "download_cut", sent=sent)
+                        return
+                    if kbps:
+                        ahead = sent * 8 / 1000 / kbps - (time.time() - t0)
+                        if ahead > 0:
+                            await asyncio.sleep(ahead)
+            finally:
+                DL["active"] -= 1
+        r.body_iterator = paced()
+        return r
 
     return app
+
+
+DL = {"active": 0}
 
 
 async def main(args):
