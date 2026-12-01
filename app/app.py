@@ -96,6 +96,10 @@ CINEMETA = env("CINEMETA_URL", "https://v3-cinemeta.strem.io")
 OFFLINE_META = env("OFFLINE_META", "0") == "1"  # Only for testing without internet
 ALLOW_ALL = env("ALLOW_ALL", "0") == "1"  # Only for testing, skips the ip check in the app
 ADDON_ALLOW_PRIVATE = env("ADDON_ALLOW_PRIVATE", "0") == "1"  # Only for testing addons running on this machine
+# Only for the test sandbox (tools/sandbox): the metahub pictures come from its fake server on this machine. Never set on the server,
+# and anything that isnt this machine is ignored
+SANDBOX_IMG = env("KINO_SANDBOX_IMG", "").rstrip("/")
+SANDBOX_IMG = SANDBOX_IMG if urlparse(SANDBOX_IMG).hostname in ("127.0.0.1", "localhost") else ""
 MAX_FFMPEG = int(env("MAX_FFMPEG", "20"))
 PROFILE_DEVICES = int(env("PROFILE_DEVICES", "3"))  # converted streams one profile can have going at once, one per device
 RESCAN_MINUTES = int(env("RESCAN_MINUTES", "10"))
@@ -5899,7 +5903,7 @@ async def img(u: str, trim: int = 0, w: int = 0):
     try:
         if host in IMG_HOSTS:
             async with httpx.AsyncClient(follow_redirects=True, timeout=20, headers={"User-Agent": "kino-dashboard"}) as c:
-                r = await c.get(u)
+                r = await c.get(f"{SANDBOX_IMG}/{host}{urlparse(u).path}" if SANDBOX_IMG else u)
             status, body, ctype = r.status_code, r.content, r.headers.get("content-type", "")
         else:
             # Posters from addons can live anywhere, so these go through the same checks as addon requests

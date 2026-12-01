@@ -1,0 +1,193 @@
+# Kino test sandbox
+
+Runs the real Kino app on this Mac against a fake outside world, and drives it like a TV remote, in a browser and in the Google TV emulator.
+Nothing here is used on the server. The only change to the app is one test-only setting (`KINO_SANDBOX_IMG`, see the end).
+
+## Quick start
+
+```
+~/.venvs/kino/bin/python -m pip install -r tools/sandbox/requirements.txt   # once (needs app/requirements.txt too)
+tools/sandbox/run.sh          # sandbox at http://127.0.0.1:8282, Ctrl+C stops it and removes everything
+tools/sandbox/run_all.sh      # self-tests + all scenarios in the browser, about 10 minutes
+```
+
+`run.sh` prints the address. Open `http://127.0.0.1:8282/?tv=1` in a browser for the TV layout. Admin is `reece` / `adminpassword123` (test data only).
+`run.sh --keep` keeps the temp folder (database, logs), `run.sh --online` lets the app reach the internet (Home then changes between runs).
+
+Needs: ffmpeg, Microsoft Edge (Playwright uses `channel="msedge"` because its own Chromium can't play h264), the `~/.venvs/kino` venv.
+
+## What it starts
+
+| Part | Where | What it is |
+|---|---|---|
+| App | `127.0.0.1:8282` (or a free port) | the real `app/app.py` with a temp `DATA_DIR` and `MEDIA_DIR` |
+| Fake Cinemeta | `:<port>/cinemeta` | catalogs (Popular, Featured), search, meta with episodes and trailers |
+| Fake metahub | `:<cinemeta port>/_img` | posters, backgrounds, logos, episode stills (Pillow). Some titles have no background, like real gaps |
+| Fake Torrentio | `:<port>/torrentio` | TorBox sources: 1080p and 720p cached (`[TB+]`), 2160p not (`[TB download]`) |
+| Fake TMDB meta addon | `:<port>/tmdb` | the same meta, except Tracker has 4 seasons (Cinemeta 3) |
+| Fake TorBox | `127.0.0.1:7100/v1/api` | checkcached, createtorrent, requestdl, mylist, and `/dl/` serving the test video with Range |
+
+The app cannot reach the internet (its proxy env points at a closed port), and the browser harness blocks every non-local request, so runs are the same every time.
+
+Test video: one 25 minute h264/aac mp4 (testsrc with a big seconds counter, so a screenshot shows playback moved). It has to be that long:
+Kino flags 27 to 33 s and 100 to 140 s files, and anything under 35% of the runtime, as fake placeholders.
+
+### Seeded data (`seed.py`, `fakes/world.py`)
+
+Profile **Sam** (id 1, plus a Kid profile), the three addons installed, an interest (Drama), My List, three thumbs, a small Storage Box (Glass Orchard, Little Foxes S1E1-3, Ridge Patrol S2E1-2, Mercy Bay S3E1-4).
+
+Home starts (after the hero) with **New Episodes in My List**: Little Foxes (3 new), Ridge Patrol (2 new), Mercy Bay (4 new). They are Storage Box shows put in My List "a week ago" (`Sandbox.make_new_episodes`), so their files count as new.
+Banners (backgrounds) and episode stills have NO title in the picture, like most real art. Posters and logos do.
+
+Continue Watching, in order:
+
+| # | Card | Why it is there |
+|---|---|---|
+| 0 | Night Shift S2E5 · Next episode | S2E4 finished, next episode in the same season |
+| 1 | Harbor Lights S3E2 | resume at 10:00 |
+| 2 | Paper Harbor | film, resume, has a background |
+| 3 | Coastline S2E1 · Next episode | finished the last episode of season 1 |
+| 4 | The Long Watch S1E2 | resume deep in (20:00) |
+| 5 | Northern Static | film WITHOUT a background |
+| 6 | Static Bloom S1E3 | show WITHOUT a background |
+| 7 | Evergreen Street S7E13 · Next episode | long running show (12 seasons x 22) |
+| then | Tracker | S3E10 done, last episode Cinemeta knows (the addon has season 4) |
+
+## Fake behaviours and the control endpoint
+
+Every fake answers `GET /_control` (config and a call log with times) and `POST /_control`. From Python: `sb.control(torbox={...})`, `sb.fake_log()`.
+
+```
+curl -X POST 127.0.0.1:7100/_control -H 'content-type: application/json' -d '{"torbox": {"mode": "slow", "seconds": 12}}'
+curl -X POST 127.0.0.1:7100/_control -d '{"reset": true}'
+curl 127.0.0.1:7100/_control | python3 -m json.tool | less
+```
+
+| Key | Modes | Notes |
+|---|---|---|
+| `torbox` | `instant`, `slow` (`seconds`), `fail_once` (first requestdl fails, `fails` to change), `rate_limited` (429 with `Retry-After: seconds`, `fails: N` then works, 0 = always), `never_ready` (not cached, resolve redirects to a `downloading_v2.mp4` placeholder) | applies to the Torrentio resolve step and `/requestdl`. `only: [ids or hashes]` limits it |
+| `torrentio`, `tmdb`, `cinemeta` | `normal`, `slow` (`seconds`), `error` (500), `empty` | `only: [ids]` limits it |
+
+Kino remembers a source's redirect for 10 minutes and the list of sources for 5, so a behaviour change only shows on a title not played yet in that run. Scenarios use a fresh sandbox per playback case.
+
+## Browser TV remote harness (`tv/harness.py`)
+
+```python
+from launcher import Sandbox
+from tv.harness import open_screen
+
+with Sandbox() as sb, open_screen(sb.url, "tv", weak=True) as s:   # tv | tv1080 | iphone | ipad | laptop
+    s.home()
+    s.remote.press("Down")              # Up Down Left Right Enter Back Menu, also s.remote.hold("Enter", 1200)
+    s.focused()                         # text, shelf, row index, rect, scroll, and vis (the visibility report)
+    s.visibility()                      # fraction on screen, cut by viewport, clipped_by scroll boxes, occluded_by, fixed overlaps
+    s.walk(["Down", "Right"], name="x", shots=True)       # focus path per press, saved as JSON (+ screenshots)
+    s.expect_focus_after(["Down"], shelf="Top Picks", visible=True)
+    s.loader_timeline()                 # every loader / overlay change with time and its exact words
+    s.wait_for_playback(3, timeout=60)  # fails with a dump: loaders, video events, /api calls with timings, console errors
+```
+
+- Keys: the same events a Google TV remote gives the WebView. DPAD 19-22 arrive as ArrowUp/Down/Left/Right, DPAD_CENTER 23 and ENTER 66 as Enter.
+  MainActivity only takes media keys and SEARCH. BACK never reaches the page as a key: `press("Back")` does what `onBackPressed` does (`window.kinoBack()`, then history back).
+- Presses are 0.45 s apart: app.js treats the same arrow within 350 ms as a held button.
+- `screen="tv"` is 960x540 with `KinoAndroid/5.2 KinoTV` in the user agent. The emulator's WebView really is 960x540 at dpr 2.
+- `trailers=True` (default) answers YouTube with a fake player, so cards grow on focus like on a TV with internet. `weak=True` reports 4 cores and 2 GB, then app.js turns card trailers off (a Chromecast with Google TV is like that).
+- The probe (`tv/probe.js`) is read only and lives on `window.__ks`. Loaders it watches: `#pLoad` (with logo and lines), `#playerSpinner`, `#pMsg`, `#upNext`, `#pStill`, sheets, toasts, trailer view, and any other fixed element over 60% of the screen.
+- Artifacts: `tools/sandbox/artifacts/<run>/<screen name>/` (gitignored).
+
+## Android emulator harness (`android/`)
+
+```
+tools/sandbox/android/emulator.sh start              # gtv AVD headless (--window to see it), boots in ~20 s on this M2
+tools/sandbox/android/build_apk.sh                   # Kino Sandbox debug apk, prints its path (offline Gradle works)
+tools/sandbox/android/emulator.sh install <apk>
+tools/sandbox/run.sh                                 # in another terminal, on 8282
+tools/sandbox/android/emulator.sh reverse 8282       # device 127.0.0.1:8282 -> this Mac
+tools/sandbox/android/emulator.sh launch
+tools/sandbox/android/emulator.sh key Down Down Enter
+tools/sandbox/android/emulator.sh shot tv.png        # also: ui file.xml (view hierarchy), logcat file, stop
+~/.venvs/kino/bin/python tools/sandbox/android/play_check.py --card 1 --torbox '{"mode":"slow","seconds":20}'
+KINO_SANDBOX_EMULATOR=1 tools/sandbox/run_all.sh -k emulator   # the emulator scenarios (frees nothing, stop run.sh first)
+```
+
+- The sandbox app is built from a **temp copy** of `android/` (`patch_sandbox.py`): id `page.reece.kino.sandbox`, label Kino Sandbox, `KINO_URL=http://127.0.0.1:8282/`, cleartext allowed, `isKino` accepts that http host and port, WebView debugging on. The real `android/` folder is never changed and nothing in it can ship. Debug key, no Kino signing key involved. It installs next to the real Kino.
+- `android/cdp.py` attaches Playwright to the app's WebView (`adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>`, `connect_over_cdp`). You get the same `Screen` as in the browser, but `remote.press` sends real `adb shell input keyevent` DPAD keys.
+- `play_check.py` / `test_e_emulator.py` watch the device: is PlayerActivity in front, what the native screens say (uiautomator), screenshots, and whether the picture moves at the end.
+
+What runs where:
+
+| Check | Browser | Emulator |
+|---|---|---|
+| remote keys, focus, visibility, walk, expect_focus_after | yes | yes (over CDP, keys through Android) |
+| loader timeline of the web page | yes | yes, until the page is parked behind the native player |
+| `wait_for_playback` (web `<video>`) | yes | no, video plays in the native player |
+| native player screens, its words, moving picture | no | yes (`native_texts`, `frames_moving`, `play_check.py`) |
+| fake YouTube trailers, `weak` switch | yes | no (no internet in the emulator, its own CPU and memory) |
+
+If the emulator does not boot: check `emulator -list-avds` shows `gtv`, `adb devices`, and the log in `$TMPDIR/kino-sandbox-emulator.log`. It needs `-gpu swiftshader_indirect` headless. Stop it with `emulator.sh stop`.
+
+## Writing a scenario
+
+Put `test_<name>.py` in `scenarios/`. Fixtures: `sandbox` (one per run), `fresh_sandbox` (one per test, for playback), `br` (Edge), `record` (dict saved with the outcome in `artifacts/<run>/results.json`).
+
+```python
+from helpers import known_bug, to_cw_card
+from tv.harness import open_screen
+
+@known_bug("what is reported")        # xfail, not strict: expected red today, XPASS when it behaves as wanted
+def test_something(fresh_sandbox, br, record):
+    fresh_sandbox.control(torbox={"mode": "slow", "seconds": 8})
+    with open_screen(fresh_sandbox.url, "tv", br=br, name="something", weak=True) as s:
+        to_cw_card(s, 1)
+        s.remote.press("Enter", settle=False)
+        record["played"] = s.wait_for_playback(3, timeout=60)
+```
+
+Assert what should happen, not what happens today. Put what you saw in `record` so the results file explains itself.
+
+## Baseline (main at 1377b8d, 30 Nov and 1 Dec 2026)
+
+Last full browser run (`run_all.sh`, 1 Dec): 6 passed, 4 xfailed, 18 xpassed, 5 skipped (emulator), 6 minutes.
+
+Artifacts of these runs are local only (gitignored). Times are from the press of OK.
+
+| Scenario | Where | Result | What was seen |
+|---|---|---|---|
+| self-tests (5) | browser | pass | fakes, control, pictures, seeded Home, remote and visibility checker, playback in Edge (resume landed at 10:00) |
+| (a) Down from **New Episodes in My List** (Little Foxes card), tv 960x540, weak and with trailers | browser | **not reproduced** (XPASS) | the card is 520x260 (556x278 while focused, scaled). One Down -> Continue Watching, Night Shift, fully visible, heading visible, scrollY 388 -> 698. A second Down -> Top Picks |
+| (a) same, 1920x1080 with trailers | browser | not reproduced | card 624x312 (668x334 focused). One Down -> Continue Watching, fully visible |
+| (a) Down from **Continue Watching** (Night Shift), tv 960x540 weak | browser | not reproduced (XPASS) | one Down -> Top Picks for Sam, Paper Harbor, fully visible (fraction 1), heading visible, scrollY 698 -> 1005 |
+| (a) same, tv 960x540 and 1920x1080 with card trailers | browser | not reproduced | the card had grown (tile-open, 259 -> 357 px wide at 960x540). One Down -> Top Picks, but on card 2 (Ridge Patrol), not card 1: the grown card moves the measured centre |
+| (a) New Episodes and Continue Watching (`test_e_emulator`, both passed) | emulator, real app | not reproduced | one adb DPAD_DOWN: Little Foxes (556x278) -> Continue Watching Night Shift, and Night Shift -> Top Picks Paper Harbor, both fully visible. Note: after picking a profile focus is on body, the first Down goes to the hero Play button |
+| (e) card sizes, tv 960x540 | browser | **fails (xfail): New Episodes cards too big** | viewport 960x540. New Episodes card 520x260 = 48% of the screen height, 2 cards in view. Continue Watching 259x201 (37%), 4 in view. Poster rows 132x254 (47%, card with caption), 6 in view. New Episodes is 1.29x the height of a Continue Watching card. Screenshot `e-card-sizes-tv/new-episodes.png` |
+| (e) card sizes, 1920x1080 | browser | passes the suggested limits | New Episodes 624x312 (29%), Continue Watching 480x337 (31%), posters 235x419 (39%). At 1080 the TV layout is not scaled up, so 960x540 (what the real WebView reports) is the one that matters |
+| (f) a readable name on every Continue Watching and New Episodes card, tv 960x540 and 1920x1080 | browser | not reproduced (XPASS) | Continue Watching: 11 of 11 cards show the name as the caption under the card (fully visible, not cut, contrast 21:1 on the black page). New Episodes: 3 of 3 (Little Foxes and Mercy Bay as their logo picture, Ridge Patrol as text, contrast 16.5:1 measured from the screenshot). The banners themselves have no title. If the TV shows anonymous cards, the difference is outside what this Home has (caption cut by real long names, missing logos on real art, a different row) |
+| (b) Next episode S2E5: instant, slow 12 s, fail once, 429 twice | browser | not reproduced | one loading screen each time, words only added lines ("Finding S2, E5 / Getting the file ready / Connecting to the source", slow adds "Still waiting, the source may be getting it ready"), played from 0:00 |
+| (b) Next episode, never ready | browser | not reproduced | one loading screen, tries the 720p source ("That source didn't work, trying one from Torrentio (0 left)"), then the message "This copy won't play here. The source says it is still getting this one ready..." within about 4 s |
+| (b) Resume Harbor Lights: instant, slow 20 s; Long Watch at 20:00; Evergreen S7E13 | browser | not reproduced | one loading screen, played from 600 s / 1200 s / 0 |
+| (b) Next episode Coastline S2E1, slow 12 s | emulator | played, **two loaders** | web loader "Coastline: Finding S2, E1 / Getting the file ready" for about 2 s, then the native player screen "Coastline / Direct play · buffering" (black), then the video from about 13 s (counter at 6 in the 19 s screenshot) |
+| (b) Resume Harbor Lights S3E2, slow 20 s (`test_e_emulator`, fresh sandbox) | emulator | **reproduced (xfail)** | native screen "Direct play · 2.4 Mbps", then "This won't play here. This video won't play in the Kino player (it took too long to start). Another player might manage it. Try Android Player". The web player plays the same case after about 24 s |
+| (b) Resume Night Shift S2E5 (23:41 left), slow 20 s, manual `play_check.py` on a sandbox that had been in use for 15 minutes | emulator | **reproduced: closes without a word** | native "Direct play · buffering" on black for about 20 s, then at about 23 s the player closed back to Home with no message. TorBox gave the link at 20.0 s and the player had just asked for bytes 1506545- when it closed |
+| (b) Next episode Night Shift S2E5, instant (`test_e_emulator`) | emulator | plays (XPASS) | the native player is in front within about 2 s, the picture moves |
+| (b) Next episode, never ready (`test_e_emulator`, and Evergreen S7E13 by hand) | emulator | message (XPASS) | "Direct play · 2.4 Mbps", "Direct play · buffering" for about 19 s, then "This won't play here ... (io bad http status 503) ... Try Android Player", and it stays there |
+| (c) rows from Cinemeta, every poster with a banner | browser + API | fails (xfail) | 14 rows besides Continue Watching. Only 4 are Cinemeta catalogs (Popular Movies, Popular Shows, Featured Movies, Featured Shows). Kino's own rows: New Episodes in My List, Top Picks for Sam, My List, Because You Like Drama, Recently Added, Movies, TV Shows, Loved by the Family, Critically Acclaimed, Drama. Poster cards whose banner does not load: Little Foxes, Northern Static, Orbit of Ash, Static Bloom, The Last Lantern (Cinemeta has no background, Kino falls back to a metahub address that 404s). Every title is a Cinemeta title |
+| (d) Harbor Lights seasons | browser + API | pass | 4 seasons in `/api/external` and on the page |
+| (d) Tracker seasons | browser + API | fails (xfail) | Cinemeta 3, TMDB addon 4. Kino: `season_list [1, 2, 3]`, page picker "Season 1 (10 episodes)" to "Season 3". `meta_lookup` uses Cinemeta and only asks the addons when Cinemeta fails |
+| (d) Tracker next episode after S3E10 | API | fails (xfail) | Continue Watching only has Tracker as a "recent" card S3E10, no S4E1 |
+
+`test_e_emulator.py` (`KINO_SANDBOX_EMULATOR=1`), 1 Dec: 1 passed (Down on the real app), 1 xfailed (slow 20 s), 2 xpassed.
+
+What this means for the fixes: the TV bug in (b) shows on the native player path when TorBox is slow (about 20 s), not in the web player, which waits and plays. The browser harness is still the quick check for the page part. (a) does not show with this Home, neither from New Episodes nor from Continue Watching, in the browser or on the emulator; it may need the real Home's rows, real long names, or a state like coming Back from the player. Try more variants with `s.walk` before changing nav(). The New Episodes cards are measurably big at 960x540 (48% of the screen height), (e) gives the numbers to shrink against.
+
+## Troubleshooting
+
+- `Couldn't start Microsoft Edge`: install Edge, or `KINO_SANDBOX_CHANNEL=chromium` (video then won't play).
+- A port is taken: the app moves to a free port, `run.sh` prints it. For the emulator it has to be 8282.
+- The app died: `run.sh --keep` and read `logs/app.log` in the temp folder it prints.
+- Playback "fails" in a custom scenario with a 30 second video: Kino's fake check. Use the 25 minute test file.
+- `KINO_SANDBOX_HEADED=1` shows the browser.
+- Leftovers: none by design. Check with `ls $TMPDIR | grep kino-sandbox` and `lsof -i :8282`.
+
+## The one app change
+
+`KINO_SANDBOX_IMG` in `app/app.py`: when set to an address on this machine, the image proxy fetches metahub pictures from `<that>/<host>/<path>` instead of the internet. Anything that isn't 127.0.0.1 or localhost is ignored, and it is never set on the server.

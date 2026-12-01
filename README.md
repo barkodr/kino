@@ -161,6 +161,10 @@ If you can still get in from somewhere on the list, change it under Settings > A
 - Sync status file the dashboard reads: `/var/lib/torbox-sync/status.json`
 - Pause file the sync reads: `/var/lib/kino/pause.json`
 
+## Test sandbox
+
+`tools/sandbox/` runs the real app on this machine with fake Cinemeta, addons and TorBox, a seeded profile, a TV remote harness for the browser and the Android emulator, and scenarios for known TV bugs. Start with `tools/sandbox/run.sh`, see [tools/sandbox/README.md](tools/sandbox/README.md). Nothing in it is used on the server.
+
 ## Security bits
 
 - Passwords are hashed with scrypt (admin: N=2^17, r=8, p=1, older hashes are upgraded at the next sign in), sessions are random tokens in an httponly secure cookie

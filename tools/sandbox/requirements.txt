@@ -1,0 +1,6 @@
+# Dev only, for the test sandbox. The app's own requirements (app/requirements.txt) are needed too.
+# After installing: python -m playwright install (Microsoft Edge itself comes from microsoft.com, Playwright uses channel="msedge")
+playwright>=1.48,<2
+pytest>=8,<9
+Pillow>=10
+httpx>=0.27,<1
