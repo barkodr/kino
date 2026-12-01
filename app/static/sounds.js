@@ -1,87 +1,40 @@
-/* Sounds for Kino. The little interface sounds are recorded ones (Kenney's Interface Sounds, CC0, in /static/sfx), with a synthesised version of each as the
-   backup if a file doesn't load. The background music for Wrapped is made live in the browser (a chord pad, a bass, a soft beat and a plucked arpeggio),
-   so there is no music file and no licence to carry. On or off per device in Settings. KinoSound.play(name), KinoSound.music.start() / stop() */
+/* Sounds for Kino. The interface sounds are made live with the Web Audio API from the recipes in sfx-core.js (soft, short tones in one key, no
+   audio files, nothing to download, so they play the instant they're asked for). The background music for Wrapped is made live too (a chord pad,
+   a bass, a soft beat and a plucked arpeggio). Sound effects on or off and the volume are per device, in Settings.
+   KinoSound.play(action, opts), KinoSound.volume, KinoSound.music.start() / stop(). The levels and rules are in docs/sounds.md */
 (function () {
   "use strict";
-  const KEY = "kino-sound";
-  let on = true, ctx = null, out = null, last = 0, lastMove = 0, duckT = 0;
+  const K = window.KinoSfxCore;
+  const KEY = "kino-sound", VKEY = "kino-sound-vol", TKEY = "kino-sfx-tune";
+  let on = true, vol = K ? K.SFX.master : 0.35, tune = null, ctx = null, master = null, out = null, duckT = 0, INPUT_AT = -1e9;
   try { on = localStorage.getItem(KEY) !== "off"; } catch (_) {}
-  const ac = () => {
+  try { const v = localStorage.getItem(VKEY); if (v != null && K) vol = K.clampMaster(v); } catch (_) {}
+  // Per sound tuning saved by tools/sfx/preview.html style experiments on this device (normally empty, the defaults in sfx-core.js apply)
+  try { tune = JSON.parse(localStorage.getItem(TKEY) || "null"); } catch (_) {}
+  let cfg = K ? K.makeConfig(Object.assign({}, tune, { master: vol })) : null;
+  const gate = K ? K.createGate({ now: () => performance.now() }) : null;
+  const voices = {};  // what is playing now, by sound, so a more important one can cut it short
+
+  // One AudioContext for everything, made on the first tap or key (browsers refuse to start one before that, and log a warning if you try)
+  const ac = (fromGesture) => {
     if (!ctx) {
+      const can = fromGesture || !navigator.userActivation || navigator.userActivation.hasBeenActive;
+      if (!can) return null;
       try {
-        ctx = new (window.AudioContext || window.webkitAudioContext)();
-        // Everything goes through one gentle compressor so it can't crackle
-        out = ctx.createDynamicsCompressor(); out.threshold.value = -14; out.ratio.value = 6;
-        out.connect(ctx.destination);
-        load();
-      } catch (_) { return null; }
+        ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+        master = ctx.createGain(); master.gain.value = K ? K.masterGain(vol) : 1; master.connect(ctx.destination);
+        // The Wrapped music goes through a gentle compressor so it can't crackle, the interface sounds are made quiet enough not to need one
+        out = ctx.createDynamicsCompressor(); out.threshold.value = -14; out.ratio.value = 6; out.connect(master);
+      } catch (_) { ctx = null; return null; }
     }
     if (ctx.state !== "running") ctx.resume().catch(() => {});
     return ctx;
   };
-
-  // ---- recorded sounds: name -> file and how loud (0 to 1)
-  const FILES = {
-    tick: ["click_003", 0.7], move: ["tick_002", 0.16], cheer: ["cheer", 0.9], select: ["select_001", 0.9], confirm: ["confirmation_001", 0.8], back: ["back_001", 0.9],
-    open: ["open_001", 0.8], close: ["close_001", 0.8], on: ["maximize_001", 0.7], off: ["minimize_001", 0.7], notify: ["bong_001", 0.8],
-    success: ["confirmation_002", 0.8], error: ["error_001", 0.8], whoosh: ["maximize_001", 0.35], pop: ["pluck_001", 0.9], chime: ["glass_001", 0.9],
-  };
-  const BUF = {};
-  const load = () => {
-    Object.values(FILES).forEach(([f]) => {
-      if (BUF[f] !== undefined) return;
-      BUF[f] = null;
-      fetch(`/static/sfx/${f}.mp3`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject())).then((b) => new Promise((ok, no) => ctx.decodeAudioData(b, ok, no))).then((d) => { BUF[f] = d; }).catch(() => {});
-    });
-  };
-  const clip = (name, gain) => {
-    const e = FILES[name], b = e && BUF[e[0]];
-    if (!b || !ctx) return false;
-    const s = ctx.createBufferSource(), g = ctx.createGain();
-    s.buffer = b; g.gain.value = (gain == null ? 1 : gain) * e[1];
-    s.connect(g); g.connect(out); s.start();
-    return true;
-  };
-
-  // ---- synthesised backups (and the bits recorded sounds can't do, the fanfare)
-  const tone = (f, at, dur, type, vol, f2) => {
-    const c = ac(); if (!c) return;
-    const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + at;
-    o.type = type || "sine"; o.frequency.setValueAtTime(f, t); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(Math.min(0.6, vol * 3.2), t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.05);
-  };
-  const noise = (at, dur, from, to, vol) => {
-    const c = ac(); if (!c) return;
-    const n = Math.floor(c.sampleRate * dur), b = c.createBuffer(1, n, c.sampleRate), d = b.getChannelData(0);
-    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
-    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), t = c.currentTime + at;
-    s.buffer = b; f.type = "bandpass"; f.Q.value = 1.1; f.frequency.setValueAtTime(from, t); f.frequency.exponentialRampToValueAtTime(to, t + dur);
-    g.gain.setValueAtTime(Math.min(0.5, vol * 3.2), t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    s.connect(f); f.connect(g); g.connect(out); s.start(t);
-  };
-  const SYNTH = {
-    move: () => tone(560, 0, 0.035, "triangle", 0.035, 640),
-    tick: () => tone(880, 0, 0.06, "triangle", 0.06, 1180),
-    select: () => { tone(660, 0, 0.08, "sine", 0.07); tone(880, 0.05, 0.1, "sine", 0.06); },
-    confirm: () => { tone(523, 0, 0.12, "sine", 0.08); tone(784, 0.07, 0.14, "sine", 0.08); tone(1047, 0.14, 0.26, "sine", 0.07); },
-    back: () => tone(520, 0, 0.09, "triangle", 0.06, 360),
-    open: () => { noise(0, 0.16, 500, 1800, 0.035); tone(700, 0.03, 0.09, "sine", 0.05, 900); },
-    close: () => { noise(0, 0.14, 1800, 500, 0.03); tone(760, 0, 0.08, "sine", 0.045, 520); },
-    on: () => { tone(600, 0, 0.08, "triangle", 0.07, 900); tone(900, 0.07, 0.1, "sine", 0.06); },
-    off: () => { tone(900, 0, 0.08, "triangle", 0.06, 600); tone(600, 0.07, 0.1, "sine", 0.05); },
-    notify: () => { tone(988, 0, 0.1, "sine", 0.06); tone(1318, 0.09, 0.16, "sine", 0.05); },
-    success: () => { [660, 880, 1175].forEach((f, i) => tone(f, i * 0.07, 0.18, "sine", 0.07)); },
-    error: () => { tone(300, 0, 0.12, "triangle", 0.07, 240); tone(240, 0.11, 0.16, "triangle", 0.07, 190); },
-    whoosh: () => noise(0, 0.38, 400, 2600, 0.07),
-    pop: () => { tone(540, 0, 0.14, "sine", 0.12, 180); tone(1080, 0, 0.06, "triangle", 0.05); },
-    chime: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.09, 0.5, "sine", 0.1)),
-  };
-  // The celebration: a bright rising chord with a sparkle on top, plus the recorded success and glass sounds underneath when they have loaded
-  const fanfare = () => {
-    clip("success", 1); clip("cheer", 1); setTimeout(() => clip("chime", 0.8), 120);
-    [[523, 0], [659, 0.1], [784, 0.2], [1047, 0.3], [1319, 0.45]].forEach(([f, a]) => { tone(f, a, 0.8, "triangle", 0.07); tone(f / 2, a, 0.8, "sine", 0.05); });
-    noise(0.3, 0.9, 3000, 7000, 0.04);
+  const voice = (sound, gain) => {
+    if (!ac()) return;
+    const stop = K.build(ctx, master, sound, ctx.currentTime + 0.002, gain);
+    voices[sound] = stop;
+    setTimeout(() => { if (voices[sound] === stop) delete voices[sound]; }, K.length(sound) * 1000 + 50);
   };
 
   // ---- the background music for Wrapped: a quiet, steady groove (soft kick, clap, hat, a bass that moves, chord stabs that duck on the kick) over
@@ -152,32 +105,75 @@
     },
   };
 
+  // Tests stub the AudioContext and read what was asked for here (window.__kinoSfxLog must already exist, nothing is kept otherwise)
+  const log = (e) => { try { if (window.__kinoSfxLog) window.__kinoSfxLog.push(e); } catch (_) {} };
+
   window.KinoSound = {
     get on() { return on; },
-    set(v) { on = !!v; try { localStorage.setItem(KEY, on ? "on" : "off"); } catch (_) {} if (!on) music.stop(0.3); },
-    wake: ac,
+    set(v) {
+      on = !!v; try { localStorage.setItem(KEY, on ? "on" : "off"); } catch (_) {}
+      if (!on) { music.stop(0.3); Object.values(voices).forEach((s) => s(0.02)); }
+      else ac(true);
+    },
+    // The Volume slider, 0 to 1. 0.35 is the designed level. Changes apply straight away, to the music too
+    get volume() { return vol; },
+    set volume(v) {
+      vol = K.clampMaster(v); cfg = K.makeConfig(Object.assign({}, tune, { master: vol }));
+      try { localStorage.setItem(VKEY, String(vol)); } catch (_) {}
+      if (master) master.gain.setTargetAtTime(K.masterGain(vol), ctx.currentTime, 0.02);
+    },
+    // Per sound tuning for this device, for trying levels by ear ({ select: 0.8, focus: 0.3 }). null goes back to the defaults
+    tune(over) {
+      tune = over || null; cfg = K.makeConfig(Object.assign({}, tune, { master: vol }));
+      try { if (tune) localStorage.setItem(TKEY, JSON.stringify(tune)); else localStorage.removeItem(TKEY); } catch (_) {}
+      return cfg;
+    },
+    get config() { return Object.assign({}, cfg); },
+    wake: () => ac(true),
     music,
     // What the browser says the sound is doing: "running" is good, "suspended" means it is still waiting for a tap, "none" it can't make sound at all
     state() { return ctx ? ctx.state : "none"; },
-    // A chime for the Settings button, and what state it is in, so a silent device can say why
-    test() { if (!ac()) return "none"; if (!clip("chime", 1)) SYNTH.chime(); return ctx.state; },
-    play(name) {
-      if (!(name === "fanfare" || name === "cheer" || SYNTH[name]) || !on) return;
-      const now = performance.now();
-      if (now - last < 35) return;  // never a machine gun
-      // Moving through the rows is the quietest sound, and it doesn't tick on every card of a fast scroll
-      if (name === "move") { if (now - lastMove < 140) return; lastMove = now; }
-      last = now;
-      if (!ac()) return;
+    // Plays one sound now, skipping the rules (the Volume slider and Settings use it). Says what state the sound is in, so a silent device can say why
+    test(sound) {
+      if (!K || !ac(true)) return "none";
+      const s = sound || "select";
+      voice(s, Math.max(cfg[s], 0.5));
+      log({ action: "test", sound: s, at: performance.now() });
+      return ctx.state;
+    },
+    // action: what just happened ("select", "list-add", "back", ...: the table is ACTIONS in sfx-core.js). opts: { video: a video is playing,
+    // repeat: from a held key, programmatic: the page did it by itself, needInput: only if the person did something in the last few seconds }
+    play(action, opts) {
+      if (!K) return false;
+      opts = opts || {};
+      const d = gate.decide(action, {
+        enabled: on, hidden: document.hidden, videoPlaying: !!opts.video, programmatic: !!opts.programmatic, repeat: !!opts.repeat,
+        sinceInput: opts.needInput ? performance.now() - INPUT_AT : null, config: cfg,
+      });
+      if (!d.play) { if (window.__kinoSfxSkip) window.__kinoSfxSkip.push({ action, why: d.why }); return false; }
+      if (!ac()) return false;
       try {
-        if (name === "fanfare") { fanfare(); music.duck(3.2); } else if (name === "cheer") { clip("cheer", 0.6); music.duck(2.5); } else if (!clip(name)) SYNTH[name]();
-      } catch (_) {}
+        if (d.duck && voices[d.duck]) voices[d.duck](0.015);
+        voice(d.sound, d.gain);
+        if (d.sound === "fanfare") music.duck(3.2);
+        log({ action, sound: d.sound, gain: d.gain, at: performance.now() });
+      } catch (_) { return false; }
+      return true;
     },
   };
   // Browsers only allow sound after a tap or key, and iPhones only unlock it from a finished tap (touchend or click), not the start of one,
-  // so every kind is tried until it is running
+  // so every kind is tried until it is running. The time of the last real input is kept so app sounds can follow only what the person did
   const EVS = ["pointerdown", "pointerup", "touchend", "click", "keydown"];
-  const wake = () => { ac(); if (ctx && ctx.state === "running") EVS.forEach((e) => removeEventListener(e, wake, true)); };
+  const wake = (e) => {
+    if (e.isTrusted) INPUT_AT = performance.now();
+    if (!on || !e.isTrusted) return;
+    ac(true);
+  };
   EVS.forEach((e) => addEventListener(e, wake, true));
-  document.addEventListener("visibilitychange", () => { if (ctx && !document.hidden && ctx.state !== "running") ctx.resume().catch(() => {}); });
+  addEventListener("touchstart", (e) => { if (e.isTrusted) INPUT_AT = performance.now(); }, true);
+  document.addEventListener("visibilitychange", () => {
+    if (!ctx) return;
+    if (document.hidden) Object.values(voices).forEach((s) => s(0.02));
+    else if (ctx.state !== "running") ctx.resume().catch(() => {});
+  });
 })();

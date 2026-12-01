@@ -216,15 +216,19 @@
   };
   const epLabel = (s, e) => (s != null && e != null ? `S${s}, E${e}` : e != null ? `Episode ${e}` : "");
 
-  // Interface sounds (sounds.js): never while a video is playing, never when switched off in Settings
-  // A sound only plays for something the person just did on this screen: a message arriving by itself (a profile watching on another device, a new episode
-  // alert) used to ping on every open tab, including a computer nobody was using
-  let INPUT_AT = 0;
-  for (const ev of ["pointerdown", "keydown", "touchstart"]) addEventListener(ev, () => { INPUT_AT = performance.now(); }, true);
-  const sfx = (n) => { try { if (window.KinoSound && pl.el.hidden && !document.hidden && performance.now() - INPUT_AT < 4000) KinoSound.play(n); } catch (_) {} };
+  // Interface sounds (sounds.js and sfx-core.js, see docs/sounds.md). The action is named (what happened), sounds.js decides if and how it plays:
+  // never while a video plays (except an error or the up next card, quietly), never when switched off in Settings, and only for something the
+  // person just did on this screen (a message arriving by itself used to ping on every open tab, including a computer nobody was using)
+  const videoPlaying = () => !pl.el.hidden || [...document.querySelectorAll("video")].some((v) => !v.paused && !v.ended && !v.muted && v.volume > 0);
+  const sfx = (action, o = {}) => { try { return !!window.KinoSound && KinoSound.play(action, { video: videoPlaying(), repeat: o.repeat, needInput: !o.force }); } catch (_) { return false; } };
+  // A message sounds like what it says: a failure, something added or saved, something removed, or a plain note. Straight after a sound the person
+  // caused (Add to My List already made its sound) it stays quiet, unless it is an error
+  const TOAST_ERR = /couldn't|can't|didn't|isn't|failed|error|wrong|not available|too many|blocked|took too long/i;
+  const toastAction = (msg) => TOAST_ERR.test(msg) ? "toast-error" : /^(added|saved)\b|\badded\b|\bsaved\b|profile locked/i.test(msg) ? "toast-success" : /\bremoved\b|\bdeleted\b/i.test(msg) ? "toast-remove" : "toast";
   let toastT;
   function toast(msg, ms = 3500) {
-    sfx(/couldn't|can't|didn't|isn't|failed|error|wrong|not available|too many/i.test(msg) ? "error" : "notify");
+    const ta = toastAction(String(msg || ""));
+    sfx(ta, { force: ta === "toast-error" && !pl.el.hidden });  // an error while watching is worth a quiet sound even without a key press
     const t = $("#toast");
     t.textContent = msg;
     t.hidden = false;
@@ -330,6 +334,25 @@
     }
   }, true);
 
+  // Sound Effects in Settings: one switch and one Volume slider, kept on this device (like the switch always was). soundSettings() is the HTML,
+  // wireSoundSettings(root) hooks it up. Self contained, so it can sit in any Settings section
+  function soundSettings() {
+    const K = window.KinoSound, on = !!(K && K.on), v = Math.round((K ? K.volume : 0.35) * 100);
+    return `
+      <label class="set-row"><span><b>Sound Effects</b><span class="secondary">Quiet sounds when you press things in Kino and in Kino Wrapped. This device only, and never while a video is playing</span></span><input type="checkbox" class="switch" id="setSound" ${on ? "checked" : ""}></label>
+      <div class="set-row" id="setVolRow" ${on ? "" : "hidden"}><span><b>Volume</b><span class="secondary" id="setSoundMsg">Plays a short sound when you let go</span></span>
+        <input type="range" id="setVol" min="0" max="100" step="5" value="${v}" aria-label="Sound effects volume" aria-valuetext="${v} percent" style="width:min(180px,40vw);accent-color:var(--blue)"></div>`;
+  }
+  function wireSoundSettings(root) {
+    const K = window.KinoSound, sw = $("#setSound", root), vol = $("#setVol", root), row = $("#setVolRow", root), msg = $("#setSoundMsg", root);
+    if (!sw || !vol) return;
+    if (!K) { sw.disabled = true; vol.disabled = true; return; }
+    const say = (r) => { msg.textContent = r === "suspended" ? "This browser is holding the sound back until you tap something, try again" : r === "none" ? "This browser can't play sounds here" : "Plays a short sound when you let go"; };
+    sw.onchange = () => { K.set(sw.checked); row.hidden = !sw.checked; if (sw.checked) K.test("on"); };
+    vol.oninput = () => { K.volume = Number(vol.value) / 100; vol.setAttribute("aria-valuetext", `${vol.value} percent`); };
+    vol.onchange = () => say(K.test("select"));
+  }
+
   // ---------------------------------------------------------- sheets, the in app popups (no browser alerts)
   let sheetClose = null;
   // stack opens on top of a sheet thats already open (a tv dropdown inside Fix Match) instead of closing it
@@ -340,10 +363,10 @@
     wrap.className = "sheet-wrap";
     wrap.innerHTML = `<div class="sheet ${wide ? "wide" : ""}" role="dialog" aria-modal="true">${html}</div>`;
     document.body.appendChild(wrap);
-    sfx("open");
+    sfx("sheet-open");
     const prev = document.activeElement;
     const close = () => {
-      sfx("close");
+      sfx("sheet-close");
       wrap.remove(); sheetClose = under; document.removeEventListener("keydown", onKey);
       if (prev && prev.focus) {
         prev.focus();
@@ -365,20 +388,39 @@
   }
   const closeSheet = () => sheetClose && sheetClose();
 
-  // A click or press anywhere gets a soft sound that fits what it was (a title opening, Play, going back, a switch, an ordinary button). On a TV the
-  // focus moving with the remote gets a very quiet tick, but only when a key was just pressed, so a page putting focus somewhere by itself stays silent
-  document.addEventListener("click", (e) => {
-    const el = e.target.closest && e.target.closest("a, button, [role=button], select, input.switch, label.set-row");
-    if (!el || el.closest(".player, .kw") || el.hasAttribute("data-close")) return;
-    if (el.matches("input.switch")) return sfx(el.checked ? "on" : "off");
-    if (el.matches("[data-goback], .page-back, .more-row[href='#/home']")) return sfx("back");
-    if (el.matches(".btn.primary, #pdPlay, #playMain, [data-heroplay], #vPlay")) return sfx("confirm");
-    if (el.matches("a.tile, .tile a, .hero-slide a, .side-item, .tb-item, .more-row, .mi")) return sfx("select");
-    sfx("tick");
+  // A press gets a soft sound that fits what it does (KinoSfxCore.actionForElement: open a title, Play, add or remove, back, delete, an ordinary
+  // button). It plays on the earliest moment: the mouse going down, the Enter or Space key going down, or for touch the tap ending (a finger going
+  // down may be the start of a scroll). The click that follows is then skipped, so one press is one sound. Switches sound when they change
+  let SFX_EL = null, SFX_AT = 0;
+  const sfxPress = (target) => {
+    const el = target && target.closest && target.closest("a, button, [role=button], select");
+    if (!el || !window.KinoSfxCore) return;
+    if (el === SFX_EL && performance.now() - SFX_AT < 1000) return;
+    SFX_EL = el; SFX_AT = performance.now();
+    const a = KinoSfxCore.actionForElement(el);
+    if (a) sfx(a);
+  };
+  document.addEventListener("pointerdown", (e) => { if (e.pointerType !== "touch" && e.button === 0) sfxPress(e.target); }, true);
+  document.addEventListener("keydown", (e) => {
+    const f = document.activeElement;
+    if (!e.repeat && (e.key === "Enter" || (e.key === " " && f && f.matches && f.matches("button, [role=button]")))) sfxPress(f);
   }, true);
-  let KEY_AT = 0;
-  addEventListener("keydown", () => { KEY_AT = performance.now(); }, true);
-  if (TV) document.addEventListener("focusin", (e) => { if (performance.now() - KEY_AT < 350 && e.target.closest && e.target.closest("#app, .sheet, .menu, #side, .kw-offer")) sfx("move"); });
+  document.addEventListener("click", (e) => sfxPress(e.target), true);
+  document.addEventListener("change", (e) => { const el = e.target; if (el.matches && el.matches("input.switch") && !el.closest(".kw")) sfx(el.checked ? "switch-on" : "switch-off"); }, true);
+  // Moving with the arrow keys or the remote: a focus sound only when an arrow key that was just pressed moved the focus (not when a page puts focus
+  // somewhere by itself, or Back restores it), never while the key is held down. The focus sound is off by default (SFX.focus in sfx-core.js)
+  let ARROW_AT = -1e9, ARROW_REP = false;
+  addEventListener("keydown", (e) => { if (/^Arrow/.test(e.key)) { ARROW_AT = performance.now(); ARROW_REP = e.repeat; } }, true);
+  document.addEventListener("focusin", (e) => {
+    if (performance.now() - ARROW_AT > 150) return;
+    ARROW_AT = -1e9;
+    if (e.target.closest && e.target.closest("#app, .sheet, .menu, #side, #chrome, .kw-offer")) sfx("focus-move", { repeat: ARROW_REP });
+  });
+  // Back on a remote or phone (window.kinoBack, called by the Android app): a back sound when it did something. Wrapped here once the app has set it up
+  setTimeout(() => {
+    const kb = window.kinoBack;
+    if (typeof kb === "function" && !kb.sfx) window.kinoBack = Object.assign(() => { const r = kb(); if (r) sfx("back"); return r; }, { sfx: 1 });
+  }, 0);
 
   // Taking something out of Continue Watching on a tv: hold OK on the card (or press the remotes menu button), like the
   // streaming apps do. A quick press still plays it
@@ -3591,8 +3633,7 @@
       <section class="card set-card" data-tab="you">
         <h2 class="set-title">Appearance</h2>
         <div class="set-row"><span><b>Theme</b><span class="secondary">Automatic follows this device's light or dark setting</span></span>${themePicker("setTheme")}</div>
-        ${toggle("setSound", window.KinoSound ? KinoSound.on : false, "Interface Sounds", "Soft clicks and chimes as you move around Kino, and in Kino Wrapped. This device only, and never while a video is playing")}
-        <div class="set-row"><span><b>Test Sound</b><span class="secondary" id="setSoundMsg">Plays a short chime. If you hear nothing, check the volume and the silent switch on this device</span></span><button class="btn secondary small" id="setSoundTest">Play</button></div>
+        ${soundSettings()}
       </section>
       <section class="card set-card" data-tab="you">
         <h2 class="set-title">Android App</h2>
@@ -3661,12 +3702,7 @@
     if (pc) pc.onclick = () => setPin(false);
     if (po) po.onclick = () => setPin(true);
     wireThemePicker($("#setTheme"));
-    const st = $("#setSoundTest"); if (st) st.onclick = () => {
-      const r = window.KinoSound ? KinoSound.test() : "none";
-      $("#setSoundMsg").textContent = r === "running" ? "It played. If you still hear nothing, turn the volume up or switch off silent mode on this device"
-        : r === "suspended" ? "This browser is holding the sound back until you tap something, press Play again" : "This browser can't play sounds here";
-    };
-    const snd = $("#setSound"); if (snd) snd.onchange = () => { if (window.KinoSound) { KinoSound.set(snd.checked); if (snd.checked) KinoSound.play("on"); } };
+    wireSoundSettings(app);
     drawInterests();
     const saveP = async (ev) => {
       const prefs = { audio_lang: $("#pAudioL").value, sub_lang: $("#pSubL").value, sub_size: $("#pSubS").value, sub_color: $("#pSubC").value, sub_bg: $("#pSubB").value, autoplay: $("#pAuto").checked, skip_intro: $("#pSkip").checked, share_events: $("#pShare").checked, blur_watched: $("#pBlur").checked, still_watching: Number($("#pStillAfter").value), load_stats: $("#pLoadStats").checked, previews: $("#pPrev").checked, preview_sound: $("#pPrevSnd").checked, auto_next_source: $("#pFake").checked, live_all_countries: $("#pLiveAll").checked, live_english: $("#pLiveEng").checked };
@@ -5936,6 +5972,7 @@
       <div class="un-body"><div class="lbl">Next episode${auto ? ` in <b id="unLeft">${left}</b>` : ""}</div><div class="nm">${esc(epLabel(n.season, n.episode))}${n.name ? "  " + esc(nice(n.name)) : ""}</div>
       <div class="actions"><button class="btn primary small" id="unPlay">${ic("play")} Play Now</button><button class="btn secondary small" id="unHide">${auto ? "Cancel" : "Hide"}</button></div></div>`;
     box.hidden = false;
+    sfx("up-next", { force: true });  // one of the two sounds allowed while a video plays, and very quiet
     if (TV && !$(".player .menu:not([hidden])")) $("#unPlay").focus({ preventScroll: true });
     // Moving on to the next episode counts the one you were on as finished, even if the credits hadn't quite ended
     // The player closing for the next one saves the place again, with where it is in the credits. Those two used to race and the credits one
