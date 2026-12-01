@@ -1784,11 +1784,15 @@
     const first = await api(`/api/browse?kind=${kind}`);
     if (n !== ROUTE_N) return;
     const genres = first.genres || [];
+    // Seasons (Christmas, Halloween and so on) with enough titles of this type, the one it is now first and marked Now
+    const seasons = first.seasons || [];
+    const seasonName = (k) => (seasons.find((s) => s.key === k) || {}).name || "";
     app.innerHTML = topbar(kind === "movie" ? "movies" : "shows") + `<main class="page">
       <h1 class="large-title">${kind === "movie" ? "Movies" : "TV Shows"}</h1>
       <div class="toolbar">
         <form class="search" id="qForm" action="#" role="search">${ic("search")}<span class="sr">Filter</span><input id="q" type="search" enterkeyhint="search" placeholder="Search ${noun}s" autocomplete="off" autocapitalize="none" spellcheck="false"><button class="btn primary small search-go" id="qGo" type="submit">Search</button></form>
         <select class="plain" id="sort" aria-label="Sort"><option value="added">Recently Added</option><option value="name">Name</option><option value="year">Newest</option><option value="old">Oldest</option><option value="rating">Rating</option></select>
+        ${seasons.length ? `<select class="plain" id="season" aria-label="Season"><option value="">Any Season</option>${seasons.map((s) => `<option value="${esc(s.key)}">${esc(s.name)}${s.now ? " · Now" : ""}</option>`).join("")}</select>` : ""}
         <select class="plain" id="decade" aria-label="Decade"><option value="">Any Year</option>${(first.decades || []).map((d) => `<option value="${d}">${d}s</option>`).join("")}</select>
         <select class="plain" id="minr" aria-label="Rating"><option value="">Any Rating</option><option value="6">6+ on IMDb</option><option value="7">7+ on IMDb</option><option value="8">8+ on IMDb</option></select>
         ${first.has_ext ? `<select class="plain" id="src" aria-label="Where"><option value="">All Titles</option><option value="lib">In Your Library</option></select>` : ""}
@@ -1806,23 +1810,25 @@
     // whole lot from the top. Opening Movies from the sidebar has none so it starts fresh like before
     const was = new URLSearchParams(location.hash.split("?")[1] || "");
     (was.get("g") || "").split(",").filter((g) => genres.includes(g)).forEach((g) => picked.push(g));
-    ["sort", "decade", "minr", "src"].forEach((id) => { const el = $("#" + id), v = was.get(id); if (el && v && [...el.options].some((o) => o.value === v)) el.value = v; });
+    ["sort", "season", "decade", "minr", "src"].forEach((id) => { const el = $("#" + id), v = was.get(id); if (el && v && [...el.options].some((o) => o.value === v)) el.value = v; });
     if (was.get("q")) $("#q").value = was.get("q");
     $$(".chip[data-g]").forEach((x) => { const on = x.dataset.g ? picked.includes(x.dataset.g) : !picked.length; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
     const remember = () => {
       const q = new URLSearchParams();
       if (picked.length) q.set("g", picked.join(","));
-      ["sort", "decade", "minr", "src"].forEach((id) => { const v = val(id); if (v && !(id === "sort" && v === "added")) q.set(id, v); });
+      ["sort", "season", "decade", "minr", "src"].forEach((id) => { const v = val(id); if (v && !(id === "sort" && v === "added")) q.set(id, v); });
       if (val("q").trim()) q.set("q", val("q").trim());
       const h = location.hash.split("?")[0] + (q.toString() ? "?" + q : "");
       if (h !== location.hash) try { history.replaceState(history.state, "", h); } catch (_) {}
     };
     let next = 0, seq = 0, busy = false, shown = 0;
-    const query = () => `/api/browse?kind=${kind}&genres=${encodeURIComponent(picked.join(","))}&decade=${val("decade") || 0}&minr=${val("minr") || 0}&src=${val("src")}&sort=${val("sort")}&q=${encodeURIComponent(val("q").trim())}`;
+    const query = () => `/api/browse?kind=${kind}&genres=${encodeURIComponent(picked.join(","))}&decade=${val("decade") || 0}&minr=${val("minr") || 0}&src=${val("src")}&sort=${val("sort")}&season=${encodeURIComponent(val("season"))}&q=${encodeURIComponent(val("q").trim())}`;
     const put = (r, reset) => {
       const grid = $("#grid");
       if (reset) { grid.innerHTML = ""; shown = 0; window.scrollTo(0, 0); }
-      if (!r.items.length && reset) grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>No matches</h2><p>Try a different filter or genre.</p></div>`;
+      if (!r.items.length && reset) grid.innerHTML = val("season")
+        ? `<div class="empty" style="grid-column:1/-1"><h2>No ${esc(seasonName(val("season")))} titles here yet</h2><p>Try another season or genre.</p></div>`
+        : `<div class="empty" style="grid-column:1/-1"><h2>No matches</h2><p>Try a different filter or genre.</p></div>`;
       else grid.insertAdjacentHTML("beforeend", r.items.map(posterTile).join(""));
       shown += r.items.length;
       next = r.next;
@@ -1836,10 +1842,16 @@
       if (busy && !reset) return;
       if (reset) remember();
       busy = true;
+      // A season looked up for the first time can take a few seconds, so a slow answer shows that it is loading instead of the old list
+      const slow = reset ? setTimeout(() => { const g = $("#grid"); if (g && my === seq) g.innerHTML = `<div class="grid-more" style="grid-column:1/-1" role="status"><span class="spin small"></span>Loading</div>`; }, 400) : 0;
       try {
         const r = await api(query() + `&skip=${reset ? 0 : next}`);
         if (my === seq && n === ROUTE_N && $("#grid")) put(r, reset);
-      } catch (_) {}
+      } catch (_) {
+        const g = $("#grid");
+        if (reset && my === seq && g && $(".grid-more", g)) g.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>Couldn't load this list</h2><p>Try again in a moment.</p></div>`;
+      }
+      clearTimeout(slow);
       busy = false;
     };
     // Keeps loading while the bottom of the grid is near the screen, so a big screen fills up straight away
@@ -1869,7 +1881,7 @@
       $("#q").blur();
       load(true).then(() => { if (TV) { const f = $("#grid a.tile"); if (f) f.focus({ preventScroll: true }); } });
     });
-    ["sort", "decade", "minr", "src"].forEach((id) => $("#" + id) && $("#" + id).addEventListener("input", () => load(true)));
+    ["sort", "season", "decade", "minr", "src"].forEach((id) => $("#" + id) && $("#" + id).addEventListener("input", () => load(true)));
     if ([...was.keys()].length) {
       // Came back with filters on, so the list is asked for again with them before the page counts as drawn (Back puts the scroll back after that)
       const r = await api(query() + "&skip=0").catch(() => first);

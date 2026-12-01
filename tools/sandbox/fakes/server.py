@@ -133,6 +133,8 @@ def catalog_metas(kind, cid, ex):
         items.sort(key=lambda m: -float(m["imdbRating"]))
     q = (ex.get("search") or "").strip().lower()
     if q:
+        # The seasonal titles are only found by search (see world.SEASONAL_MOVIES)
+        items += [world.movie_meta(m, full=False) for m in world.SEASONAL_MOVIES] if kind == "movie" else [world.series_meta(s, full=False) for s in world.SEASONAL_SERIES] if kind == "series" else []
         words = [w for w in re.split(r"\W+", q) if w]
         items = [m for m in items if all(w in m["name"].lower() for w in words)]
     if ex.get("genre"):
