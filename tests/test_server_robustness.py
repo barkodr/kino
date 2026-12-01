@@ -127,9 +127,11 @@ def test_profile_prefs_that_are_not_an_object_are_a_400(fid):
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
-def test_offline_copy_of_a_damaged_file_does_not_hang(tmp_path):
+def test_offline_copy_of_a_damaged_file_does_not_hang(tmp_path, monkeypatch):
     """offline_make read ffmpeg's progress to the end before it read any of its errors. A damaged file gives more errors than
     the pipe holds (64 KB), ffmpeg then waits for its errors to be read and the copy stood still for ever"""
+    # The shared conftest points Cinemeta at the local stub (tests need it); this test only needs the copy, so no meta lookups
+    monkeypatch.setattr(kino, "OFFLINE_META", True)
     folder = kino.MEDIA_DIR / "Movies" / "Broken (2021)"
     folder.mkdir(parents=True, exist_ok=True)
     clean, bad = tmp_path / "clean.ts", folder / "Broken (2021).ts"
