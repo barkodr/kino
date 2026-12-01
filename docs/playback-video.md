@@ -119,7 +119,7 @@ Android player (switched to from the Player menu 6 s into a play):
 |---|---|---|---|
 | H.264 | **`buffering` 30 s, `Reconnecting`, buffering, black, no sound** | prepared at once, played | first picture 0.7 s after the switch |
 | MPEG-2 | **buffering 30 s, then `the device's player said no (1/-2147483648)`** | | plays (Kino player, copied) |
-| HEVC Main 10 | (the Kino player had already failed) | | no picture after 4 s, `This TV can't show the picture` (now: hands back to the converted stream) |
+| HEVC Main 10 | (the Kino player had already failed) | | no picture after 4 s, then `This TV can't show the picture` (a later change hands it back to the converted stream instead, not re-run) |
 
 Slow and hostile links (addon source, Kino player, resume at 10:00, mp4 with its index at the end, 1.2 Mbps video):
 
