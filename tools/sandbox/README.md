@@ -39,6 +39,11 @@ Profile **Sam** (id 1, plus a Kid profile), the three addons installed, an inter
 Home starts (after the hero) with **New Episodes in My List**: Little Foxes (3 new), Ridge Patrol (2 new), Mercy Bay (4 new). They are Storage Box shows put in My List "a week ago" (`Sandbox.make_new_episodes`), so their files count as new.
 Banners (backgrounds) and episode stills have NO title in the picture, like most real art. Posters and logos do.
 
+Seasonal titles (`world.SEASONAL_MOVIES`, `SEASONAL_SERIES`) are only found by search and by id, never in a catalog, so Home is the same as
+before. They feed the Season filter on Movies and TV Shows: 10 Christmas films and 9 Christmas shows that count, 8 Halloween films, 2
+Valentine's films (too few, not offered), and titles that must not count (no banner, rated too low, Eastern, Santa Clarita, a ghost in a romance).
+`scenarios/test_h_season_filter.py` uses them.
+
 Continue Watching, in order:
 
 | # | Card | Why it is there |
