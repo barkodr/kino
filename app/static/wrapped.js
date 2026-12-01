@@ -73,13 +73,20 @@
       ${prev && prev.pct != null ? `<div class="kw-chip ${prev.pct >= 0 ? "up" : "down"} rv" style="--i:4">${prev.pct >= 200 ? `▲ ${(1 + prev.pct / 100).toFixed(1)}× last month` : `${prev.pct >= 0 ? "▲" : "▼"} ${Math.abs(prev.pct)}% ${prev.pct >= 0 ? "more" : "less"} than last month`}</div>` : ""}
       ${d.fun && d.fun[0] ? `<p class="kw-p rv" style="--i:5">${FUN_ICON[d.fun[0].icon] || "✨"} ${esc(d.fun[0].text)}</p>` : ""}`]);
     if (d.top && d.top.length) {
-      const t0 = d.top[0], img = (t, i) => (t.poster && o.img ? o.img(t, i) : "");
+      // Each picture is layered: a tile with the name at the bottom, the title's background over it, the poster on top. A picture that does not
+      // load is taken away, so the next one down shows and the card is never empty
+      const t0 = d.top[0], img = (t, i) => (t.poster && o.img ? o.img(t, i) : ""), bgi = (t) => (t.background && o.bg ? o.bg(t) : "");
+      const art = (t, i, big) => {
+        const p = img(t, i), b = bgi(t), lazy = big ? "" : 'loading="lazy"';
+        return `<${big ? "div" : "span"} class="${big ? "kw-poster rv" : "kw-mini"} kw-art" ${big ? 'style="--i:1"' : ""}><i class="kw-ph">${esc(big ? t.name : (t.name || "?").trim().charAt(0))}</i>`
+          + `${b ? `<img src="${esc(b)}" alt="" ${lazy} data-fb="rm">` : ""}${p ? `<img src="${esc(p)}" alt="${big ? esc(t.name) : ""}" ${lazy} data-fb="rm">` : ""}</${big ? "div" : "span"}>`;
+      };
       out.push(["top", `
         <div class="kw-eyebrow rv" style="--i:0">Your number one</div>
-        ${img(t0, 0) ? `<img class="kw-poster rv" style="--i:1" src="${esc(img(t0, 0))}" alt="${esc(t0.name)}" data-fb="poster">` : `<div class="kw-poster kw-ph rv" style="--i:1">${esc(t0.name)}</div>`}
+        ${art(t0, 0, true)}
         <h2 class="kw-h rv" style="--i:2">${esc(t0.name)}</h2>
         <p class="kw-p rv" style="--i:3">${esc(t0.words)} of your month${t0.days > 1 ? `, over ${t0.days} different days` : ""}.</p>
-        ${d.top.length > 1 ? `<ol class="kw-rank rv" style="--i:4">${d.top.slice(1).map((t, i) => `<li><b>${i + 2}</b>${img(t, i + 1) ? `<img src="${esc(img(t, i + 1))}" alt="" loading="lazy" data-fb="rm">` : ""}<span class="t">${esc(t.name)}</span><span class="m">${esc(t.words)}</span></li>`).join("")}</ol>` : ""}`]);
+        ${d.top.length > 1 ? `<ol class="kw-rank rv" style="--i:4">${d.top.slice(1).map((t, i) => `<li><b>${i + 2}</b>${art(t, i + 1, false)}<span class="t">${esc(t.name)}</span><span class="m">${esc(t.words)}</span></li>`).join("")}</ol>` : ""}`]);
     }
     if (d.genres && d.genres.length) {
       const mx = Math.max(...d.genres.map((g) => g.pct), 1);
@@ -194,7 +201,8 @@
     const [c1, c2] = PAL[(Number(String(d.period).slice(5, 7)) || 1) % PAL.length];
     const load = (src) => new Promise((ok) => { if (!src) return ok(null); const im = new Image(); const t = setTimeout(() => ok(null), 5000); im.onload = () => { clearTimeout(t); ok(im); }; im.onerror = () => { clearTimeout(t); ok(null); }; im.src = src; });
     const rr = (px, py, w, h, r) => { x.beginPath(); x.moveTo(px + r, py); x.arcTo(px + w, py, px + w, py + h, r); x.arcTo(px + w, py + h, px, py + h, r); x.arcTo(px, py + h, px, py, r); x.arcTo(px, py, px + w, py, r); x.closePath(); };
-    const posters = await Promise.all((d.top || []).slice(0, 3).map((tt, i) => load(tt.poster && o.img ? o.img(tt, i) : null)));
+    // The poster, or the background when the poster doesn't load (drawn to fill the slot), or a tile with the name
+    const posters = await Promise.all((d.top || []).slice(0, 3).map(async (tt, i) => (await load(tt.poster && o.img ? o.img(tt, i) : null)) || load(tt.background && o.bg ? o.bg(tt) : null)));
     let av = null;
     if (o.avatar && o.avatar.svg) av = await load("data:image/svg+xml;charset=utf-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${o.avatar.svg}</svg>`));
     else if (o.avatar && o.avatar.img) av = await load(o.avatar.img);
@@ -211,7 +219,7 @@
       x.shadowColor = "rgba(0,0,0,0.55)"; x.shadowBlur = 40; x.shadowOffsetY = 16;
       rr(-w / 2, -h / 2, w, h, 18); x.fillStyle = "#1c1c1e"; x.fill(); x.shadowColor = "transparent";
       x.save(); rr(-w / 2, -h / 2, w, h, 18); x.clip();
-      if (im) x.drawImage(im, -w / 2, -h / 2, w, h);
+      if (im) { const k = Math.max(w / im.width, h / im.height); x.drawImage(im, (-im.width * k) / 2, (-im.height * k) / 2, im.width * k, im.height * k); }
       else { const g = x.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2); g.addColorStop(0, c1); g.addColorStop(1, c2); x.fillStyle = g; x.fillRect(-w / 2, -h / 2, w, h); x.fillStyle = "#fff"; x.font = `800 26px ${FONT}`; x.textAlign = "center"; x.fillText(((d.top[i] || {}).name || "").slice(0, 18), 0, 8); }
       x.restore(); x.lineWidth = 2; x.strokeStyle = "rgba(255,255,255,0.22)"; rr(-w / 2, -h / 2, w, h, 18); x.stroke(); x.restore();
     });

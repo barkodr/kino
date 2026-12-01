@@ -174,7 +174,8 @@ class Sandbox:
     def make_library(self):
         """A small Storage Box, as hard links to the test video: a film, and three shows that are in My List with new episodes"""
         src = self.videos / "episode.mp4"
-        items = [("torrents/Glass Orchard (2018)/Glass.Orchard.2018.1080p.WEB-DL.mp4",)] + \
+        # Orbit of Ash: Cinemeta has no background for it, so its Library card has a poster and no banner
+        items = [("torrents/Glass Orchard (2018)/Glass.Orchard.2018.1080p.WEB-DL.mp4",), ("torrents/Orbit of Ash (2025)/Orbit.of.Ash.2025.1080p.WEB-DL.mp4",)] + \
                 [(f"torrents/Little.Foxes.S02.1080p.WEB-DL/Little.Foxes.S02E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3)] + \
                 [(f"torrents/Ridge.Patrol.S02.1080p.WEB-DL/Ridge.Patrol.S02E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2)] + \
                 [(f"torrents/Mercy.Bay.S03.1080p.WEB-DL/Mercy.Bay.S03E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3, 4)]

@@ -64,6 +64,12 @@ Continue Watching, in order:
 | 7 | Evergreen Street S7E13 · Next episode | long running show (12 seasons x 22) |
 | then | Tracker | S3E10 done, last episode Cinemeta knows (the addon has season 4) |
 
+The Long Voyage (tt9900013, film, after Evergreen Street, so the card numbers above stay the same) is the banner case from The Odyssey: the fake metahub has its banner and poster, but Kino's
+image cache has an old "no picture" note for both (written before the art existed) and the banner check said missing 2 days ago
+(`seed.py stale_art`). Orbit of Ash is on the Storage Box with no background (Recently Added). Last month has a Kino Wrapped
+(`seed.py wrapped_month`): The Long Voyage first, Northern Static, Orbit of Ash (a stream saved without a poster), Paper Harbor. Open it with
+`#/wrapped/<YYYY-MM>` of last month.
+
 ## Fake behaviours and the control endpoint
 
 Every fake answers `GET /_control` (config and a call log with times) and `POST /_control`. From Python: `sb.control(torbox={...})`, `sb.fake_log()`.
@@ -78,6 +84,7 @@ curl 127.0.0.1:7100/_control | python3 -m json.tool | less
 |---|---|---|
 | `torbox` | `instant`, `slow` (`seconds`), `fail_once` (first requestdl fails, `fails` to change), `rate_limited` (429 with `Retry-After: seconds`, `fails: N` then works, 0 = always), `never_ready` (not cached, resolve redirects to a `downloading_v2.mp4` placeholder) | applies to the Torrentio resolve step and `/requestdl`. `only: [ids or hashes]` limits it |
 | `torrentio`, `tmdb`, `cinemeta` | `normal`, `slow` (`seconds`), `error` (500), `empty` | `only: [ids]` limits it |
+| `img` | `missing: [ids]` (404), `error: [ids]` (503), `slow: [ids]` with `seconds` | the fake metahub pictures per title id. `kinds: [background, poster, logo, thumb]` limits it. Kino keeps a 404 for an hour, a 503 not at all |
 | `dl` | `video` (serve this file from the videos folder instead), `kbps` (cap per connection), `close_after_kb` (each answer stops there), `max_conns` (more at once get 429) | TorBox's download server: slow links, dropped connections, codec test files |
 
 ### Codec matrix (sound but no picture)
@@ -243,6 +250,15 @@ Rules now: Up and Down land on the card in the next row whose middle is nearest 
 New Episodes and Continue Watching on a TV use one card (`tvCard`): the wide 16:9 card of the other rows, the name written on it over a dark shade, then `S2 E4 · Episode title` (or `Movie · 18:20 left`). 259x146 at 960x540 (was 520x260 for New Episodes, 259x201 with the caption under it for Continue Watching), 330x186 CSS px at 1920x1080. Name fallback: title, name (an id like `tt123:2:4` does not count), a name made from the file name, `Untitled`; the server swaps an id for the cached details' name too (`stream_name`).
 
 Scenarios: Down and Up through every row (tv weak, tv trailers, tv weak CPU 6x, 1080 weak, 1080 trailers), held Down and Up with CPU 4x, the grown card, Back from the player, sizes, names with empty, missing, id, very long, file-name-only, no picture and white picture cards (contrast measured against the brightest pixel behind the name).
+
+## (h) Card banners (`test_h_banners.py`)
+
+Reports: The Odyssey's card had no banner, and Ted Lasso (number one in Wrapped) had no picture. `scenarios/card_audit.js` looks at every
+card picture on the page: a loaded picture, a fallback tile (the name, with the poster blurred once every wide picture failed), or a problem
+(a broken picture still showing, or nothing). The scenarios scroll Home at tv, tv1080, iphone, ipad and laptop and fail on any problem,
+check The Long Voyage shows its own banner (the stale cache case), make Paper Harbor's pictures fail (503) and Harbor Lights' slow and
+check the fallback comes within a second of the last error and the banner is back on the next visit, and check every top title in
+Wrapped has a picture.
 
 ## Troubleshooting
 

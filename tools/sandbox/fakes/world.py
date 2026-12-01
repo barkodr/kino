@@ -42,6 +42,12 @@ SERIES = [
     ("tt9900110", "Mercy Bay", 2021, ["Drama", "Romance"], "7.1", True, True, 3, 3, 8, False),
 ]
 
+# Not in any catalog, only watched: a new film whose banner Kino once asked for before the art existed (like The Odyssey, 2026). The
+# fake metahub has its pictures, the seed leaves an old "no picture" note for them in Kino's image cache (seed.py)
+LATE_ART = [
+    ("tt9900013", "The Long Voyage", 2026, ["Adventure", "Drama"], "7.4", True, True),
+]
+
 # Seasonal titles for the Season filter on Movies and TV Shows. They are only found by search and by id (never in a catalog), so Home and the
 # other scenarios see the same catalogs as before. Same shape as MOVIES and SERIES. A few have no background (the banner filter drops them),
 # one is rated too low, and a few have words that must NOT count (Eastern, Santa Clarita, a ghost in a romance)
@@ -169,7 +175,7 @@ def series_meta(s, full=True, source="cinemeta"):
     return out
 
 
-MOVIE_BY_ID = {m[0]: m for m in MOVIES + SEASONAL_MOVIES}
+MOVIE_BY_ID = {m[0]: m for m in MOVIES + SEASONAL_MOVIES + LATE_ART}
 SERIES_BY_ID = {s[0]: s for s in SERIES + SEASONAL_SERIES}
 
 
@@ -229,7 +235,7 @@ def hash_cached(h, vid_hashes):
 def all_hashes():
     """hash -> {vid, quality, cached} for every source in the world"""
     out = {}
-    for m in MOVIES:
+    for m in MOVIES + LATE_ART:
         for q, cached in (("1080p", True), ("720p", True), ("2160p", False)):
             out[h40(m[0], q)] = {"vid": m[0], "q": q, "cached": cached}
     for s in SERIES:

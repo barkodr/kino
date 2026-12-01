@@ -32,6 +32,8 @@ CONTINUE = [
     ("tt9900106:1:3", "series", 200, D, 0, 35),    # Static Bloom: show part way, NO background
     ("tt9900102:7:12", "series", D - 10, D, 1, 40),  # Evergreen Street: long running (12 seasons), S7E12 done, next S7E13
     ("tt9900105:3:10", "series", D - 10, D, 1, 45),  # Tracker: S3E10 done. Cinemeta has 3 seasons, the TMDB addon has 4
+    # The Long Voyage: has a banner now, Kino's image cache still says it has none. Last in progress, so the cards above keep their places
+    ("tt9900013", "movie", 500, D, 0, 50),
 ]
 # Earlier episodes that were finished, so the shows look properly under way
 HISTORY = [
@@ -83,7 +85,41 @@ def main():
         d.q("INSERT OR REPLACE INTO streams (id, url, kind, video_id, name, label, addon, poster, year, added) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (sid, url, kind, vid, t[1], label[:200], "Torrentio", world.POSTER.format(id=t[0]), str(t[2]), now - ago * 60))
         k.put_watch(pid, sid, pos, dur, watched, now=now - ago * 60)
+    stale_art(k, now)
+    wrapped_month(k, d, base, now)
     print(json.dumps({"ok": True, "streams": len(CONTINUE + HISTORY + CAUGHT_UP)}))
+
+
+def stale_art(k, now):
+    """The Long Voyage's banner and poster were asked for before the art existed: the image cache has a "no picture" note for them (the
+    old kind, kept for ever before the fix) and the banner check said missing two days ago. The fake metahub has both pictures now"""
+    import hashlib
+    for url in (world.BACKGROUND.format(id="tt9900013"), world.POSTER.format(id="tt9900013")):
+        f = Path(k.DATA_DIR) / "img" / hashlib.sha1(url.encode()).hexdigest()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"")
+        Path(str(f) + ".json").write_text(json.dumps({"missing": True}))
+    k.db().q("INSERT OR REPLACE INTO banners VALUES (?,?,?)", (world.BACKGROUND.format(id="tt9900013"), 0, now - 2 * 86400))
+
+
+def wrapped_month(k, d, base, now):
+    """Last month's Kino Wrapped for Sam: The Long Voyage first (stale image cache), Northern Static (no banner, poster fine), Orbit of Ash
+    (a stream saved with no poster, details never looked up) and Paper Harbor (all pictures fine)"""
+    import datetime
+    first = datetime.datetime.now(k.WRAP_TZ).replace(day=1, hour=12, minute=0, second=0, microsecond=0)
+    mid = (first - datetime.timedelta(days=12)).timestamp()
+    st = world.streams_for("movie", "tt9900012", base)[0]
+    sid = "s" + k.short_id(f"movie:tt9900012:{st['url']}")[:15]
+    d.q("INSERT OR REPLACE INTO streams (id, url, kind, video_id, name, label, addon, poster, year, added) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (sid, st["url"], "movie", "tt9900012", "Orbit of Ash", "Torrentio 1080p", "Torrentio", None, "2025", mid))
+    rows = [("tt9900013", "The Long Voyage", 4 * 3600), ("tt9900004", "Northern Static", 3 * 3600), (None, "Orbit of Ash", 2 * 3600),
+            ("tt9900001", "Paper Harbor", 3600)]
+    for i, (mid_, name, secs) in enumerate(rows):
+        ref = sid if mid_ is None else "s" + k.short_id(f"movie:{mid_}:{world.streams_for('movie', mid_, base)[0]['url']}")[:15]
+        for day in range(2):
+            t0 = mid - (i * 2 + day) * 86400
+            d.q("INSERT INTO activity (profile_id, ref, kind, name, sub, title_id, device, ip, started, last, secs, pos, dur) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (1, ref, "stream", name, "", None, "Edge", "127.0.0.1", t0, t0 + secs / 2, secs / 2, 0, D))
 
 
 if __name__ == "__main__":
