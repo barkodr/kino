@@ -119,7 +119,8 @@
       const logo = el.querySelector("#plLogo");
       const name = logo ? clean((logo.querySelector("img") || {}).alt || logo.textContent) : "";
       const lines = Array.from(el.querySelectorAll("#plStats > div")).map((d) => clean((d.children[0] || {}).textContent) + (d.children[1] && !d.children[1].hidden && d.children[1].textContent ? " (" + clean(d.children[1].textContent) + ")" : ""));
-      return (name ? "[" + name + "] " : "") + lines.join(" | ");
+      const hint = clean((el.querySelector("#plHint") || {}).textContent || "");
+      return (name ? "[" + name + "] " : "") + lines.join(" | ") + (hint ? " || " + hint : "");
     },
   };
   const WATCH = [

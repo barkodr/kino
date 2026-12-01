@@ -25,7 +25,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -98,7 +102,27 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     private TextView skip;
     private View focusBeforeMenu;
     private ObjectAnimator pulse;
-    private final List<TextView> statLines = new ArrayList<>();
+    private final List<Line> statLines = new ArrayList<>();
+    // The loading screen is the page's one carried on (see onCreate): the same three steps, Finding, Getting the file ready, Starting, each with its
+    // seconds, details as a note on the line. pressAt is when OK was pressed on the page, the seconds and the 15 second hint count from there
+    private long pressAt;
+    private TextView hintView;
+    private boolean started;        // the picture has been up once, from then on a loading screen is a new one (a seek, a reconnect)
+    private boolean pageKnowsStart;  // the page is 5.3 or newer: it shows a failed start itself, so a start that fails closes with the reason
+    private long startDeadline;      // when the start budget the page handed over runs out
+    static final String START_TAG = "KinoStart";
+    static final String STARTING = "Starting";
+    // A waiting next episode keeps its loading screen lines across recreate() (playNextHere), the new screen opens with them
+    static String carryLines;
+    static long carryPressAt;
+
+    /** One line of the loading screen */
+    final class Line {
+        final TextView v;
+        String text, note = "";
+        long from, until;   // until is 0 while it is the step still going
+        Line(TextView v, String text, long from) { this.v = v; this.text = text; this.from = from; }
+    }
     private int upNextLeft = -1;
     private boolean upNextShown;
 
@@ -146,7 +170,23 @@ public class PlayerActivity extends Activity implements Engine.Listener {
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideBars();
+        long now = System.currentTimeMillis();
+        JSONObject ld = info.optJSONObject("loader");
+        pageKnowsStart = info.has("startBudget");
+        pressAt = ld != null ? now - Math.max(0, ld.optLong("elapsed", 0)) : now;
+        if (ld == null && carryLines != null && info.optBoolean("inPlace")) {
+            try { ld = new JSONObject().put("lines", new JSONArray(carryLines)); pressAt = carryPressAt; } catch (Exception ignored) { }
+        }
+        carryLines = null;
+        long budget = info.optLong("startBudget", 90000);
+        startDeadline = now + Math.max(30000, budget);
         buildUi();
+        if (!live) {
+            // The same lines the page had up, then Starting (the page already says it when it hands over)
+            if (ld != null) setLines(ld.optJSONArray("lines"));
+            if (statLines.isEmpty() || !STARTING.equals(statLines.get(statLines.size() - 1).text)) step(STARTING, null);
+            slog("open");
+        }
 
         // Live channels always play in the Kino player (ExoPlayer). The Android one cant do the live stream format and gives
         // "the device's player said no (1/-1004)", and once it had been switched to for a film the choice stuck for everything
@@ -203,6 +243,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             setImageTintList(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{Color.BLACK, Color.WHITE}));
             setFocusable(true);
             setClickable(true);
+            setSoundEffectsEnabled(false);  // Kino plays its own sounds (or none), not Android's click on every press
             setContentDescription(label);
             setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
             // Focus shows as the white circle, no growing: a grown button got cut off by the row it sits in
@@ -222,6 +263,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         if (!primary) b.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{Color.BLACK, Color.WHITE}));
         b.setFocusable(true);
         b.setClickable(true);
+        b.setSoundEffectsEnabled(false);
         b.setSingleLine(true);
         b.setEllipsize(TextUtils.TruncateAt.END);
         return b;
@@ -262,6 +304,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         menuWrap = new FrameLayout(this);
         menuWrap.setVisibility(View.GONE);
         menuWrap.setOnClickListener(v -> closeMenu());
+        menuWrap.setSoundEffectsEnabled(false);
         root.addView(menuWrap, match());
 
         toastView = text(15, Color.WHITE, true);
@@ -431,6 +474,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         // A tap on the video shows or hides the controls on phones
         video.setOnClickListener(v -> { if (controls.getVisibility() == View.VISIBLE) hideControls(); else showControls(bPlay); });
         controls.setOnClickListener(v -> hideControls());
+        video.setSoundEffectsEnabled(false);
+        controls.setSoundEffectsEnabled(false);
     }
 
     private View space(int w) {
@@ -443,6 +488,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         loadLayer = new FrameLayout(this);
         loadLayer.setBackgroundColor(Color.BLACK);
         loadLayer.setClickable(true);
+        loadLayer.setSoundEffectsEnabled(false);
         plBg = new ImageView(this);
         plBg.setScaleType(ImageView.ScaleType.CENTER_CROP);
         plBg.setAlpha(0.32f);
@@ -489,6 +535,23 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(dp(560), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP);
         sl.topMargin = getResources().getDisplayMetrics().heightPixels / 2 + dp(84);
         loadLayer.addView(stats, sl);
+        // Bottom of the loading screen, like the page's: after 15 seconds that it is still working, and on a TV that Back cancels
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.VERTICAL);
+        foot.setGravity(Gravity.CENTER_HORIZONTAL);
+        hintView = text(14, 0xB3FFFFFF, false);
+        hintView.setGravity(Gravity.CENTER);
+        foot.addView(hintView);
+        if (tv) {
+            TextView back = text(14, 0x73FFFFFF, false);
+            back.setText("Press Back to cancel");
+            back.setGravity(Gravity.CENTER);
+            back.setPadding(0, dp(6), 0, 0);
+            foot.addView(back);
+        }
+        FrameLayout.LayoutParams fl = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        fl.bottomMargin = tv ? dp(32) : dp(28);
+        loadLayer.addView(foot, fl);
         bufSpin = new ProgressBar(this);
         bufSpin.setIndeterminate(true);
         bufSpin.setIndeterminateTintList(ColorStateList.valueOf(Color.WHITE));
@@ -553,51 +616,167 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         }).start();
     }
 
-    // One line per step on the loading screen. Lines fade in once, after that only there text changes
-    private void step(String text, String note) {
-        if (!loading) return;
-        for (TextView t : statLines) t.setTextColor(0x8CFFFFFF);
+    // One line per step on the loading screen, like the page's: the words, a note, the seconds. Lines fade in once, after that only their text changes
+    private Line addLine(String text, long from) {
         TextView t = text(14, Color.WHITE, false);
-        t.setText(note == null || note.isEmpty() ? text : text + "  ·  " + note);
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, dp(3), 0, dp(3));
-        t.setAlpha(0f);
-        t.setTranslationY(dp(6));
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        Line l = new Line(t, text, from);
         stats.addView(t);
-        statLines.add(t);
-        if (statLines.size() > 4) { stats.removeView(statLines.remove(0)); }
-        t.animate().alpha(1f).translationY(0).setDuration(350).start();
+        statLines.add(l);
+        if (statLines.size() > 4) { stats.removeView(statLines.remove(0).v); }
+        return l;
+    }
+
+    private void step(String text, String note) {
+        if (!loading) return;
+        long now = System.currentTimeMillis();
+        for (Line x : statLines) if (x.until == 0) x.until = now;
+        Line l = addLine(text, now);
+        l.note = note == null ? "" : note;
+        l.v.setAlpha(0f);
+        l.v.setTranslationY(dp(6));
+        l.v.animate().alpha(1f).translationY(0).setDuration(350).start();
+        drawLines(true);
     }
 
     private void note(String note) {
         if (!loading || statLines.isEmpty()) return;
-        TextView t = statLines.get(statLines.size() - 1);
-        String s = t.getText().toString();
-        int i = s.indexOf("  ·  ");
-        t.setText((i > 0 ? s.substring(0, i) : s) + "  ·  " + note);
+        Line l = statLines.get(statLines.size() - 1);
+        String n = note == null ? "" : note;
+        if (n.equals(l.note)) return;
+        l.note = n;
+        drawLines(true);
     }
 
-    // A film that hasnt started 20 seconds after it was asked for (40 for the converted stream) is treated like an error, so it tries the converted
-    // stream or the next source instead of sitting there and then dropping back to the page. But a source that is really sending (slowly) is waited
-    // for, up to a minute and a half in all: only one that has gone quiet counts as stuck, so a slow link isnt thrown out as if it were dead
-    private long stallStart, lastData;
+    // While the start is still on its way, what the engine says (direct play, converting, the speed) goes on the Starting line as a note, so the
+    // words never jump to a different loading screen. Once the picture has been up a loading screen is a new one and gets its own lines
+    private void startStep(String text, String note) {
+        if (!started && !live) note(note == null || note.isEmpty() ? text : text + "  ·  " + note);
+        else step(text, note);
+    }
+
+    /** The page's lines (from the intent, or the page while a next episode is got ready), the step still going keeps counting */
+    void setLines(JSONArray a) {
+        if (a == null) return;
+        stats.removeAllViews();
+        statLines.clear();
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null || o.optString("text").isEmpty()) continue;
+            long secs = Math.round(o.optDouble("secs", 0) * 1000);
+            Line l = addLine(o.optString("text"), now - secs);
+            l.note = o.optString("note");
+            if (o.optBoolean("done")) l.until = now;   // the seconds a finished step took stay as they were
+            if (o.optBoolean("done")) l.from = now - secs;
+        }
+        drawLines(true);
+    }
+
+    String linesJson() {
+        JSONArray a = new JSONArray();
+        long now = System.currentTimeMillis();
+        try {
+            for (Line l : statLines) a.put(new JSONObject().put("text", l.text).put("note", l.note).put("secs", ((l.until > 0 ? l.until : now) - l.from) / 1000.0).put("done", l.until > 0));
+        } catch (Exception ignored) { }
+        return a.toString();
+    }
+
+    private String lastLogged = "";
+
+    // Redraws the lines (the seconds move every half second). changed: the words changed, that goes in the log the sandbox tests read
+    private void drawLines(boolean changed) {
+        long now = System.currentTimeMillis();
+        StringBuilder words = new StringBuilder();
+        for (Line l : statLines) {
+            boolean cur = l.until == 0;
+            double secs = ((cur ? now : l.until) - l.from) / 1000.0;
+            SpannableStringBuilder b = new SpannableStringBuilder(l.text);
+            b.setSpan(new ForegroundColorSpan(cur ? Color.WHITE : 0x8CFFFFFF), 0, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (!l.note.isEmpty()) {
+                int at = b.length();
+                b.append("  ·  ").append(l.note);
+                b.setSpan(new ForegroundColorSpan(0x73FFFFFF), at, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (secs >= 0.1) {
+                int at = b.length();
+                b.append(String.format(Locale.ROOT, "   %.1f s", secs));
+                b.setSpan(new ForegroundColorSpan(0x73FFFFFF), at, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            l.v.setText(b);
+            words.append(words.length() > 0 ? " | " : "").append(l.text).append(l.note.isEmpty() ? "" : " · " + l.note);
+        }
+        String hint = loading && !live && now - pressAt > 15000 ? "Still working, this one is taking a while" : "";
+        if (hintView != null && !hint.contentEquals(hintView.getText())) { hintView.setText(hint); changed = true; }
+        if (changed) {
+            String w = words + (hint.isEmpty() ? "" : " || " + hint);
+            if (!w.equals(lastLogged)) { lastLogged = w; slog("loader " + w); }
+        }
+    }
+
+    /** A line in the log for the sandbox's start tests: the time since OK was pressed, and what happened */
+    private void slog(String what) {
+        Log.i(START_TAG, String.format(Locale.ROOT, "t=%d %s", System.currentTimeMillis() - pressAt, what));
+    }
+
+    // The start watch. It used to give up 20 seconds after the player asked (40 for the converted stream), while the server itself waits up to 25 s
+    // for a debrid source's first answer and TorBox can take a minute: a start that was nearly there was thrown away. Now only a start that has gone
+    // quiet counts as stuck: 35 seconds with no bytes coming in (any data, a bigger buffer, resets it), then it is an error like before (the
+    // converted stream, the next source). And the whole start has the budget the page handed over (what is left of its two minutes, 90 s from a
+    // page that doesnt send one), past that it ends with a reason, never a silent close
+    private static final long QUIET_MS = 35000;
+    private long stallStart, lastData, lastBuffered;
     private void armStartStall(long ms) {
         stallStart = System.currentTimeMillis();
         lastData = 0;
+        lastBuffered = 0;
+        // A loading screen after the picture was up (a seek, a reconnect, the converted stream) gets a fresh minute
+        if (started) startDeadline = stallStart + 60000;
         h.removeCallbacks(startStall);
-        h.postDelayed(startStall, ms);
+        h.postDelayed(startStall, 2000);
     }
-    private final Runnable startStall = () -> {
-        if (this.leaving || this.errorShown || this.live || !this.loading || this.eng == null) return;
-        long now = System.currentTimeMillis();
-        if (lastData > 0 && now - lastData < 12000 && now - stallStart < 90000) { h.postDelayed(this.startStall, 8000); return; }
-        onError("it took too long to start", false);
+    private final Runnable startStall = new Runnable() {
+        @Override public void run() {
+            if (leaving || errorShown || live || !loading || eng == null) return;
+            long now = System.currentTimeMillis();
+            long b = eng.buffered();
+            if (b > lastBuffered) { lastBuffered = b; lastData = now; }
+            if (now > startDeadline) { slog("budget over"); startFailed("it took too long to start"); return; }
+            if (now - Math.max(stallStart, lastData) > QUIET_MS) { slog("quiet for 35 s"); onError("it took too long to start", false); return; }
+            h.postDelayed(this, 2000);
+        }
     };
+
+    /** The start failed for good before the picture was ever up. A page that knows (5.3) shows the reason with Try Again and Back, an older one
+     *  gets the error box here like before. Never a silent close */
+    private void startFailed(String why) {
+        if (started || !pageKnowsStart) { showError("This video won't play in the " + (eng != null && eng.name().equals("android") ? "Android" : "Kino") + " player (" + why + ")"); return; }
+        if (leaving) return;
+        leaving = true;
+        slog("close start_failed " + why);
+        try {
+            JSONObject r = new JSONObject().put("fid", fid).put("pos", pos()).put("dur", dur()).put("startFailed", true).put("error", why)
+                    .put("reason", "The player couldn't start it (" + why + ")").put("secs", (System.currentTimeMillis() - pressAt) / 1000.0);
+            setResult(RESULT_OK, new Intent().putExtra("result", r.toString()));
+        } catch (Exception ignored) { }
+        finish();
+    }
 
     private void loaded() {
         h.removeCallbacks(startStall);
         if (!loading) return;
         loading = false;
+        if (!started && !live) {
+            started = true;
+            slog("first_frame");
+            // The page hears it (5.3 pages listen, older ones have no kinoNativeEvent and nothing happens)
+            MainActivity m = MainActivity.current();
+            if (m != null) m.nativeEvent("{\"type\":\"first_frame\",\"fid\":" + JSONObject.quote(fid) + ",\"secs\":" + (System.currentTimeMillis() - pressAt) / 1000.0 + "}");
+        }
+        if (hintView != null) hintView.setText("");
         loadLayer.animate().alpha(0f).setDuration(450).withEndAction(() -> {
             loadLayer.setVisibility(View.GONE);
             if (pulse != null) pulse.cancel();
@@ -610,7 +789,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         loadLayer.setVisibility(View.VISIBLE);
         loadLayer.animate().alpha(1f).setDuration(200).start();
         if (pulse != null && !pulse.isRunning()) pulse.start();
-        step(why, null);
+        startStep(why, null);
     }
 
     private void buildUpNext() {
@@ -702,14 +881,15 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             if (s != null) subs.add(new Engine.Sub(base + rel(s.optString("url")), s.optString("label"), s.optString("lang")));
         }
         JSONObject v = info.optJSONObject("video");
-        String what = v == null ? "" : (v.optString("codec").toUpperCase(Locale.ROOT) + (v.optInt("height") >= 2000 ? " 4K" : v.optInt("height") >= 1000 ? " 1080p" : ""));
+        String codec = v == null || v.isNull("codec") ? "" : v.optString("codec");
+        String what = v == null ? "" : (codec.toUpperCase(Locale.ROOT) + (v.optInt("height") >= 2000 ? " 4K" : v.optInt("height") >= 1000 ? " 1080p" : ""));
         if (live) {
             step("Tuning in", info.optString("title"));
             eng.open(base + rel(info.optString("url")), true, -1, subs);
             return;
         }
-        step(eng.name().equals("exo") ? "Direct play" : "Direct play with the Android player", what.trim());
-        armStartStall(20000);
+        startStep(eng.name().equals("exo") ? "Direct play" : "Direct play with the Android player", what.trim());
+        armStartStall(QUIET_MS);
         eng.open(base + rel(info.optString("url")), false, (long) (at * 1000), subs);
         if (speed != 1f) eng.speed(speed);
     }
@@ -719,8 +899,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         hls = true;
         triedHls = true;
         stopSession();
-        step("Kino is converting it for this TV", at > 1 ? "from " + clock(at) : null);
-        armStartStall(40000);
+        startStep("Kino is converting it for this TV", at > 1 ? "from " + clock(at) : null);
+        armStartStall(QUIET_MS);
         new Thread(() -> {
             try {
                 JSONObject body = new JSONObject().put("t", at).put("audio", info.optInt("audioN", 0)).put("hevc", hasDecoder("video/hevc")).put("ad", audioDelay);
@@ -729,12 +909,12 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                     if (isFinishing()) { stopSession(r.optString("sid")); return; }
                     sid = r.optString("sid");
                     offset = r.optDouble("offset", at);
-                    step("Buffering", null);
+                    startStep("Buffering", null);
                     eng.open(base + rel(r.optString("url")), true, 0, new ArrayList<>());
                     if (speed != 1f) eng.speed(speed);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> showError(message(e)));
+                runOnUiThread(() -> { if (!isFinishing()) startFailed(message(e)); });
             }
         }).start();
     }
@@ -767,7 +947,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             h.removeCallbacks(liveStall);
             if (b) h.postDelayed(liveStall, 20000);
         }
-        if (b && loading) note("buffering");
+        if (b && loading && started) note("buffering");
         long now = System.currentTimeMillis();
         if (b && bufStart == 0) bufStart = now;
         else if (!b && bufStart > 0) {
@@ -864,6 +1044,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         if (exo && !hls && !triedHls && canConvert) { relaunchLoading("This TV can't play the file as it is"); startHls(at); return; }
         // The converted stream stops on the server after a while paused, it just gets started again from where it was
         if (exo && hls && hlsRetries++ < 2) { relaunchLoading("Reconnecting"); startHls(at); return; }
+        if (!started && !live) { startFailed(msg); return; }
         showError("This video won't play in the " + (exo ? "Kino" : "Android") + " player (" + msg + ")");
     }
 
@@ -904,7 +1085,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     @Override
     public void onBandwidth(long bps) {
         if (bps > 0) lastData = System.currentTimeMillis();
-        if (loading && bps > 0) note(String.format(Locale.ROOT, "%.1f Mbps", bps / 1e6));
+        if (loading && bps > 0) note((started ? "" : "Direct play  ·  ") + String.format(Locale.ROOT, "%.1f Mbps", bps / 1e6));
     }
 
     @Override
@@ -1001,6 +1182,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         return false;
     }
 
+    private int drawTick;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (eng != null) {
@@ -1013,6 +1195,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                 checkUpNext(p, d);
                 checkFake(d);
                 checkStall(p);
+                if (loading && !live && ++drawTick % 2 == 0) drawLines(false);
                 int mins = info.optInt("stillMins", 0);
                 if (mins > 0 && card == null && eng.playing() && System.currentTimeMillis() - lastInput > mins * 60000L) askStill();
             }
@@ -1179,6 +1362,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             row.setBackground(bg);
             row.setFocusable(true);
             row.setClickable(true);
+            row.setSoundEffectsEnabled(false);
             row.setOnClickListener(v -> { closeMenu(); run.run(); });
         }
         menu.addView(row);
@@ -1408,6 +1592,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     }
 
     private void showError(String msg) {
+        slog("error_box " + msg);
         errorShown = true;
         loading = false;
         loadLayer.setVisibility(View.GONE);
@@ -1454,6 +1639,14 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             return true;
         }
         if (eng == null || card != null) return super.dispatchKeyEvent(e);
+        if (loading && !started && !live && menuWrap.getVisibility() != View.VISIBLE) {
+            switch (k) {
+                case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                case KeyEvent.KEYCODE_DPAD_UP: case KeyEvent.KEYCODE_DPAD_DOWN: case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_RIGHT:
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: case KeyEvent.KEYCODE_MEDIA_PAUSE: case KeyEvent.KEYCODE_MEDIA_PLAY: case KeyEvent.KEYCODE_HEADSETHOOK:
+                    return true;
+            }
+        }
         if (down) {
             switch (k) {
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
@@ -1537,6 +1730,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         try {
             JSONObject r = new JSONObject().put("fid", fid).put("pos", p).put("dur", d).put("ended", ended).put("engine", eng != null ? eng.name() : "").put("live", live);
             if (error != null) r.put("error", error);
+            // Closed before the picture was ever up (Back on the loading screen): the page cancels the start and puts the remote back on the card
+            if (!started && !live && error == null && !ended) { r.put("cancelled", true).put("secs", (System.currentTimeMillis() - pressAt) / 1000.0); slog("close cancelled"); }
             setResult(RESULT_OK, new Intent().putExtra("result", r.toString()));
         } catch (Exception ignored) { }
         finish();
@@ -1571,12 +1766,17 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         JSONObject art = info.optJSONObject("art");
         String bg = art != null ? art.optString("background") : "";
         if (!bg.isEmpty() && !"null".equals(bg)) loadImage(img(bg, false, lowRam ? 640 : 960), b -> plBg.setImageBitmap(b));
-        // The same loading screen it opens with (artwork, the logo pulsing), with the next episode underneath it
+        // The same loading screen it opens with (artwork, the logo pulsing), with the first step the page will show for the next episode: the page
+        // sends its lines here while it gets it ready (see showPageLines), and the new screen opens with them
         String ep = n == null || n.isNull("season") ? "" : "S" + n.optInt("season") + ", E" + n.optInt("episode");
-        String nm = n == null || n.isNull("name") ? "" : n.optString("name");
-        String label = (ep + "  " + nm).trim();
-        relaunchLoading(label.isEmpty() ? "Next episode" : label);
+        started = false;
+        pressAt = System.currentTimeMillis();
+        loading = true;
+        loadLayer.setVisibility(View.VISIBLE);
+        if (pulse != null && !pulse.isRunning()) pulse.start();
+        step(ep.isEmpty() ? "Finding the next episode" : "Finding " + ep, null);
         waiting = this;
+        h.post(waitTick);
         // The page should answer in a few seconds (an addon episode has its sources looked up first). If it never does this closes like before
         h.postDelayed(() -> endChain("timeout"), 120000);
         android.util.Log.i("Kino", "next episode: waiting for the page");
@@ -1584,14 +1784,34 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         return true;
     }
 
+    // While it waits for the next episode the seconds and the 15 second hint keep moving (the normal tick was stopped with everything else)
+    private final Runnable waitTick = new Runnable() {
+        @Override public void run() {
+            if (waiting != PlayerActivity.this) return;
+            drawLines(false);
+            h.postDelayed(this, 500);
+        }
+    };
+
     /** The page has the next episode ready: this screen starts again with it, without closing, so the page never shows in between */
     boolean playNextHere(String json) {
         if (waiting != this || isFinishing()) return false;
         waiting = null;
         nextJson = json;
+        carryLines = linesJson();
+        carryPressAt = pressAt;
         h.removeCallbacksAndMessages(null);
         recreate();
         return true;
+    }
+
+    /** The page's loading lines while it gets the next episode ready behind this screen (5.3 pages send them) */
+    void showPageLines(String json) {
+        if (waiting != this || isFinishing()) return;
+        try {
+            JSONObject o = new JSONObject(json);
+            setLines(o.optJSONArray("lines"));
+        } catch (Exception ignored) { }
     }
 
     /** No next episode after all (Back while waiting, nothing came, or the page couldnt start it): closes and the page refreshes */

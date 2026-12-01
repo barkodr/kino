@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from helpers import known_bug
 
 pytestmark = pytest.mark.skipif(os.environ.get("KINO_SANDBOX_EMULATOR") != "1", reason="emulator scenarios: set KINO_SANDBOX_EMULATOR=1")
 
@@ -50,7 +49,6 @@ CASES = [("next-ep-instant", 0, {"mode": "instant"}), ("resume-slow20", 1, {"mod
          ("next-ep-never-ready", 0, {"mode": "never_ready"})]
 
 
-@known_bug("On the TV, Play from Continue Watching: the page's loader, then the native player's own loader, then no playback")
 @pytest.mark.parametrize("cid,card,tb", CASES, ids=[c[0] for c in CASES])
 def test_emulator_play(device_app, record, cid, card, tb):
     from android.cdp import attach
@@ -61,8 +59,11 @@ def test_emulator_play(device_app, record, cid, card, tb):
     record.update({k: rep[k] for k in ("card", "screen_said", "video_moving_at_end", "ended_on_home", "screenshots")})
     record["torbox"] = tb
     subprocess.run([EMU, "key", "Back"], capture_output=True)
-    assert not rep["ended_on_home"], f"the player closed back to Home without playing, the screen said: {rep['screen_said']}"
-    gave_up = [x for x in rep["screen_said"] if "won't play" in x or "didn't start" in x]
+    # Since app 5.3 a start that fails is told on the page (its message box over the page, which uiautomator sees with the page's words around it)
+    page_msg = [x for x in rep["page_loader_timeline"] if "player-message" in x and "SHOW" in x]
+    record["page_message"] = page_msg
+    assert not rep["ended_on_home"] or page_msg, f"the player closed back to Home without playing, the screen said: {rep['screen_said']}"
+    gave_up = [x for x in rep["screen_said"] + page_msg if "won't play" in x or "didn't start" in x]
     if tb["mode"] == "never_ready":
         assert gave_up, rep["screen_said"]
     else:

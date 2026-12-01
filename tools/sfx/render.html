@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Kino sound render</title></head>
+<body>
+<p>Offline render of the Kino sound effects, used by tools/sfx/measure.py. Open preview.html to listen.</p>
+<script src="../../app/static/sfx-core.js"></script>
+<script>
+  // Renders one sound exactly as sounds.js plays it (sound gain times the volume curve into the destination) and returns a 16 bit mono WAV as base64
+  const SR = 48000;
+  function wav(buf) {
+    const d = buf.getChannelData(0), n = d.length, b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+    const s = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    s(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); s(8, "WAVE"); s(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); s(36, "data"); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, d[i])) * 32767, true);
+    let bin = ""; const u = new Uint8Array(b);
+    for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  window.renderOne = async (name, master, level) => {
+    const K = window.KinoSfxCore, len = K.length(name) + 0.05;
+    const ctx = new OfflineAudioContext(1, Math.ceil(SR * len), SR);
+    K.build(ctx, ctx.destination, name, 0, (level == null ? 1 : level) * K.masterGain(master));
+    return wav(await ctx.startRendering());
+  };
+  window.renderAll = async (master, levels) => {
+    const K = window.KinoSfxCore, out = {};
+    for (const name of Object.keys(K.SOUNDS)) out[name] = await window.renderOne(name, master, levels && levels[name] != null ? levels[name] : 1);
+    return out;
+  };
+</script>
+</body></html>

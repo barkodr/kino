@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kino Sound Preview</title>
+<style>
+  :root { --bg: #fff; --fg: #1d1d1f; --mut: #6e6e73; --line: #d2d2d7; --acc: #0071e3; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000; --fg: #f5f5f7; --mut: #98989d; --line: #38383a; --acc: #0a84ff; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.4 -apple-system, system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 24px; margin: 0 0 4px; } p { color: var(--mut); margin: 0 0 16px; }
+  .row { display: grid; grid-template-columns: 90px 1fr 48px 70px; gap: 12px; align-items: center; padding: 8px 0; border-top: 0.5px solid var(--line); }
+  .row small { color: var(--mut); display: block; font-size: 12px; }
+  input[type=range] { width: 100%; accent-color: var(--acc); }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 6px 10px; background: var(--acc); color: #fff; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--acc); border: 1px solid var(--line); }
+  pre { background: rgba(127,127,127,0.12); padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+</style></head>
+<body><main>
+<h1>Kino Sound Preview</h1>
+<p>Open this file straight from disk (double click it, or open file:// in a browser), no server needed. Every sound is made from app/static/sfx-core.js, the same code Kino plays. Move a slider, press Play, and when it sounds right copy the config at the bottom into SFX at the top of sfx-core.js. Volume is the Settings slider (35 is the default). Each sound slider is 0 (off) to 2 (about 6 dB louder), 1 is the designed level.</p>
+<div class="bar"><button id="all">Play All</button><button class="ghost" id="seq">Play A Sequence</button><button class="ghost" id="reset">Reset</button></div>
+<div id="rows"></div>
+<h2 style="font-size:17px;margin-top:24px">Config</h2>
+<pre id="out"></pre>
+<script src="../../app/static/sfx-core.js"></script>
+<script>
+  const K = window.KinoSfxCore, cfg = Object.assign({}, K.SFX);
+  const DESC = { master: "Volume (the Settings slider)", focus: "Moving between items", tap: "An ordinary button", select: "Open a title, pick an item", back: "Back, Cancel",
+    open: "A sheet opens", close: "A sheet closes", on: "Switch on", off: "Switch off", success: "Added to My List, saved", remove: "Removed, deleted",
+    error: "Something failed", notify: "A plain message", play: "Play pressed", pause: "Pause (player)", resume: "Resume (player)", seek: "Seek (player)",
+    upnext: "Next episode card", fanfare: "End of Kino Wrapped" };
+  let ctx = null, master = null;
+  const ac = () => {
+    if (!ctx) { ctx = new AudioContext({ latencyHint: "interactive" }); master = ctx.createGain(); master.connect(ctx.destination); }
+    if (ctx.state !== "running") ctx.resume();
+    master.gain.value = K.masterGain(cfg.master);
+    return ctx;
+  };
+  // lvl overrides the slider (a sound set to 0 still plays at 1 from its own Play button, so you can hear what it would be)
+  const play = (name, at, lvl) => { const c = ac(); K.build(c, master, name, c.currentTime + 0.01 + (at || 0), lvl != null ? lvl : K.clampLevel(cfg[name])); };
+  const show = () => { $out.textContent = "const SFX = " + JSON.stringify(cfg, null, 2).replace(/"(\w+)":/g, "$1:") + ";"; };
+  const $rows = document.getElementById("rows"), $out = document.getElementById("out");
+  const draw = () => {
+    $rows.innerHTML = "";
+    for (const k of Object.keys(K.SFX)) {
+      const isM = k === "master", r = document.createElement("div");
+      r.className = "row";
+      r.innerHTML = `<b>${k}<small>${DESC[k] || ""}</small></b><input type="range" min="0" max="${isM ? 1 : 2}" step="0.05" value="${cfg[k]}" aria-label="${k}"><span>${cfg[k]}</span>${isM ? "<span></span>" : `<button class="ghost">Play</button>`}`;
+      const s = r.querySelector("input"), v = r.querySelector("span");
+      s.oninput = () => { cfg[k] = Number(s.value); v.textContent = cfg[k]; show(); if (isM && master) master.gain.value = K.masterGain(cfg.master); };
+      if (!isM) { r.querySelector("button").onclick = () => play(k, 0, cfg[k] || 1); s.onchange = () => play(k); }
+      $rows.appendChild(r);
+    }
+    show();
+  };
+  document.getElementById("all").onclick = () => { let t = 0; for (const k of Object.keys(K.SOUNDS)) { play(k, t); t += K.length(k) + 0.35; } };
+  // A typical run: move twice, open a title, add to My List, back, open a sheet, close it, Play
+  document.getElementById("seq").onclick = () => [["focus", 0], ["focus", 0.25], ["select", 0.6], ["success", 1.4], ["back", 2.4], ["open", 3.0], ["close", 3.8], ["play", 4.4]].forEach(([k, t]) => play(k, t));
+  document.getElementById("reset").onclick = () => { Object.assign(cfg, K.SFX); draw(); };
+  draw();
+</script>
+</main></body></html>

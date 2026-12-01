@@ -27,7 +27,7 @@ with open(f"{TMP}/media/Movies/Big Test (2020)/Big Test (2020).mp4", "wb") as _f
     _f.write(os.urandom(3 * 1024 * 1024 + 123))
 os.environ.update({
     "MEDIA_DIR": f"{TMP}/media", "DATA_DIR": f"{TMP}/data", "KINO_SECRET": "testsecret-testsecret", "COOKIE_SECURE": "0",
-    "ASSUME_MOUNTED": "1", "ADDON_ALLOW_PRIVATE": "1", "TORBOX_API_KEY": "", "TORBOX_API": "http://127.0.0.1:9", "OFFLINE_META": "1",
+    "ASSUME_MOUNTED": "1", "ADDON_ALLOW_PRIVATE": "1", "TORBOX_API_KEY": "", "TORBOX_API": "http://127.0.0.1:9", "OFFLINE_META": "0",
     "CINEMETA_URL": f"{STUB.base}/cinemeta", "SEMANTIC_SEARCH": "0", "HOME_SEASON": "off",
 })
 

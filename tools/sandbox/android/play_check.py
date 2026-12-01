@@ -31,6 +31,21 @@ def to_home(s):
         s.remote.press("Enter")
         time.sleep(3)
         s.install_if_gone()
+    # The monthly Kino Wrapped offer takes the remote over Home once, it is put away first
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scenarios"))
+    from helpers import dismiss_wrapped
+    dismiss_wrapped(s)
+    time.sleep(1)
+
+
+def wall_timeline(s, since):
+    """The page's loader changes since a wall clock time (the probe's own clock starts again when the page loads, a 2 GB TV reloads it)"""
+    out = []
+    for x in s.loaders():
+        if x["wall"] / 1000 < since - 0.3 or x["name"] == "toast" and not x["shown"]:
+            continue
+        out.append(f"{x['wall'] / 1000 - since:7.2f}s {x['name']:15} {'SHOW' if x['shown'] else 'hide'} {x['text'] or ''}")
+    return out
 
 
 def watch_play(s, card, secs, say=print):
@@ -46,12 +61,12 @@ def watch_play(s, card, secs, say=print):
     say(f"pressing OK on: {name}")
     t0 = time.time()
     s.remote.press("Enter", settle=False)
-    page_t0 = s.now()
+    page_t0 = time.time()
     rows, shots = [], []
     while time.time() - t0 < secs:
         row = {"t": round(time.time() - t0, 1), "native": native_player_open()}
         try:
-            tl = s.loader_timeline(page_t0)
+            tl = wall_timeline(s, page_t0)
             row["page_last"] = tl[-1].strip() if tl else ""
         except Exception as e:  # noqa: BLE001
             row["page_last"] = f"(page not reachable: {type(e).__name__})"
@@ -63,7 +78,7 @@ def watch_play(s, card, secs, say=print):
         time.sleep(1.0)
     moving = frames_moving(s.dir / "end-a.png", s.dir / "end-b.png")
     try:
-        timeline = s.loader_timeline(page_t0)
+        timeline = wall_timeline(s, page_t0)
     except Exception:  # noqa: BLE001
         timeline = []
     # The distinct things the screen said, in order (a new set of words on a loader is what a viewer sees as another loader)

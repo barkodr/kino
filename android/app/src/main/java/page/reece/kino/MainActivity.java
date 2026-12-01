@@ -51,6 +51,7 @@ public class MainActivity extends Activity {
 
     private static final int PLAYER_REQUEST = 43;
     private volatile long playerOpened;
+    private volatile boolean playerUp;
     private String parkedUrl;
     private volatile String pendingResult, lastCrash, javaCrash;
     private boolean clearHistoryNext;
@@ -517,6 +518,7 @@ public class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == PLAYER_REQUEST) {
             playerClosed = System.currentTimeMillis();
+            playerUp = false;
             // Tells the page where the player got to, so it can refresh progress or start the next episode
             String r = data != null ? data.getStringExtra("result") : null;
             playerResult(r);
@@ -543,13 +545,18 @@ public class MainActivity extends Activity {
         js("window.kinoNativeDone && window.kinoNativeDone(" + (r != null ? r : "null") + ")");
     }
 
+    /** Something the player tells the page (5.3): the first picture is up. A page without kinoNativeEvent ignores it */
+    void nativeEvent(String json) { js("window.kinoNativeEvent && window.kinoNativeEvent(" + json + ")"); }
+
     /** The player finished an episode and is waiting on its loading screen for the next one, the page behind gets it ready (it stays hidden) */
     void playerChained(String r) { playerResult(r); }
 
     /** Lets the page go while the player is open on a low memory tv, it comes back after */
     private void parkSoon() {
+        // Only while the player is still open: a player closed within those 1.5 s (Back on its loading screen, a source that failed at once) used
+        // to have the page let go after it had closed, and the TV was left on a black page with nothing to bring it back
         if (lowMemory()) web.postDelayed(() -> {
-            if (!isFinishing() && parkedUrl == null) {
+            if (!isFinishing() && parkedUrl == null && (playerUp || PlayerActivity.waiting != null)) {
                 parkedUrl = web.getUrl();
                 web.loadUrl("about:blank");
             }
@@ -634,9 +641,11 @@ public class MainActivity extends Activity {
                 // It was waiting and Back was pressed on it, so nobody wants this one now. If it only gave up waiting (the next episode took too long)
                 // this still opens, as a new player, it used to be dropped and nothing happened
                 if (inPlace && System.currentTimeMillis() - chainBackAt < 120000) return;
-                // Pressing play twice quickly would open two players
-                if (System.currentTimeMillis() - playerOpened < 2500) return;
+                // Pressing play twice quickly would open two players. Only while one is really open: a source that failed straight away and the page
+                // moving on to the next one within 2.5 s used to be dropped here, and the page sat on its loading screen for good
+                if (playerUp && System.currentTimeMillis() - playerOpened < 2500) return;
                 playerOpened = System.currentTimeMillis();
+                playerUp = true;
                 Intent i = new Intent(MainActivity.this, PlayerActivity.class).putExtra(PlayerActivity.EXTRA, json);
                 // When the player was opened, so a crash soon after can be put down to it
                 getSharedPreferences("kino", MODE_PRIVATE).edit().putLong("playerAt", System.currentTimeMillis()).commit();
@@ -652,6 +661,16 @@ public class MainActivity extends Activity {
         public void nextFailed() {
             runOnUiThread(() -> { PlayerActivity w = PlayerActivity.waiting; if (w != null) w.endChain("failed"); });
         }
+
+        // The page's loading screen lines while it gets the next episode ready, the waiting player shows them (5.3)
+        @JavascriptInterface
+        public void nextLines(String json) {
+            runOnUiThread(() -> { PlayerActivity w = PlayerActivity.waiting; if (w != null) w.showPageLines(json); });
+        }
+
+        // Whether the app's player is open right now (5.3). The page checks after handing a video over, a handover that never opened is not waited on
+        @JavascriptInterface
+        public boolean playerOpen() { return playerUp; }
 
         // Whether the player is up waiting for the next episode, the page asks after it was reloaded part way through getting it ready
         @JavascriptInterface
