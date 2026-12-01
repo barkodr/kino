@@ -134,6 +134,7 @@ def sweep(url, screens, themes, out, cases=None, br=None):
                     s.page.evaluate("(t) => localStorage.setItem('kino-theme', t)", theme)
                     admin(s)
                     s.page.reload()   # a goto to another #/page is not a new page load, the theme and admin are read when the app starts
+                    s.wait_idle()
                     spec = harness.SCREENS[scr]
                     opts = {"tv": "KinoTV" in spec["ua"], "touch": bool(spec.get("touch")), "inset": INSET}
                     for name, iid, opener, _adm in CASES:
@@ -141,12 +142,16 @@ def sweep(url, screens, themes, out, cases=None, br=None):
                             continue
                         row = {"screen": scr, "theme": theme, "field": name}
                         try:
-                            opener(s)
+                            try:
+                                opener(s)
+                            except Exception:  # noqa: BLE001
+                                opener(s)   # once more: the first page after the reload can still be busy starting up
                         except Exception as e:  # noqa: BLE001
                             row.update(skipped=f"could not open: {str(e).splitlines()[0][:160]}")
                             report.append(row)
                             continue
                         s.page.evaluate("(id) => document.getElementById(id).scrollIntoView({block: 'center'})", iid)
+                        s.page.wait_for_timeout(700)   # sheets slide in
                         shoot_field(s, iid, d / f"{name}-empty.png")
                         type_text(s, iid, TEXT)
                         # a key press first, so focus counts as keyboard focus (after a mouse click Chrome draws no :focus-visible ring)
