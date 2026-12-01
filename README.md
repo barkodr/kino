@@ -63,7 +63,7 @@ When a film or episode isn't on the Storage Box yet but it's already finished in
 
 ## Allowed devices
 
-Next to the ip list there's **Settings > Allowed Devices**. An approved device can open Kino from any network (mobile data, holidays, a friend's wifi). nginx lets a request in when its ip is on the list *or* the app says the device is approved (`satisfy any` with an `auth_request` to `/api/gate`). Everything else is sent to `/gate`, which shows the device's code and an Ask for Access button. Approve it in Settings, or type the code there.
+Next to the ip list there's **Settings > Allowed Devices**. An approved device can open Kino from any network (mobile data, holidays, a friend's wifi). nginx lets a request in when its ip is on the list *or* the app says the device is approved (`satisfy any` with an `auth_request` to `/api/gate`). Everything else is sent to `/gate`, which shows the device's code and an Ask for Access button (one press, the name is filled in). Approve it in Settings, or type the code there. Devices you turned down are listed there too and can be allowed again. Every flow, step by step, is in [docs/auth.md](docs/auth.md).
 
 Real hardware ids (serial numbers, MAC addresses, the iPhone UDID, Android id) can't be read by a website at all, browsers block that for privacy. So Kino gives every browser and installed app its own random id in a long lasting cookie, shown as a short code like `K7F-29Q`. Clearing the browser's site data, or using a different browser, means a new code. On iPhone the Home Screen app and Safari count as two devices.
 
@@ -131,6 +131,14 @@ sudo -u kino /opt/kino/venv/bin/python /opt/kino/app.py adduser NAME
 sudo -u kino /opt/kino/venv/bin/python /opt/kino/app.py passwd NAME
 ```
 
+Locked out of every device? Allow one from the server by the code on its screen:
+
+```
+sudo -u kino /opt/kino/venv/bin/python /opt/kino/app.py devices
+sudo -u kino /opt/kino/venv/bin/python /opt/kino/app.py allow-device K7F-29Q
+sudo -u kino /opt/kino/venv/bin/python /opt/kino/app.py remove-device K7F-29Q
+```
+
 ## Your home ip changed
 
 If you can still get in from somewhere on the list, change it under Settings > Allowed networks. If youre locked out, ssh into the vps and edit `/var/lib/kino/allowlist.json`, the nginx list updates by itself. To see what ip the server sees: `tail -n 5 /var/log/nginx/kino.access.log`.
@@ -155,7 +163,8 @@ If you can still get in from somewhere on the list, change it under Settings > A
 
 ## Security bits
 
-- Passwords are hashed with scrypt, sessions are random tokens in an httponly secure cookie
+- Passwords are hashed with scrypt (admin: N=2^17, r=8, p=1, older hashes are upgraded at the next sign in), sessions are random tokens in an httponly secure cookie
+- In production a default admin password is refused at sign in, and Kino warns about it in the log at start
 - 5 wrong logins from one ip locks it for 15 min, nginx also limits the login to 5 per minute, fail2ban bans after 8
 - Every change request needs a custom header so other sites cant trigger actions
 - Strict content security policy, no outside scripts at all (hls.js is bundled)
