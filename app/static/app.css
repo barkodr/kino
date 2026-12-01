@@ -818,6 +818,23 @@ body.blur-watched .tile.is-watched .tile-check { z-index: 2; }
 .fresh-name { font-size: 24px; font-weight: 700; }
 .fresh-ep { font-size: 14px; color: var(--label-2); }
 .fresh-play { margin-top: 4px; }
+
+/* ---- kino-tv-rows: TV Home cards for New Episodes and Continue Watching (tvCard in app.js). TV only.
+   Both rows use the wide card of the other rows (16:9, no caption under it), so they are the same height. The name is written on the card over a
+   dark shade, then "S2 E4 · ...", always visible and readable over any picture. Focus zooms the picture like any card (1.08) */
+body.tv .fresh-row { gap: 18px; }
+body.tv .fresh-card.tvc { width: 100%; aspect-ratio: auto; border-radius: 0; overflow: visible; background: none; box-shadow: none; transition: none; }
+body.tv .fresh-card.tvc:hover, body.tv .fresh-card.tvc:focus-visible { transform: none; box-shadow: none; z-index: auto; }
+body.tv .tvc .art > .ph { z-index: 0; }
+body.tv .tvc .art > img { position: relative; }
+body.tv .tvc .art::after { z-index: 1; background: linear-gradient(to top, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.9) 42%, rgba(0, 0, 0, 0) 82%); }
+body.tv .tvc .fresh-pill { position: absolute; top: 9px; left: 10px; z-index: 2; font-size: max(12px, 0.85vw); padding: 3px 9px; }
+body.tv .tvc-cap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; padding: 0 12px 11px; pointer-events: none; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); }
+body.tv .tvc .bar ~ .tvc-cap { padding-bottom: 22px; }
+body.tv .tvc .tvc-name { margin: 0; font-size: max(15px, 1.3vw); font-weight: 700; line-height: 1.2; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.tv .tvc .tvc-sub { margin-top: 1px; font-size: max(14px, 1.05vw); font-weight: 500; line-height: 1.25; color: #e6e6e6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.tv .tvc .bar { z-index: 3; }
+
 .banner.warn { display: flex; gap: 8px; align-items: center; background: rgba(255, 159, 10, 0.14); color: #ffb340; text-decoration: none; }
 .banner.warn svg { width: 16px; height: 16px; flex: none; }
 .banner.warn b { margin-left: auto; color: var(--label); }
