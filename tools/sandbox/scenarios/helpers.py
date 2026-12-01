@@ -18,6 +18,7 @@ LOADERS = ("loading-screen", "player-spinner", "player-message", "up-next", "sti
 def to_cw_card(s, n=0):
     """Home, then the remote down to the Continue Watching row and right to card n. Gives back the focused card"""
     s.home()
+    dismiss_wrapped(s)
     for _ in range(4):
         if (s.focused().get("shelf") or "").startswith("Continue Watching"):
             break
@@ -27,6 +28,17 @@ def to_cw_card(s, n=0):
     f = s.focused()
     assert (f.get("shelf") or "").startswith("Continue Watching"), f"focus never reached Continue Watching: {s.summarize({'key': None, 'focus': f})}"
     return f
+
+
+def dismiss_wrapped(s):
+    """The monthly Kino Wrapped offer pops up over Home once (on the 1st of a month in the sandbox's clock) and takes the remote: put it away"""
+    try:
+        s.js("""async () => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Not Now'); if (b) b.click();
+            const j = await (await fetch('/api/wrapped', {headers: {'X-Kino': '1'}, credentials: 'same-origin'})).json();
+            if (j && j.popup) await fetch('/api/wrapped/seen', {method: 'POST', headers: {'X-Kino': '1', 'Content-Type': 'application/json'},
+              credentials: 'same-origin', body: JSON.stringify({period: j.popup.period, action: 'dismiss'})}); return true; }""")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def loader_story(s, since):

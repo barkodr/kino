@@ -6,7 +6,7 @@ This runs in the browser harness (web player). On the real app the video goes to
 presses on the emulator. Each case gets a fresh sandbox, Kino remembers sources and links for minutes"""
 import pytest
 
-from helpers import CW, known_bug, loader_story, to_cw_card
+from helpers import CW, loader_story, to_cw_card
 from tv.harness import PlaybackStalled, open_screen
 
 CASES = [
@@ -23,7 +23,6 @@ CASES = [
 ]
 
 
-@known_bug("Play from Continue Watching shows a loader, then a different loader, then stalls (reported on Google TV)")
 @pytest.mark.parametrize("cid,card,tb,playable", CASES, ids=[c[0] for c in CASES])
 def test_play_from_continue_watching(fresh_sandbox, br, record, cid, card, tb, playable):
     sb = fresh_sandbox

@@ -126,6 +126,26 @@ What runs where:
 
 If the emulator does not boot: check `emulator -list-avds` shows `gtv`, `adb devices`, and the log in `$TMPDIR/kino-sandbox-emulator.log`. It needs `-gpu swiftshader_indirect` headless. Stop it with `emulator.sh stop`.
 
+## The start matrix (`start_matrix.py`, `play_matrix.sh`)
+
+Every way into playback, from the press of OK to the first moving picture, in the browser and on the emulator. The flow and its rules are
+in `docs/playback-flow.md`.
+
+```
+tools/sandbox/play_matrix.sh                       # browser and emulator, then one table
+tools/sandbox/play_matrix.sh --browser             # about 30 minutes (a fresh sandbox per case)
+tools/sandbox/play_matrix.sh --emulator -k slow45  # one case on the emulator (emulator.sh start, build_apk.sh, install first)
+```
+
+Cases: instant, slow 12 s, slow 20 s, slow 45 s, fail once, 429 twice, never ready, deep resume (20:00), S1 to S2 from Continue Watching,
+a long episodes list (S7E13), a double OK, Back during each step (Finding, Getting the file ready, Starting) and 10 plays in a row. The
+browser runs as a weak TV (4 cores, 2 GB), the emulator is a 2 GB device, so the page is let go while the native player is open.
+
+Each case checks: the loading screen's words are only the three steps and only move forward (page and native player as one sequence, the
+native one from logcat tag `KinoStart`), the picture moves within the 120 s budget or one message with Try Again and Back is up, Back puts
+the remote back on the card, and on the emulator no black screen with nothing on it for over 2 s (a screen recording, 2 frames a second).
+The same cases run under pytest as `scenarios/test_g_start.py`.
+
 ## Writing a scenario
 
 Put `test_<name>.py` in `scenarios/`. Fixtures: `sandbox` (one per run), `fresh_sandbox` (one per test, for playback), `br` (Edge), `record` (dict saved with the outcome in `artifacts/<run>/results.json`).
@@ -177,7 +197,10 @@ Artifacts of these runs are local only (gitignored). Times are from the press of
 
 `test_e_emulator.py` (`KINO_SANDBOX_EMULATOR=1`), 1 Dec: 1 passed (Down on the real app), 1 xfailed (slow 20 s), 2 xpassed.
 
-What this means for the fixes: the TV bug in (b) shows on the native player path when TorBox is slow (about 20 s), not in the web player, which waits and plays. The browser harness is still the quick check for the page part. (a) does not show with this Home, neither from New Episodes nor from Continue Watching, in the browser or on the emulator; it may need the real Home's rows, real long names, or a state like coming Back from the player. Try more variants with `s.walk` before changing nav(). The New Episodes cards are measurably big at 960x540 (48% of the screen height), (e) gives the numbers to shrink against.
+The (b) results after the start fix (app 5.3, one loading screen, a start that waits for TorBox) are in `docs/playback-flow.md`: the whole start
+matrix passes in the browser and on the emulator, and `test_b_play.py` and `test_e_emulator.py` are no longer marked as known bugs.
+
+What this meant for the fixes: the TV bug in (b) shows on the native player path when TorBox is slow (about 20 s), not in the web player, which waits and plays. The browser harness is still the quick check for the page part. (a) does not show with this Home, neither from New Episodes nor from Continue Watching, in the browser or on the emulator; it may need the real Home's rows, real long names, or a state like coming Back from the player. Try more variants with `s.walk` before changing nav(). The New Episodes cards are measurably big at 960x540 (48% of the screen height), (e) gives the numbers to shrink against.
 
 ## Troubleshooting
 

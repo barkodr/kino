@@ -7857,8 +7857,9 @@ def set_src_headers(url, hdrs):
         SRC_HEADERS.pop(url, None)
 
 
-async def pd_open(url, headers, kind="play", _again=True):
-    """Opens a public domain video, following redirects but only ever to public domain hosts"""
+async def pd_open(url, headers, kind="play", _again=True, first_wait=None):
+    """Opens a public domain video, following redirects but only ever to public domain hosts. first_wait: how long the first answer is waited
+    for (the player's own requests wait 25 s, getting a file ready before the player opens waits longer, see prepare)"""
     first_url = url
     if SRC_HEADERS.get(first_url):
         headers = {**SRC_HEADERS[first_url], **(headers or {})}  # the addon's headers, then Range and the like from the player
@@ -7895,9 +7896,9 @@ async def pd_open(url, headers, kind="play", _again=True):
                 HOST_BUSY[first] = time.time()
                 raise HTTPException(503, f"{hop} is busy right now (too many requests), it needs {int(up_wait(hop))} seconds")
             try:
-                # The first answer is waited for 15 seconds when playing. A debrid address that has to get the file ready first can sit there for
+                # The first answer is waited for 25 seconds when playing. A debrid address that has to get the file ready first can sit there for
                 # minutes, or for ever when nobody is sharing it, so after that the player is told to take another source
-                r = await asyncio.wait_for(client.send(client.build_request("GET", url, headers=headers), stream=True), 25 if kind == "play" else 30)
+                r = await asyncio.wait_for(client.send(client.build_request("GET", url, headers=headers), stream=True), first_wait or (25 if kind == "play" else 30))
             except asyncio.TimeoutError:
                 SLOW_START[first_url] = time.time()
                 raise HTTPException(504, f"{urlparse(url).hostname or 'The source'} is taking too long to start this one, it is probably still getting it ready")
@@ -7944,7 +7945,7 @@ async def pd_open(url, headers, kind="play", _again=True):
                 RESOLVED.pop(first_url, None)
                 await r.aclose()
                 await client.aclose()
-                return await pd_open(first_url, headers, kind, False)
+                return await pd_open(first_url, headers, kind, False, first_wait)
             if kind in ("play", "check") and r.status_code in (200, 206) and url != first_url and not from_cache:
                 RESOLVED[first_url] = (time.time(), url)
                 if len(RESOLVED) > 500:
@@ -7961,6 +7962,110 @@ async def rstream(sid: str, request: Request, dl: int = 0, p=Depends(current_pro
     r = stream_row(sid)
     await kids_block_stream(p, r)
     return await stream_proxy(r, request, dl)
+
+
+# ---- Getting an online source's file ready before the player opens. A debrid source (TorBox through an addon) only gets its link when it is
+# first asked, and that can take 20 to 60 seconds. The page asks for it here first, while its loading screen is up, and the player opens once
+# the link is known (it is kept in RESOLVED, so the player's own requests start at once). One job per source: a second press joins it.
+# Busy (429) and passing errors are tried again with a wait, all inside one time budget. A source that says it is still downloading (its
+# status video) fails straight away so the page can take the next source. The page asks again every few seconds (each ask waits up to 8 s
+# for news) and says Cancel when Back is pressed.
+PREP = {}  # sid -> job
+PREP_SECS = int(env("PLAY_PREPARE_SECS", "75"))       # how long one start waits for a source's link in all
+PREP_FIRST = int(env("PLAY_FIRST_ANSWER_SECS", "60"))  # how long one ask of the source waits for its first answer
+
+
+def prep_view(job):
+    return {"state": job["state"], "secs": round((job["done"] or time.time()) - job["t0"], 1), "attempt": job["attempt"], "note": job["note"],
+            "error": job["error"], "next_source": job["next_source"], "budget": PREP_SECS}
+
+
+async def prep_run(job, r):
+    url = r["url"]
+
+    def left():
+        return PREP_SECS - (time.time() - job["t0"])
+
+    def fail(msg, next_source=True):
+        job.update(state="failed", error=msg, next_source=next_source, done=time.time())
+
+    while True:
+        job["attempt"] += 1
+        if left() < 3:
+            return fail("The source took too long to get the file ready")
+        wait = 0.0
+        try:
+            client, up = await pd_open(url, {"Range": "bytes=0-0"}, "play", first_wait=max(5.0, min(PREP_FIRST, left() - 1)))
+            status, ctype, ra = up.status_code, up.headers.get("content-type", ""), retry_after(up.headers.get("retry-after"))
+            await up.aclose()
+            await client.aclose()
+            if video_answer(status, ctype):
+                job.update(state="ready", note=None, done=time.time())
+                return
+            if status == 429:
+                wait, why = float(up_wait(urlparse(url).hostname or "") or ra or 5), "the source is busy (too many requests)"
+            elif status >= 500 or status == 408:
+                wait, why = min(2.0 ** job["attempt"], 8.0), f"the source answered {status}"
+            else:
+                return fail(f"{urlparse(url).hostname or 'The source'} didn't send a video (it answered {status})")
+        except HTTPException as e:
+            d = str(e.detail)
+            if "still getting this one ready" in d or "daily bandwidth" in d or e.status_code in (400, 403, 404):
+                return fail(d, "daily bandwidth" not in d)
+            m = re.search(r"needs (\d+) seconds", d)
+            wait, why = (float(m.group(1)) if m else min(2.0 ** job["attempt"], 8.0)), d
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # a connection that dropped, a name that didn't resolve: tried again like a busy answer
+            wait, why = min(2.0 ** job["attempt"], 8.0), str(e) or type(e).__name__
+        wait = max(1.0, min(wait, 30.0))
+        if wait > left() - 3:
+            return fail(f"The source didn't get the file ready in time ({why})")
+        job["note"] = f"{why}, trying again in {int(wait)} s"
+        log.info("kino: getting %s ready, try %d: %s", logsafe(job["sid"]), job["attempt"], logsafe(why))
+        await asyncio.sleep(wait)
+
+
+@app.post("/api/prepare/{sid}")
+async def prepare(sid: str, request: Request, p=Depends(current_profile)):
+    now = time.time()
+    for k in [k for k, j in PREP.items() if j.get("done") and now - j["done"] > 120]:
+        PREP.pop(k, None)
+    r = stream_row(sid)
+    await kids_block_stream(p, r)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    wait = max(0.0, min(float(body.get("wait", 8) or 0), 15.0))
+    # Only an addon's address needs this. A TorBox copy from the account was looked up by /api/file already, a playlist goes through the server
+    if r["url"].startswith("torbox:") or is_hls(r["url"]):
+        return {"state": "ready", "secs": 0, "attempt": 0, "note": None, "error": None, "next_source": False, "budget": PREP_SECS}
+    job = PREP.get(sid)
+    # A finished job is used again only while its answer is fresh: a ready link for as long as Kino keeps it, a failure for 20 seconds
+    if job and job["state"] != "working" and (now - job["done"] > (RESOLVED_SECS - 60 if job["state"] == "ready" else 20) or body.get("again")):
+        job = None
+    if not job:
+        job = PREP[sid] = {"sid": sid, "state": "working", "t0": now, "attempt": 0, "note": None, "error": None, "next_source": False, "done": 0, "task": None}
+        job["task"] = asyncio.create_task(prep_run(job, r))
+
+        def gone(t, job=job):
+            if t.cancelled() and job["state"] == "working":
+                job.update(state="failed", error="Cancelled", next_source=False, done=time.time())
+            elif not t.cancelled() and t.exception() and job["state"] == "working":
+                job.update(state="failed", error=str(t.exception()), next_source=True, done=time.time())
+        job["task"].add_done_callback(gone)
+    if job["state"] == "working" and wait:
+        await asyncio.wait({job["task"]}, timeout=wait)  # never cancels the job, a page that goes away leaves it running for the next ask
+    return prep_view(job)
+
+
+@app.post("/api/prepare/{sid}/cancel")
+async def prepare_cancel(sid: str, p=Depends(current_profile)):
+    job = PREP.get(sid)
+    if job and job["state"] == "working" and job["task"]:
+        job["task"].cancel()
+    return {"ok": True}
 
 
 def video_answer(status, ctype):
