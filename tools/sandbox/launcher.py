@@ -175,7 +175,7 @@ class Sandbox:
         """A small Storage Box, as hard links to the test video: a film, and three shows that are in My List with new episodes"""
         src = self.videos / "episode.mp4"
         items = [("torrents/Glass Orchard (2018)/Glass.Orchard.2018.1080p.WEB-DL.mp4",)] + \
-                [(f"torrents/Little.Foxes.S01.1080p.WEB-DL/Little.Foxes.S01E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3)] + \
+                [(f"torrents/Little.Foxes.S02.1080p.WEB-DL/Little.Foxes.S02E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3)] + \
                 [(f"torrents/Ridge.Patrol.S02.1080p.WEB-DL/Ridge.Patrol.S02E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2)] + \
                 [(f"torrents/Mercy.Bay.S03.1080p.WEB-DL/Mercy.Bay.S03E0{e}.1080p.WEB-DL.mp4",) for e in (1, 2, 3, 4)]
         for (rel,) in items:
@@ -213,7 +213,8 @@ class Sandbox:
         ids = {}
         while time.time() < end and len(ids) < len(want):
             for t in c.get("/api/library").json().get("titles", []):
-                if t.get("name") in want and t.get("id") and t.get("kind") == "series":
+                # Matched too (an imdb id): the New Episodes rules need the episodes' air dates (docs/new-episodes.md)
+                if t.get("name") in want and t.get("id") and t.get("kind") == "series" and t.get("imdb"):
                     ids[t["name"]] = t["id"]
             if len(ids) < len(want):
                 time.sleep(1)

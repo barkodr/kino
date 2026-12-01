@@ -3364,10 +3364,14 @@ def own_rows(p, summ, wm):
     if fresh:
         shelves.append({"id": "fresh", "title": "New Episodes in My List", "style": "fresh", "items": fresh})
     cont = continue_list(summ, wm, p["id"])
+    # A show with a New Episodes card doesn't get a Continue Watching "Next episode" card for that same episode as well (one resuming part way stays)
+    same = {(f["id"], f["season"], f["episode"]) for f in fresh}
+    shown = cont + fresh
+    cont = [c for c in cont if not (c.get("next_episode") and not c.get("pos") and (c.get("id"), c.get("season"), c.get("episode")) in same)]
     # One row: what is part way through first (with its progress bar), then everything else played lately (finished films, shows to pick the next episode of)
     # A title goes by its library id and its imdb id, so one in Continue Watching isnt repeated further along under the other (a film from the
     # addons was: its card and a played lately card for the same film)
-    played = recent_list(summ, wm, {k for c in cont for k in (c.get("id"), c.get("imdb")) if k}, hidden=cont_hidden(p["id"]))
+    played = recent_list(summ, wm, {k for c in shown for k in (c.get("id"), c.get("imdb")) if k}, hidden=cont_hidden(p["id"]))
     if cont or played:
         shelves.append({"id": "continue", "title": f"Continue Watching for {p['name']}", "style": "continue", "items": cont + [{**r, "recent": True} for r in played]})
     return mine, cont, shelves
@@ -8642,9 +8646,98 @@ def in_list(pid, key):
     return bool(db().q(f"SELECT 1 FROM mylist WHERE profile_id IN ({ids_sql(ids)}) AND key = ?", (*ids, key)))
 
 
+# ---------------------------------------------------------------- new episodes: one rule set for the Home card and the alerts
+# The rules and the settings are written up in docs/new-episodes.md
+NEW_EP_CARD_DAYS = num_env("NEW_EPISODE_CARD_DAYS", 30, 1, 365)
+NEW_EP_ALERT_DAYS = num_env("NEW_EPISODE_ALERT_DAYS", 7, 1, 90)
+NEW_EP_SKIPS = int(num_env("NEW_EPISODE_SKIPS_OK", 0, 0, 5))
+NEW_EP_ABANDON_DAYS = num_env("NEW_EPISODE_ABANDON_DAYS", 365, 30, 3650)
+
+
+def aired_at(released):
+    """When an episode aired, as a time (UTC), from the details' released field. None when it has no date"""
+    r = str(released or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}", r):
+        return None
+    try:
+        if len(r) == 10:
+            return datetime.datetime.strptime(r, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc).timestamp()
+        return datetime.datetime.fromisoformat(r.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def ep_done(w):
+    """A progress row counts as watched: marked so, or 93% in (the mark Continue Watching uses)"""
+    return bool(w and (w.get("watched") or (w.get("dur") and (w.get("pos") or 0) / w["dur"] >= 0.93)))
+
+
+def episode_news(eps, now, days, in_list=True, skips=None, abandon_days=None):
+    """The rule set (docs/new-episodes.md). eps: one dict per episode with season, episode, aired (time or None), watched, played (it has a
+    progress row), last (its last activity, 0 for none) and new_ok (it may count as new: the Library has its file and it was not seen yet).
+    Gives None, or {"kind": "season" or "episode", "first": the episode to play, "new": the new episodes, "count"}"""
+    skips = NEW_EP_SKIPS if skips is None else skips
+    abandon_days = NEW_EP_ABANDON_DAYS if abandon_days is None else abandon_days
+    se = lambda e: (e["season"], e["episode"])
+    # Rule 3: specials, episodes with no air date and ones not out yet never count
+    reg = sorted([e for e in eps if (e.get("season") or 0) >= 1 and e.get("episode") is not None and e.get("aired") and e["aired"] <= now], key=se)
+    # Rule 2: never started
+    if not any(e["watched"] for e in reg):
+        return None
+    # Rule 7: left long ago and not in My List
+    last = max((e.get("last") or 0 for e in eps), default=0)
+    if not in_list and now - last > abandon_days * 86400:
+        return None
+    new = [e for e in reg if not e["watched"] and e.get("new_ok") and now - e["aired"] <= days * 86400]
+    if not new:
+        return None
+    first = new[0]
+    before = [e for e in reg if se(e) < se(first)]
+    left = [e for e in before if not e["watched"]]
+    if left:
+        # Rule 1 with rules 4 and 8: only when the episode right before the new one is watched, earlier ones that were played before (a rewatch
+        # cleared their mark) don't block, and at most `skips` never played ones
+        if not before[-1]["watched"] or len([e for e in left if not e.get("played")]) > skips:
+            return None
+    # Rules 5 and 6: one per show, a new season when it starts one and there is an earlier season
+    starts = first["episode"] == min(e["episode"] for e in reg if e["season"] == first["season"])
+    kind = "season" if starts and any(e["season"] < first["season"] for e in reg) else "episode"
+    return {"kind": kind, "first": first, "new": new, "count": len(new)}
+
+
+def show_episodes(pid, t, wm, seen_after=None, sp=None):
+    """The episode list episode_news works on, for a Library show: the details' episodes (the merged list) and the Library's files together.
+    seen_after: a file that came before this time was already seen (the card's checked time), it is not new"""
+    m = meta_for(t) or {}
+    mid = m.get("id")
+    if sp is None:
+        sp = stream_progress(pid, mid) if mid else {}
+    out = {}
+    for v in m.get("videos") or []:
+        if v.get("season") is None or v.get("episode") is None:
+            continue
+        out[(v["season"], v["episode"])] = {"season": v["season"], "episode": v["episode"], "aired": aired_at(v.get("released")), "name": v.get("name"),
+                                            "thumbnail": v.get("thumbnail"), "vid": ep_video_id(mid, v) if mid else None, "file": None}
+    for fid in t["files"]:
+        f = LIB["files"].get(fid)
+        if not f or f.get("season") is None or f.get("episode") is None:
+            continue
+        e = out.setdefault((f["season"], f["episode"]), {"season": f["season"], "episode": f["episode"], "aired": None, "name": None, "thumbnail": None,
+                                                         "vid": f"{mid}:{f['season']}:{f['episode']}" if mid else None, "file": None})
+        if not e["file"]:
+            e["file"] = f
+    for e in out.values():
+        rows = [w for w in ((wm.get(e["file"]["id"]) if e["file"] else None), sp.get(e["vid"]) if e["vid"] else None) if w]
+        e["watched"] = any(ep_done(w) for w in rows)
+        e["played"] = bool(rows)
+        e["last"] = max((w.get("updated") or 0 for w in rows), default=0)
+        e["new_ok"] = bool(e["file"]) and (not seen_after or e["file"]["mtime"] > seen_after)
+    return list(out.values())
+
+
 # ---------------------------------------------------------------- alerts: new episodes and new seasons
-# A profile follows a show when it is on its list or it has watched something from it. When a file for a followed show arrives (after the profile started
-# following it, so nothing floods when this first runs) there is an alert. The first file of a season that was not there before is a "new season" alert.
+# A profile follows a show when it is on its list or it has watched something from it. Which episodes alert is episode_news (docs/new-episodes.md):
+# caught up, aired in the last NEW_EPISODE_ALERT_DAYS, in the Library. One stored alert per episode, shown as one per show
 def followed_series(pid):
     out = set()
     lib_imdb = {}
@@ -8664,38 +8757,39 @@ def followed_series(pid):
     return {tid for tid in out if tid in LIB["titles"] and LIB["titles"][tid]["kind"] == "series"}
 
 
-def make_alerts():
+def make_alerts(only=None):
     now = time.time()
-    for prof in db().q("SELECT id FROM profiles WHERE pending = 0 AND (members IS NULL OR members = '')"):
+    profs = [{"id": only}] if only else db().q("SELECT id FROM profiles WHERE pending = 0 AND (members IS NULL OR members = '')")
+    for prof in profs:
         pid = prof["id"]
         wm = watch_map(pid)
+        listed = {r["title_id"] or (r["key"][4:] if r["key"].startswith("lib:") else r["key"]) for r in db().q("SELECT key, title_id FROM mylist WHERE profile_id = ?", (pid,))}
         for tid in followed_series(pid):
             t = LIB["titles"][tid]
-            files = [LIB["files"][f] for f in t["files"] if f in LIB["files"]]
-            seasons = [f["season"] for f in files if f.get("season") is not None]
-            row = db().q("SELECT since, max_season FROM alert_follow WHERE profile_id = ? AND title_id = ?", (pid, tid))
-            if not row:
-                db().q("INSERT OR IGNORE INTO alert_follow VALUES (?,?,?,?)", (pid, tid, now, max(seasons) if seasons else 0))
-                continue  # first time this show is seen for the profile, what is there now is not news
-            since, top = row[0]["since"], row[0]["max_season"] or 0
-            new = [f for f in files if f["mtime"] > since and f.get("season") is not None and f.get("episode") is not None and not (wm.get(f["id"]) or {}).get("watched")]
-            for f in sorted(new, key=lambda f: (f["season"], f["episode"])):
-                kind = "season" if f["season"] > top else "episode"
-                top = max(top, f["season"])
+            m = meta_light(t) or {}
+            news = episode_news(show_episodes(pid, t, wm), now, NEW_EP_ALERT_DAYS, in_list=bool({tid, m.get("id")} & listed))
+            if not news:
+                continue
+            for e in news["new"]:
+                kind = "season" if news["kind"] == "season" and e is news["first"] else "episode"
                 db().q("INSERT OR IGNORE INTO alerts (profile_id, title_id, kind, season, episode, file_id, at) VALUES (?,?,?,?,?,?,?)",
-                       (pid, tid, kind, f["season"], f["episode"], f["id"], now))
-            if top != (row[0]["max_season"] or 0):
-                db().q("UPDATE alert_follow SET max_season = ? WHERE profile_id = ? AND title_id = ?", (top, pid, tid))
+                       (pid, tid, kind, e["season"], e["episode"], e["file"]["id"], now))
 
 
 @app.get("/api/alerts")
 async def alerts_get(p=Depends(current_profile)):
+    # Made for this profile now too, so finishing the last earlier episode brings its alert without waiting for the next library scan
+    if not p.get("members"):
+        try:
+            make_alerts(p["id"])
+        except Exception:
+            log.exception("making alerts failed")
     wm = watch_map(p["id"])
     groups = {}
     for r in db().q("SELECT * FROM alerts WHERE profile_id = ? AND dismissed = 0 ORDER BY at DESC, id DESC", (p["id"],)):
         t = LIB["titles"].get(r["title_id"])
         f = LIB["files"].get(r["file_id"])
-        if not t or not f or (wm.get(f["id"]) or {}).get("watched"):
+        if not t or not f or ep_done(wm.get(f["id"])):
             continue  # the file is gone, or it has been watched since, nothing to tell
         m = meta_light(t) or {}
         if p.get("kids") and not kids_ok(m.get("genres"), kid_key(m.get("id"), t["id"])):
@@ -8715,7 +8809,8 @@ async def alerts_get(p=Depends(current_profile)):
         g.update(season=first["season"], episode=first["episode"], file_id=first["file_id"], ep_name=ep.get("name"))
         del g["eps"]
         items.append(g)
-    return {"unread": sum(g["unread"] for g in items), "items": items}
+    # One per show: the dot counts shows with something unread, not episodes
+    return {"unread": sum(1 for g in items if g["unread"]), "items": items}
 
 
 @app.post("/api/alerts/read")
@@ -8772,6 +8867,10 @@ async def mylist_get(p=Depends(current_profile)):
 async def mylist_remove(key: str, p=Depends(current_profile)):
     ids = group_ids(p["id"])
     db().q(f"DELETE FROM mylist WHERE profile_id IN ({ids_sql(ids)}) AND key = ?", (*ids, key))
+    # Its alerts go with it (docs/new-episodes.md, rule 9)
+    tids = {key[4:]} if key.startswith("lib:") else {t["id"] for t in LIB["titles"].values() if (meta_light(t) or {}).get("id") == key}
+    for tid in tids:
+        db().q(f"UPDATE alerts SET dismissed = 1, read = 1 WHERE profile_id IN ({ids_sql(ids)}) AND title_id = ?", (*ids, tid))
     return {"ok": True}
 
 
@@ -8789,15 +8888,13 @@ def mylist_items(p, summ, wm):
             items.append(s)
             t = LIB["titles"].get(s["id"])
             if t and t["kind"] == "series":
-                since = max(r["added"], r["checked"] or 0)
-                new = [LIB["files"][f] for f in t["files"] if LIB["files"][f]["mtime"] > since and not (wm.get(f) or {}).get("watched")]
-                if new:
-                    first = min(new, key=lambda f: (f["season"] or 0, f["episode"] or 0))
-                    m = meta_for(t) or {}
-                    ep = next((v for v in m.get("videos", []) if v["season"] == first["season"] and v["episode"] == first["episode"]), {})
-                    fresh.append({**s, "new_count": len(new), "file_id": first["id"], "season": first["season"],
-                                  "episode": first["episode"], "ep_name": ep.get("name"), "thumbnail": ep.get("thumbnail"),
-                                  "newest": max(f["mtime"] for f in new)})
+                # The shared rules (docs/new-episodes.md): caught up, started, aired lately, in the Library, not seen since it came
+                news = episode_news(show_episodes(p["id"], t, wm, seen_after=r["checked"]), time.time(), NEW_EP_CARD_DAYS)
+                if news:
+                    first = news["first"]
+                    fresh.append({**s, "new_count": news["count"], "new_kind": news["kind"], "file_id": first["file"]["id"], "season": first["season"],
+                                  "episode": first["episode"], "ep_name": first["name"], "thumbnail": first["thumbnail"],
+                                  "newest": max(e["aired"] for e in news["new"])})
         elif not r["key"].startswith("lib:") and not r["title_id"]:
             item = ext_preview({"id": r["key"], "name": r["name"], "poster": r["poster"]}, r["kind"])
             if not p.get("kids") or kids_ok(item["genres"], r["key"]):

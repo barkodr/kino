@@ -1862,12 +1862,12 @@
       <div class="row ${TV ? "wide fresh-row tvc-row" : "fresh-row"}">${s.items.map((t) => ownCard(s, t)).join("")}</div></section>`;
   }
   function freshCard(t) {
-    if (TV) return tvCard(t, { cls: "fresh-card", fresh: true, play: t.file_id, pill: `${t.new_count} New`,
+    if (TV) return tvCard(t, { cls: "fresh-card", fresh: true, play: t.file_id, pill: t.new_kind === "season" ? "New season" : `${t.new_count} New`,
       sub: [t.season != null || t.episode != null ? tvEp(t) : "", t.ep_name ? nice(t.ep_name) : ""].filter(Boolean).join(" · ") });
     return `<a class="fresh-card" href="#/title/${t.id}" data-play="${t.file_id}" data-tid="${t.id}">
         <div class="fresh-bg">${t.thumbnail || t.background ? `<img loading="lazy" decoding="async" src="${img(t.thumbnail || t.background, 0, 640)}" alt="" data-fallback="hide">` : ""}</div>
         <div class="fresh-body">
-          <span class="fresh-pill">${t.new_count} New Episode${t.new_count === 1 ? "" : "s"}</span>
+          <span class="fresh-pill">${t.new_kind === "season" ? `Season ${t.season} is out` : `${t.new_count} New Episode${t.new_count === 1 ? "" : "s"}`}</span>
           ${t.logo ? `<img class="fresh-logo" src="${img(t.logo, 1, LW())}" alt="${esc(t.name)}" data-fallback="text" data-cls="fresh-name">` : `<div class="fresh-name">${esc(t.name)}</div>`}
           <div class="fresh-ep">${esc(epLabel(t.season, t.episode))}${t.ep_name ? ` · ${esc(nice(t.ep_name))}` : ""}</div>
           <span class="btn primary small fresh-play">${ic("play")} Play</span>
@@ -4720,7 +4720,7 @@
     const r = await api("/api/alerts");
     if (n !== ROUTE_N) return;
     const when = (t) => ago(t);
-    const title = (x) => x.kind === "season" ? `New season of ${esc(x.name)}` : x.count > 1 ? `${x.count} new episodes of ${esc(x.name)}` : `New episode of ${esc(x.name)}`;
+    const title = (x) => x.kind === "season" ? `Season ${x.season} of ${esc(x.name)} is out` : x.count > 1 ? `${x.count} new episodes of ${esc(x.name)}` : `New episode of ${esc(x.name)}`;
     $("#alBody").innerHTML = r.items.length ? `<div class="actions end" style="margin:0 0 12px"><button class="btn secondary small" id="alClear">Clear All</button></div>
       <div class="list al-list">${r.items.map((x) => `<div class="li al-item ${x.unread ? "unread" : ""}">
         <a class="al-art" href="#/title/${esc(x.title_id)}" tabindex="-1" aria-hidden="true">${x.poster ? `<img loading="lazy" decoding="async" src="${img(x.poster, 0, 160)}" alt="" data-fallback="hide">` : ""}</a>
