@@ -172,6 +172,21 @@ body.tv .kw-offer { right: 5%; bottom: 7%; width: 420px; }
 .kw-title { background: none; -webkit-background-clip: border-box; background-clip: border-box; color: #fff; animation: none; }
 .kw-title .kw-w { background: linear-gradient(100deg, #fff 20%, #ffd1e8 40%, #fff 60%, #c9c8ff 80%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: kwShine 4s linear infinite; }
 
+/* Loop fix (kino-wrapped-loop): the shine on the personality title jumped at the end of every round. The old gradient was white at one end and
+   lilac at the other, and the move (-220%) was not one whole picture width, so each round started from a different place. Now the gradient
+   starts and ends white and moves exactly one picture width (200% of a 200% wide picture), so the end of a round is the start of the next. */
+.kw-title .kw-w { background-image: linear-gradient(90deg, #fff 0%, #ffd1e8 25%, #fff 50%, #c9c8ff 75%, #fff 100%); background-size: 200% 100%; background-repeat: repeat-x; animation: kwSheen 4s linear infinite; }
+@keyframes kwSheen { from { background-position: 0% 0; } to { background-position: -200% 0; } }
+/* The soft glows behind every slide: a radial gradient instead of a 70px blur on a screen sized circle (cheap on a weak TV stick, only the move is animated) */
+.kw-s::before, .kw-s::after, .kw-loading::before, .kw-loading::after { filter: none; opacity: 0.5; }
+.kw-s::before { background: radial-gradient(closest-side, var(--a) 35%, transparent); } .kw-s::after { background: radial-gradient(closest-side, var(--b) 35%, transparent); }
+.kw-loading::before { background: radial-gradient(closest-side, #5e5ce6 35%, transparent); } .kw-loading::after { background: radial-gradient(closest-side, #ff375f 35%, transparent); }
+/* Only the slide on screen animates, nothing runs while the tab is hidden (kw-vis and kw-hid are set in wrapped.js) */
+.kw-s:not(.kw-vis)::before, .kw-s:not(.kw-vis)::after, .kw-s:not(.kw-vis) .kw-w, .kw-s:not(.kw-vis) .kw-big, .kw-s:not(.kw-vis) .kw-fun em,
+.kw.kw-hid .kw-s::before, .kw.kw-hid .kw-s::after, .kw.kw-hid .kw-w, .kw.kw-hid .kw-big, .kw.kw-hid .kw-fun em, .kw.kw-hid .kw-next { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .kw-title .kw-w { animation: none; background-position: 0 0; } }
+/* End of loop fix */
+
 .kw-next svg, .kw-close svg, .kw-mute svg { width: 22px; height: 22px; display: block; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .kw-mute svg { width: 20px; height: 20px; }
 .kw-sharebox { width: 100%; display: flex; flex-direction: column; align-items: center; gap: clamp(8px, 2vh, 18px); text-align: center; }
