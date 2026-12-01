@@ -2221,7 +2221,7 @@ body.tv .facts h3 { font-size: 16px; }
   --sf-h: var(--ctl-h, 40px); --sf-inset: 4px; --sf-gap: 6px; --sf-n: 1; --sf-font: 16px;
   --sf-b: calc(var(--sf-h) - 2 * var(--sf-inset));
   --sf-bg: var(--fill);
-  --sf-ph: var(--label-2);
+  --sf-ph: color-mix(in srgb, var(--label-2), var(--label) 18%);  /* a bit stronger than secondary text, 4.5:1 on every fill */
   --sf-ring: var(--blue);
   /* the button fills come from the text colour: light on dark, dark on light */
   --sf-btn: color-mix(in srgb, var(--label) 12%, transparent);
@@ -2230,7 +2230,7 @@ body.tv .facts h3 { font-size: 16px; }
   position: relative; display: block; margin: 0; height: var(--sf-h); flex: 0 1 320px; min-width: min(320px, 100%);
 }
 .sf[hidden] { display: none; }
-@supports not (color: color-mix(in srgb, red 50%, blue)) { .sf { --sf-btn: rgba(128, 128, 128, 0.24); --sf-btn-hi: rgba(128, 128, 128, 0.34); --sf-btn-on: rgba(128, 128, 128, 0.44); } }
+@supports not (color: color-mix(in srgb, red 50%, blue)) { .sf { --sf-ph: var(--label-2); --sf-btn: rgba(128, 128, 128, 0.24); --sf-btn-hi: rgba(128, 128, 128, 0.34); --sf-btn-on: rgba(128, 128, 128, 0.44); } }
 .sf.live-search { max-width: 420px; margin: 4px 0 26px; }
 .sf.ib-q { margin: 0 0 18px; }
 .sf > .sf-in {

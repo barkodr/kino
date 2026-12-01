@@ -154,11 +154,12 @@ def sweep(url, screens, themes, out, cases=None, br=None):
                         s.page.wait_for_timeout(700)   # sheets slide in
                         shoot_field(s, iid, d / f"{name}-empty.png")
                         type_text(s, iid, TEXT)
+                        shoot_field(s, iid, d / f"{name}.png")
+                        s.page.screenshot(path=str(d / f"{name}-page.png"))
                         # a key press first, so focus counts as keyboard focus (after a mouse click Chrome draws no :focus-visible ring)
                         s.page.keyboard.press("Shift")
                         m = s.page.evaluate(MEASURE, dict(opts, id=iid))
-                        shoot_field(s, iid, d / f"{name}.png")
-                        s.page.screenshot(path=str(d / f"{name}-page.png"))
+                        s.page.wait_for_timeout(800)   # measuring stops animations for a moment, a sheet fades in again after
                         if opts["tv"]:
                             # the remote's two stops: the field, then the button
                             s.page.focus(f"#{iid}")

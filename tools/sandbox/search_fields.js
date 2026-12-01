@@ -72,8 +72,8 @@
       hit.w = hit.r - hit.l; hit.h = hit.b - hit.t;
     }
     rec.hit = { w: round(hit.w), h: round(hit.h) };
-    const want = inner - 2 * o.inset;
-    if (Math.abs(B.h - want) > 1) v.push(`${name}: height ${rec.h} is not the inner height ${round(inner)} minus ${o.inset}px each side (${round(want)})`);
+    const want = inner - 2 * o.inset * zoom;   // a 1080p screen is zoomed 1.2, the inset with it
+    if (Math.abs(B.h - want) > 1) v.push(`${name}: height ${rec.h} is not the inner height ${round(inner)} minus ${o.inset}px (x${zoom}) each side (${round(want)})`);
     if (Math.abs(rec.top_gap - rec.bottom_gap) > 1) v.push(`${name}: not centred (top ${rec.top_gap}, bottom ${rec.bottom_gap})`);
     if (B.l < P.l - 0.5 || B.r > P.r + 0.5 || B.t < P.t - 0.5 || B.b > P.b + 0.5) v.push(`${name}: sticks out of the field`);
     if (B.l < text.r - 0.5 && B.r > text.l) v.push(`${name}: overlaps the text area (text ends at ${round(text.r)}, button starts at ${round(B.l)})`);
