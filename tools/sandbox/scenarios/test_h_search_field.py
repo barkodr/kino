@@ -61,7 +61,9 @@ def test_search_field_with_a_mouse_and_keyboard(sandbox, br, record):
         s.page.wait_for_selector("#q", state="visible")
         s.page.fill("#q", "paper")
         s.page.click("#qForm .sf-go")
-        s.page.wait_for_function("() => /Paper Harbor/.test(document.getElementById('grid').innerText) && document.querySelectorAll('#grid a.tile').length === 1", timeout=15000)
+        # every card left matches the filter (the sandbox has more than one "Paper Harbor" film)
+        s.page.wait_for_function("() => { const t = [...document.querySelectorAll('#grid a.tile .cap')].map((c) => c.textContent);"
+                                 " return t.includes('Paper Harbor') && t.every((x) => /paper/i.test(x)) }", timeout=15000)
         record["movies_button"] = s.js("() => document.getElementById('count').textContent")
 
 
