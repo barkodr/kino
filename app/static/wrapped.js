@@ -300,6 +300,13 @@
         else if (p === "intro") { fx.rain(40); Snd.cheer(); }
       }
     }), { root: track, threshold: 0.55 });
+    // Loop fix (kino-wrapped-loop): the looping glows and title shine run only on the slide in view (kw-vis) and stop while the tab is hidden (kw-hid).
+    // The same elements stay in place the whole time, nothing is redrawn, so a loop never restarts from the top
+    const live = new IntersectionObserver((es) => es.forEach((e) => e.target.classList.toggle("kw-vis", e.intersectionRatio > 0)), { root: track, threshold: [0, 0.01] });
+    secs.forEach((s) => live.observe(s));
+    const hid = () => { if (!document.body.contains(kw)) { live.disconnect(); document.removeEventListener("visibilitychange", hid); return; } kw.classList.toggle("kw-hid", document.hidden); };
+    document.addEventListener("visibilitychange", hid);
+    // End of loop fix
     // The slides start animating once the person has tapped to open (see the gate below), so the intro isn't spent behind it
     const begin = () => { started = true; secs.forEach((s) => io.observe(s)); Snd.music(true); };
     let started = false, gone = false;
