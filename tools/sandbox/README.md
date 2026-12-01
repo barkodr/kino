@@ -42,6 +42,14 @@ earlier episodes are watched (seed.py `CAUGHT_UP`, a month ago) and the new ones
 from today, later episodes of that season are not out yet). They also have an alert each.
 Banners (backgrounds) and episode stills have NO title in the picture, like most real art. Posters and logos do.
 
+Seasonal titles (`world.SEASONAL_MOVIES`, `SEASONAL_SERIES`) are only found by search and by id, never in a catalog, so Home is the same as
+before. They feed the Season filter on Movies and TV Shows: 8 Christmas films and 8 Christmas shows found by its search words, 8 Halloween
+films, 2 Valentine's films (too few, not offered), titles that fit but no search word finds (Reindeer Road, Grinch Street, Reindeer Patrol),
+and titles that must not count (rated too low, Eastern, Santa Clarita, a ghost in a romance). The one without a banner still shows here:
+the sandbox app can't reach metahub to ask, so the banner rule is tested in `tests/test_season_filter.py` instead.
+The real hand picked ids are not in the fake Cinemeta, so until a season's list is made its size is guessed from the hand picked list.
+`scenarios/test_h_season_filter.py` uses them.
+
 Continue Watching, in order:
 
 | # | Card | Why it is there |

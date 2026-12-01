@@ -42,6 +42,49 @@ SERIES = [
     ("tt9900110", "Mercy Bay", 2021, ["Drama", "Romance"], "7.1", True, True, 3, 3, 8, False),
 ]
 
+# Seasonal titles for the Season filter on Movies and TV Shows. They are only found by search and by id (never in a catalog), so Home and the
+# other scenarios see the same catalogs as before. Same shape as MOVIES and SERIES. A few have no background (the banner filter drops them),
+# one is rated too low, and a few have words that must NOT count (Eastern, Santa Clarita, a ghost in a romance)
+SEASONAL_MOVIES = [
+    ("tt9930001", "A Lantern for Christmas", 2019, ["Comedy", "Family"], "6.8", True, True),
+    ("tt9930002", "Christmas at Copper Valley", 2021, ["Romance", "Comedy"], "6.2", True, False),
+    ("tt9930003", "The Santa Switch", 2018, ["Comedy", "Family"], "6.0", True, True),
+    ("tt9930004", "Xmas Express", 2022, ["Action", "Comedy"], "5.9", True, False),
+    ("tt9930005", "Christmas in Harbor Town", 2020, ["Drama", "Romance"], "6.5", True, True),
+    ("tt9930006", "Snow Globe Christmas", 2016, ["Fantasy", "Family"], "7.1", True, False),
+    ("tt9930007", "The Christmas Ledger", 2023, ["Drama"], "7.4", True, True),
+    ("tt9930008", "Reindeer Road", 2017, ["Animation", "Family"], "6.9", True, True),
+    ("tt9930009", "Christmas Without Pictures", 2020, ["Comedy"], "6.6", False, False),
+    ("tt9930010", "The Christmas Flop", 2021, ["Comedy"], "3.9", True, False),
+    ("tt9930011", "Midnight Christmas Market", 2024, ["Drama", "Family"], "6.3", True, True),
+    ("tt9930012", "Grinch Street", 2015, ["Comedy"], "5.6", True, False),
+    ("tt9930031", "Halloween on Moth Lane", 2019, ["Horror"], "6.4", True, True),
+    ("tt9930032", "The Haunted Orchard", 2018, ["Horror", "Mystery"], "6.1", True, False),
+    ("tt9930033", "Halloween Night Shift", 2021, ["Horror", "Comedy"], "5.8", True, True),
+    ("tt9930034", "Vampire Harbor", 2017, ["Horror"], "6.7", True, True),
+    ("tt9930035", "Witch of the Copper Hills", 2020, ["Horror", "Fantasy"], "6.0", True, False),
+    ("tt9930036", "Halloween Lanterns", 2016, ["Family", "Animation"], "7.0", True, True),
+    ("tt9930037", "The Haunted Ferry", 2022, ["Horror", "Thriller"], "6.2", True, False),
+    ("tt9930038", "Halloween Hollow", 2023, ["Horror"], "5.5", True, True),
+    ("tt9930039", "Ghost of a Chance", 2019, ["Romance", "Comedy"], "6.6", True, False),
+    ("tt9930051", "Valentine's Day in Paper Harbor", 2021, ["Romance"], "6.0", True, True),
+    ("tt9930052", "A Valentine for Two", 2019, ["Romance", "Comedy"], "5.8", True, False),
+    ("tt9930061", "Eastern Lights", 2018, ["Drama"], "7.0", True, True),
+    ("tt9930062", "Santa Clarita Blues", 2017, ["Comedy", "Drama"], "6.4", True, False),
+]
+SEASONAL_SERIES = [
+    ("tt9931001", "Christmas on Evergreen Street", 2020, ["Comedy", "Family"], "6.9", True, True, 1, 1, 6, False),
+    ("tt9931002", "The Santa Files", 2019, ["Comedy"], "6.4", True, False, 1, 1, 6, False),
+    ("tt9931003", "Christmas Harbor", 2021, ["Drama", "Romance"], "6.6", True, True, 1, 1, 6, False),
+    ("tt9931004", "Xmas Workshop", 2022, ["Animation", "Family"], "7.0", True, False, 1, 1, 6, False),
+    ("tt9931005", "Twelve Days of Christmas", 2018, ["Drama"], "6.2", True, True, 1, 1, 6, False),
+    ("tt9931006", "Christmas Night Shift", 2023, ["Comedy", "Drama"], "6.8", True, False, 1, 1, 6, False),
+    ("tt9931007", "Reindeer Patrol", 2021, ["Animation", "Family"], "7.2", True, True, 1, 1, 6, False),
+    ("tt9931008", "Christmas Coastline", 2024, ["Mystery"], "6.0", True, False, 1, 1, 6, False),
+    ("tt9931009", "Christmas Static", 2020, ["Sci-Fi"], "5.7", True, True, 1, 1, 6, False),
+    ("tt9931031", "Haunted Harbor Lights", 2019, ["Horror", "Drama"], "7.1", True, True, 1, 1, 6, False),
+]
+
 EP_NAMES = ["Arrival", "Undertow", "The Ledger", "Lights Out", "Crossing", "Small Hours", "Fault Line", "Open Water", "Signals",
             "Keepsake", "Low Tide", "The Visitor", "Paper Trail", "Static", "Homecoming", "North Road", "Embers", "Glasshouse",
             "Last Orders", "Daybreak", "Outliers", "The Turn"]
@@ -126,8 +169,8 @@ def series_meta(s, full=True, source="cinemeta"):
     return out
 
 
-MOVIE_BY_ID = {m[0]: m for m in MOVIES}
-SERIES_BY_ID = {s[0]: s for s in SERIES}
+MOVIE_BY_ID = {m[0]: m for m in MOVIES + SEASONAL_MOVIES}
+SERIES_BY_ID = {s[0]: s for s in SERIES + SEASONAL_SERIES}
 
 
 def find(mid):
