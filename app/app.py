@@ -2108,7 +2108,10 @@ async def profile_update(request: Request, p=Depends(current_profile)):
     image = clean_image(b.get("image", p.get("image"))) if not p.get("members") else ""
     folder = clean_folder(b.get("folder", p.get("folder")))
     prefs = dict(p["prefs"])
-    for k, v in (b.get("prefs") or {}).items():
+    sent = b.get("prefs")
+    if sent is not None and not isinstance(sent, dict):
+        raise HTTPException(400, "prefs has to be an object")
+    for k, v in (sent or {}).items():
         if k in ("audio_lang", "sub_lang"):
             prefs[k] = str(v or "")[:30]
         elif k == "sub_size" and v in ("s", "m", "l", "xl"):
@@ -4881,12 +4884,12 @@ def set_watched(pid, fids, watched):
 async def watched(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     if b.get("title_id"):
-        t = LIB["titles"].get(b["title_id"])
+        t = LIB["titles"].get(str(b["title_id"]))  # str: a list or object as the id was a 500 (unhashable)
         if not t:
             raise HTTPException(404, "Unknown title")
         fids = t["files"]
     else:
-        fids = [x for x in [b.get("file_id")] if x in LIB["files"]]
+        fids = [x for x in [str(b.get("file_id"))] if x in LIB["files"]]
         if not fids:
             raise HTTPException(404, "Unknown file")
     set_watched(p["id"], fids, bool(b.get("watched")))
@@ -4912,7 +4915,7 @@ EXT_RATE_RX = re.compile(r"ext:(movie|series)/(tt\d{5,10})")
 async def rate(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     try:
-        tid, v = b.get("title_id"), int(b.get("value") or 0)
+        tid, v = str(b.get("title_id")), int(b.get("value") or 0)
     except (TypeError, ValueError):
         raise HTTPException(400, "The rating has to be a number")
     # A title in the library, or one from an addon (kept as ext:movie/tt1234567)
@@ -5042,9 +5045,14 @@ MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".m
         ".webm": "video/webm", ".avi": "video/x-msvideo", ".ts": "video/mp2t", ".wmv": "video/x-ms-wmv"}
 
 
-def range_response(path, request, download_name=None):
+async def range_response(path, request, download_name=None):
     t0 = time.time()
-    size = os.path.getsize(path)
+    # The size lookup goes to the Storage Box. Done here on the event loop, a slow or frozen sshfs stopped every other
+    # request in Kino until it answered, so it runs on the media threads and gives up after a while
+    try:
+        size = await asyncio.wait_for(asyncio.wrap_future(MEDIA_POOL.submit(os.path.getsize, path)), 30)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "The Storage Box isn't answering right now, try again in a minute")
     if time.time() - t0 > 1:
         # Just looking the file up took over a second, the Storage Box (sshfs) is struggling right now
         playlog("slow_storage", None, "library", ua_platform(request.headers.get("user-agent")), None, time.time() - t0, {"file": Path(path).name[:80]})
@@ -5139,7 +5147,7 @@ async def read_ahead(path, start, end):
 async def stream_direct(fid: str, request: Request, p=Depends(current_profile)):
     f = file_or_404(fid)
     kids_block_file(p, f)
-    return count_direct(range_response(f["path"], request))
+    return count_direct(await range_response(f["path"], request))
 
 
 def count_direct(r):
@@ -5157,7 +5165,7 @@ async def download(fid: str, u: str, exp: int, sig: str, request: Request):
     if not ip_allowed(client_ip(request)):
         raise HTTPException(403, "This network isn't on the allow list")
     f = file_or_404(fid)
-    return count_direct(range_response(f["path"], request, download_name=f["name"] if request.query_params.get("save") else None))
+    return count_direct(await range_response(f["path"], request, download_name=f["name"] if request.query_params.get("save") else None))
 
 
 @app.post("/api/play/{fid}")
@@ -5443,7 +5451,7 @@ async def subtitles(fid: str, sub_id: str, p=Depends(current_profile)):
         s = next((s for s in f["ext_subs"] if s["id"] == sub_id), None)
         if not s:
             raise HTTPException(404, "Subtitle not found")
-        raw = Path(s["path"]).read_bytes()
+        raw = await asyncio.wrap_future(MEDIA_POOL.submit(Path(s["path"]).read_bytes))  # off the event loop, it is on the Storage Box too
         txt = raw.decode("utf-8-sig", errors="ignore")
         if "�" in txt or not txt.strip():
             txt = raw.decode("latin-1")
@@ -8196,7 +8204,7 @@ async def alerts_dismiss(request: Request, p=Depends(current_profile)):
 async def mylist_add(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     if b.get("title_id"):
-        t = LIB["titles"].get(b["title_id"])
+        t = LIB["titles"].get(str(b["title_id"]))
         if not t:
             raise HTTPException(404, "Unknown title")
         m = meta_for(t) or {}
@@ -8480,7 +8488,8 @@ async def ext_play(fid: str, name: str, request: Request):
         raise HTTPException(403, "This link ran out or was made for another device, open it from Kino again")
     if fid.startswith("s"):
         return await stream_proxy(stream_row(fid), request)
-    return range_response(file_or_404(fid)["path"], request)
+    # Counted like a direct play, or the sync and the background jobs would not make way for a film playing in VLC
+    return count_direct(await range_response(file_or_404(fid)["path"], request))
 
 
 GATE_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8642,7 +8651,7 @@ def resolve_saved(p, rows, summ):
 async def search_recent_add(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     if b.get("title_id"):
-        t = LIB["titles"].get(b["title_id"])
+        t = LIB["titles"].get(str(b["title_id"]))
         if not t:
             raise HTTPException(404, "Unknown title")
         m = meta_for(t) or {}
@@ -8881,7 +8890,7 @@ async def match_episode_undo(fid: str, admin=Depends(require_admin)):
 @app.post("/api/admin/match")
 async def match_set(request: Request, admin=Depends(require_admin)):
     b = await json_obj(request)
-    t = LIB["titles"].get(b.get("title_id"))
+    t = LIB["titles"].get(str(b.get("title_id")))
     kind, imdb = b.get("kind"), str(b.get("imdb_id") or "")
     if not t or kind not in ("movie", "series") or not re.fullmatch(r"[A-Za-z0-9:_.-]{2,80}", imdb):
         raise HTTPException(400, "Pick a title from the search results")
@@ -8955,7 +8964,7 @@ async def delete_title(tid: str, admin=Depends(require_admin)):
 @app.post("/api/admin/intro")
 async def intro_set(request: Request, admin=Depends(require_admin)):
     b = await json_obj(request)
-    t = LIB["titles"].get(b.get("title_id"))
+    t = LIB["titles"].get(str(b.get("title_id")))
     start, end = float(b.get("start") or 0), float(b.get("end") or 0)
     if not t or b.get("season") is None or not 0 <= start < end or end - start > 300:
         raise HTTPException(400, "The intro has to be under 5 minutes and end after it starts")
@@ -10020,7 +10029,7 @@ async def offline_file(jid: str, request: Request, p=Depends(current_profile)):
     f = OFFLINE_DIR / f"{jid}.mp4"
     if r["state"] != "done" or not f.exists():
         raise HTTPException(409, "That copy isn't ready yet")
-    return range_response(str(f), request)
+    return await range_response(str(f), request)
 
 
 @app.get("/api/offline/sub/{jid}/{n}")
@@ -10072,6 +10081,15 @@ async def offline_make(r):
     OFFLINE_RUN[r["id"]] = proc
     dur = float(pr.get("duration") or 0) or 1
     t0, last = time.time(), 0.0
+
+    async def err_tail():
+        # Read while it runs, keeping the end. Read only after the progress was done, a damaged file's errors filled the pipe
+        # and ffmpeg sat waiting for them to be read, so the copy stood still for ever
+        buf = b""
+        while chunk := await proc.stderr.read(65536):
+            buf = (buf + chunk)[-2000:]
+        return buf
+    errt = asyncio.create_task(err_tail())
     try:
         async for line in proc.stdout:
             line = line.decode("utf-8", "ignore").strip()
@@ -10084,9 +10102,10 @@ async def offline_make(r):
                     last = time.time()
                     el = last - t0
                     db().q("UPDATE offline_jobs SET progress = ?, eta = ?, updated = ? WHERE id = ?", (done, int(el / done - el) if done > 0.02 else None, last, r["id"]))
-        err = (await proc.stderr.read()).decode("utf-8", "ignore")[-300:]
+        err = (await errt).decode("utf-8", "ignore")[-300:]
         await proc.wait()
     finally:
+        errt.cancel()
         OFFLINE_RUN.pop(r["id"], None)
     if proc.returncode != 0:
         part.unlink(missing_ok=True)
@@ -12067,7 +12086,10 @@ async def rec_start(r):
 async def rec_worker():
     # Anything that was recording when Kino stopped keeps what it got
     for r in db().q("SELECT * FROM recordings WHERE state = 'recording'"):
-        size = Path(r["path"]).stat().st_size if r["path"] and Path(r["path"]).exists() else 0
+        try:
+            size = Path(r["path"]).stat().st_size if r["path"] and Path(r["path"]).exists() else 0
+        except OSError:
+            size = 0  # the Storage Box is down (or the path is odd), this used to end the whole worker so nothing recorded again
         db().q("UPDATE recordings SET state = ?, size = ?, error = ? WHERE id = ?", ("stopped" if size else "failed", size, "Kino restarted while this was recording", r["id"]))
     while True:
         try:
@@ -12185,7 +12207,7 @@ async def rec_file(rid: int, request: Request, p=Depends(current_profile)):
     r = db().q("SELECT * FROM recordings WHERE id = ?", (rid,))
     if not r or not r[0]["path"] or not Path(r[0]["path"]).exists() or p.get("kids"):
         raise HTTPException(404, "That recording isn't there anymore")
-    return range_response(r[0]["path"], request, download_name=Path(r[0]["path"]).name if request.query_params.get("save") else None)
+    return await range_response(r[0]["path"], request, download_name=Path(r[0]["path"]).name if request.query_params.get("save") else None)
 
 
 @app.post("/api/live/{cid}/bad")
