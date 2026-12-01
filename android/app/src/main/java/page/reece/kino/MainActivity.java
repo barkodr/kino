@@ -615,6 +615,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String player() { return getSharedPreferences("kino", MODE_PRIVATE).getString("engine", "exo"); }
         @JavascriptInterface public void setPlayer(String v) { if ("exo".equals(v) || "android".equals(v)) getSharedPreferences("kino", MODE_PRIVATE).edit().putString("engine", v).apply(); }
         @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
+        // What this device's video decoders can do (5.4), see Caps. The page sends it to the server, which converts what this device can't show
+        @JavascriptInterface public String videoCaps() { return Caps.json(MainActivity.this); }
 
         // Downloads the newer app from the server and opens androids installer for it
         @JavascriptInterface

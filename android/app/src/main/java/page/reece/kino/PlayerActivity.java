@@ -842,15 +842,46 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         return new ExoEngine(this, headers, ua, info.optString("audioLang"), info.optString("subLang"), info.optString("subSize", "m"), lowRam, this);
     }
 
-    // Sound but no picture: some TVs' decoder takes a video it can't really show (a profile or colour format it claims to know) and plays the sound over
-    // one frozen frame. Seven seconds after it started playing, with no frame ever drawn, the converted stream is tried (or the next source)
-    private boolean gotFrame;
+    // Sound but no picture: the file's video is one this device can't decode (HEVC 10 bit, Dolby Vision 5, AV1 on an older TV...). Exoplayer then
+    // plays the sound alone over black and says nothing, and some decoders take a video they can't really show and play the sound over one frozen
+    // frame. Four seconds after it started playing with no frame drawn, Kino switches to a stream the server converts to plain H.264 (vt), once,
+    // with one line on the loading screen. When it can't convert (an addon source on a server from before 5.4) the next source, or the reason
+    private boolean gotFrame, vtTried;
+    private String decision = "direct", decisionWhy = "";
+    private long engineOpenAt, firstFrameAt;
+    private static final String SWITCHING = "Switching to a compatible stream";
     private final Runnable noPicture = () -> {
-        if (this.leaving || this.errorShown || this.live || this.loading || gotFrame || this.eng == null || !this.eng.playing() || !(this.eng instanceof ExoEngine)) return;
-        boolean canConvert = !info.optBoolean("isStream") || info.optBoolean("torbox");
-        if (!hls && !triedHls && canConvert) { relaunchLoading("No picture from this file, Kino is converting it"); startHls(pos()); }
-        else if (sourceCanMoveOn()) sourceFailed("no picture");
+        if (this.leaving || this.errorShown || this.live || this.loading || gotFrame || this.eng == null || !this.eng.playing()) return;
+        noPictureNow("no picture after 4 s");
     };
+
+    /** The server can convert this source: Library files, TorBox copies, and (5.4 pages and servers) an addon's own source */
+    private boolean canConvert() {
+        return !info.optBoolean("isStream") || info.optBoolean("torbox") || info.optBoolean("canConvert");
+    }
+
+    /** No picture is coming: converted stream with the video re-encoded (once), else the next source, else the reason */
+    private void noPictureNow(String why) {
+        if (leaving || live) return;
+        h.removeCallbacks(noPicture);
+        plog("no_picture", why);
+        if (!vtTried && canConvert()) {
+            if (!(eng instanceof ExoEngine)) {
+                // The Android player can't play the converted stream, the Kino player takes over for it
+                double at = pos();
+                eng.release(); video.removeAllViews();
+                eng = makeEngine("exo");
+                video.addView(eng.view(), match());
+                relaunchLoading(SWITCHING);
+                startHls(at, true);
+                return;
+            }
+            if (started) relaunchLoading(SWITCHING); else { loading = true; loadLayer.setVisibility(View.VISIBLE); loadLayer.setAlpha(1f); startStep(SWITCHING, null); }
+            startHls(pos(), true);
+        } else if (sourceCanMoveOn()) sourceFailed("no picture this TV can show");
+        else if (!started) startFailed("this TV can't show the picture of this file: " + why);
+        else showError("This TV can't show the picture of this file (" + why + ")");
+    }
 
     private void startEngine(String which, double at) {
         gotFrame = false;
@@ -862,8 +893,12 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         audioPicked = false;
         errorShown = false;
         boolean dovi = info.optBoolean("dovi");
-        // The converted stream only works with exoplayer, the backup player always plays the file as it is
-        if (which.equals("exo") && (info.optBoolean("forceHls") || (dovi && !hasDecoder("video/dolby-vision")))) startHls(at);
+        // The converted stream only works with exoplayer, the backup player always plays the file as it is. A video this device has no decoder for
+        // (the page's probe of it against Caps) goes straight to the converted picture instead of a black screen first
+        JSONObject v = info.optJSONObject("video");
+        boolean cant = !live && v != null && !Caps.playable(v, this) && canConvert();
+        if (which.equals("exo") && cant) { decisionWhy = "no decoder for " + v.optString("codec") + " here"; startHls(at, true); }
+        else if (which.equals("exo") && (info.optBoolean("forceHls") || (dovi && !hasDecoder("video/dolby-vision")))) startHls(at);
         else startDirect(at);
     }
 
@@ -890,26 +925,40 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         }
         startStep(eng.name().equals("exo") ? "Direct play" : "Direct play with the Android player", what.trim());
         armStartStall(QUIET_MS);
+        decision = "direct";
+        engineOpenAt = System.currentTimeMillis();
         eng.open(base + rel(info.optString("url")), false, (long) (at * 1000), subs);
         if (speed != 1f) eng.speed(speed);
     }
 
     // Asks the server for a converted stream from a point in the film, its ready once the first bit is made
-    private void startHls(double at) {
+    private void startHls(double at) { startHls(at, vtTried); }
+
+    // vt: the picture is converted whatever the server would pick (the copied one showed nothing). caps: what this device decodes (5.4), an older
+    // server ignores both and goes by hevc like before
+    private void startHls(double at, boolean vt) {
         hls = true;
         triedHls = true;
+        if (vt) vtTried = true;
         stopSession();
-        startStep("Kino is converting it for this TV", at > 1 ? "from " + clock(at) : null);
+        if (!vt || !SWITCHING.equals(lastStepText())) startStep("Kino is converting it for this TV", at > 1 ? "from " + clock(at) : null);
         armStartStall(QUIET_MS);
         new Thread(() -> {
             try {
-                JSONObject body = new JSONObject().put("t", at).put("audio", info.optInt("audioN", 0)).put("hevc", hasDecoder("video/hevc")).put("ad", audioDelay);
+                JSONObject body = new JSONObject().put("t", at).put("audio", info.optInt("audioN", 0)).put("hevc", hasDecoder("video/hevc")).put("ad", audioDelay)
+                        .put("caps", new JSONObject(Caps.json(this)));
+                if (vt) body.put("vt", true);
                 JSONObject r = new JSONObject(post("/api/play/" + Uri.encode(fid), body.toString()));
                 runOnUiThread(() -> {
                     if (isFinishing()) { stopSession(r.optString("sid")); return; }
                     sid = r.optString("sid");
                     offset = r.optDouble("offset", at);
-                    startStep("Buffering", null);
+                    decision = r.optString("decision", vt ? "transcode" : "copy");
+                    if (!r.optString("why").isEmpty()) decisionWhy = r.optString("why");
+                    if (!r.optString("video").isEmpty()) serverVideo = r.optString("video");
+                    if (vt) startStep(SWITCHING, "converting the video for this screen");
+                    else startStep("Buffering", "transcode".equals(decision) ? "converting the video for this screen" : null);
+                    engineOpenAt = System.currentTimeMillis();
                     eng.open(base + rel(r.optString("url")), true, 0, new ArrayList<>());
                     if (speed != 1f) eng.speed(speed);
                 });
@@ -964,12 +1013,62 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         bPlay.setContentDescription(p ? "Pause" : "Play");
         if (p) {
             hlsRetries = 0; loaded(); bump(); h.removeCallbacks(showSpin); if (bufSpin != null) bufSpin.setVisibility(View.GONE);
-            if (!gotFrame && !live) { h.removeCallbacks(noPicture); h.postDelayed(noPicture, 7000); }
+            if (!gotFrame && !live) { h.removeCallbacks(noPicture); h.postDelayed(noPicture, 4000); }
         }
         else { save(); showControls(null); }
     }
 
-    @Override public void onFirstFrame() { if (gone()) return; gotFrame = true; h.removeCallbacks(noPicture); loaded(); }
+    @Override public void onFirstFrame() {
+        if (gone()) return;
+        boolean first = !gotFrame;
+        gotFrame = true;
+        h.removeCallbacks(noPicture);
+        loaded();
+        if (first && !live) {
+            firstFrameAt = System.currentTimeMillis();
+            h.postDelayed(() -> plog("play_info", null), 1500);  // a moment later, so the decoder and dropped frames are known
+        }
+    }
+
+    private String serverVideo = "";
+
+    /** What the last loading line says (its words, not the note) */
+    private String lastStepText() { return statLines.isEmpty() ? "" : statLines.get(statLines.size() - 1).text; }
+
+    /** What happened with this start, for the Player menu's Playback Info and the server's Playback Problems card */
+    private JSONObject playInfo() {
+        JSONObject d = new JSONObject();
+        try {
+            d.put("engine", eng == null ? "" : eng.name()).put("mode", hls ? decision : "direct").put("app", BuildConfig.VERSION_NAME);
+            if (!decisionWhy.isEmpty()) d.put("why", decisionWhy);
+            JSONObject v = info.optJSONObject("video");
+            String probe = serverVideo.isEmpty() && v != null && !v.isNull("codec") ? (v.optString("codec") + " " + v.optString("profile") + " " + v.optInt("height") + "p").trim() : serverVideo;
+            if (!probe.isEmpty()) d.put("codec", probe);
+            if (eng instanceof ExoEngine) {
+                ExoEngine x = (ExoEngine) eng;
+                d.put("format", x.videoFormat()).put("decoder", x.decoder).put("dropped", x.dropped).put("retries", x.reconnects).put("mb", Math.round(x.bytes / 1e5) / 10.0);
+            }
+            if (firstFrameAt > 0) d.put("first_frame", (firstFrameAt - pressAt) / 1000.0).put("open_to_frame", engineOpenAt > 0 ? (firstFrameAt - engineOpenAt) / 1000.0 : null);
+            d.put("caps", Caps.line(this));
+        } catch (Exception ignored) { }
+        return d;
+    }
+
+    /** One playlog event for the server (kinds the server knows: play_info, no_picture). Never in the way of playing */
+    private void plog(String kind, String why) {
+        if (live) return;
+        final JSONObject d = playInfo();
+        try { if (why != null) d.put("why", why); } catch (Exception ignored) { }
+        slog(kind + " " + d);
+        final String f = fid;
+        final double secs = ((firstFrameAt > 0 ? firstFrameAt : System.currentTimeMillis()) - pressAt) / 1000.0;
+        new Thread(() -> {
+            try {
+                JSONObject e = new JSONObject().put("kind", "decode_error".equals(kind) ? "no_picture" : kind).put("media", f).put("secs", secs).put("data", d);
+                post("/api/playlog", new JSONObject().put("events", new JSONArray().put(e)).toString());
+            } catch (Exception ignored) { }
+        }).start();
+    }
 
     @Override
     public void onEnded() {
@@ -1032,7 +1131,10 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         // TorBox copies go through Kino, those get the converted stream first in case its the format
         // A source that was playing fine and then errors (nearly always right after a seek) gets another go from the same
         // spot before anything else, it used to jump straight to the next source and say this one was broken
-        if (playedAt > 0 && sameRetries < 2) {
+        // A decoder that can't take the file (or a container it can't read) fails the same way every time: opening it again from the same spot only
+        // gave "Reconnecting" and another long buffering (the Android player did that twice before its error). It goes to the converted picture
+        if (codec && !vtTried && canConvert()) { plog("decode_error", msg); noPictureNow(msg); return; }
+        if (playedAt > 0 && sameRetries < 2 && !codec) {
             sameRetries++;
             relaunchLoading("Reconnecting");
             if (hls) startHls(at); else startEngine(eng.name(), at);
@@ -1040,8 +1142,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         }
         if (sourceCanMoveOn() && (!info.optBoolean("torbox") || triedHls)) { sourceFailed(msg); return; }
         // Direct play didnt work, the converted stream nearly always does
-        boolean canConvert = !info.optBoolean("isStream") || info.optBoolean("torbox");
-        if (exo && !hls && !triedHls && canConvert) { relaunchLoading("This TV can't play the file as it is"); startHls(at); return; }
+        if (exo && !hls && !triedHls && canConvert()) { relaunchLoading("This TV can't play the file as it is"); startHls(at); return; }
         // The converted stream stops on the server after a while paused, it just gets started again from where it was
         if (exo && hls && hlsRetries++ < 2) { relaunchLoading("Reconnecting"); startHls(at); return; }
         if (!started && !live) { startFailed(msg); return; }
@@ -1061,7 +1162,13 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             }
             return;
         }
-        boolean canConvert = !info.optBoolean("isStream") || info.optBoolean("torbox");
+        // The file has a picture this device has no decoder for: exoplayer would play the sound alone over black. Straight to the converted picture
+        // (or the next source), no waiting for the no picture check
+        if (eng instanceof ExoEngine && !vtTried && !gotFrame) {
+            String vp = ((ExoEngine) eng).videoProblem();
+            if (vp != null) { noPictureNow(vp); return; }
+        }
+        boolean canConvert = canConvert();
         if (eng instanceof ExoEngine && !hls && !triedHls && ((ExoEngine) eng).noPlayableAudio() && !canConvert && sourceCanMoveOn()) {
             sourceFailed("no sound this TV can play");
             return;
@@ -1311,6 +1418,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                 String vlc = vlcPackage();
                 item(vlc != null ? "Open in VLC" : "Open in Another App", false, () -> openExternal(vlc));
                 if (vlc != null) item("Open in Another App", false, () -> openExternal(null));
+                if (!live) item("Playback Info", false, this::showPlayInfo);
                 TextView hint = text(12, 0x80FFFFFF, false);
                 hint.setText("Try another player if the picture or sound is wrong. Kino remembers your pick on this device.");
                 hint.setPadding(dp(12), dp(8), dp(12), dp(4));
@@ -1480,6 +1588,23 @@ public class PlayerActivity extends Activity implements Engine.Listener {
 
     private void closeDialog() {
         if (card != null) { root.removeView(card); card = null; }
+    }
+
+    /** Player menu, Playback Info: what this file is, what Kino did with it and how the decoder is getting on, to read out or send */
+    private void showPlayInfo() {
+        JSONObject d = playInfo();
+        StringBuilder b = new StringBuilder();
+        String[][] rows = {{"codec", "File"}, {"format", "Decoder sees"}, {"mode", "How it plays"}, {"why", "Why"}, {"engine", "Player"}, {"decoder", "Decoder"},
+                {"first_frame", "First picture after (s)"}, {"dropped", "Dropped frames"}, {"retries", "Reconnects"}, {"mb", "Loaded (MB)"}, {"caps", "This device decodes"}, {"app", "App"}};
+        for (String[] r : rows) {
+            Object v = d.opt(r[0]);
+            if (v == null || String.valueOf(v).isEmpty() || v == JSONObject.NULL) continue;
+            b.append(r[1]).append(": ").append(v).append('\n');
+        }
+        LinearLayout c = dialog("Playback Info", b.toString().trim());
+        TextView close = pill("Close", true);
+        close.setOnClickListener(v -> closeDialog());
+        buttons(c, close);
     }
 
     // Are you still watching, pauses and asks after the profile's set time with nobody touching the remote

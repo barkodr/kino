@@ -1212,8 +1212,195 @@ async def rescan():
 
 # ---------------------------------------------------------------- ffprobe
 
-def run_probe(path):
+def pix_bits(pix_fmt, raw=None, profile=None):
+    """Bits per colour sample: 10 for yuv420p10le, Main 10, High 10 and the like, else 8"""
+    try:
+        if raw and int(raw) > 8:
+            return int(raw)
+    except (TypeError, ValueError):
+        pass
+    m = re.search(r"p(\d{2})(?:le|be)?$", str(pix_fmt or ""))
+    if m:
+        return int(m.group(1))
+    return 10 if re.search(r"\b10\b|Main 10|High 10", str(profile or "")) else 8
+
+
+def vbits(v):
+    """Bit depth of a probe's video, also for probes cached before bits was kept (from the profile name: Main 10, High 10)"""
+    v = v or {}
+    return int(v.get("bits") or pix_bits(v.get("pix_fmt"), None, v.get("profile")))
+
+
+def mp4_faststart(path):
+    """True when an mp4's index (moov) comes before the picture data (mdat), so a player can start from the first bytes. False when it is at
+    the end: the player has to jump to the end of the file first (one more far read over the Storage Box). None when it can't tell"""
+    try:
+        with open(path, "rb") as fh:
+            off, size = 0, os.fstat(fh.fileno()).st_size
+            for _ in range(32):
+                fh.seek(off)
+                h = fh.read(16)
+                if len(h) < 8:
+                    return None
+                n, kind = int.from_bytes(h[:4], "big"), h[4:8]
+                if n == 1 and len(h) >= 16:
+                    n = int.from_bytes(h[8:16], "big")
+                if kind == b"moov":
+                    return True
+                if kind == b"mdat":
+                    return False
+                if n < 8 or off + n > size:
+                    return None
+                off += n
+    except OSError:
+        return None
+    return None
+
+
+# ---------------------------------------------------------------- what a screen can decode, and what the server does about it
+# A screen tells Kino what its video decoders can do (the app asks Android's MediaCodecList, a browser its MediaSource). caps maps a codec key to
+# the biggest picture height it decodes smoothly, 0 for none: avc, avc10 (High 10), hevc, hevc10 (Main 10), av1, av110, vp9, vp910, mpeg2,
+# plus dv (Dolby Vision decoder) and hdr (the screen shows HDR10). A screen that says nothing (an old app or page) gets the old rules.
+CAP_KEYS = ("avc", "avc10", "hevc", "hevc10", "av1", "av110", "vp9", "vp910", "mpeg2", "dv", "hdr")
+CODEC_KEY = {"h264": "avc", "hevc": "hevc", "av1": "av1", "vp9": "vp9", "mpeg2video": "mpeg2"}
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
+
+
+def parse_caps(raw):
+    """A screen's decoder list from the page or the app (a dict or its JSON). None when it is missing or makes no sense"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw[:2000])
+        except ValueError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k in CAP_KEYS:
+        v = raw.get(k)
+        if isinstance(v, bool):
+            v = int(v)
+        if isinstance(v, (int, float)) and 0 <= v <= 10000:
+            out[k] = int(v)
+    if not any(out.get(k) for k in ("avc", "hevc", "av1", "vp9")):
+        return None  # nothing at all decodes, that is a broken report rather than a screen
+    out["src"] = str(raw.get("src") or "")[:12]
+    return out
+
+
+def video_playable(v, caps):
+    """(True, "") when this screen can show this video as it is, else (False, why). v is a probe's video, caps from parse_caps"""
+    codec = (v or {}).get("codec")
+    key = CODEC_KEY.get(codec)
+    if not key:
+        return False, f"{str(codec or 'unknown').upper()} video"
+    bits = vbits(v)
+    h = int((v or {}).get("height") or 0)
+    if v.get("dovi") and not caps.get("dv"):
+        # Profile 5 has no normal HDR picture under the Dolby layer: without a Dolby Vision decoder it is green and purple, or nothing
+        if v.get("dv_profile") == 5:
+            return False, "Dolby Vision 5"
+        bits = max(bits, 10)  # 7 and 8 have an HDR10 picture under it (the server takes the Dolby layer off)
+    if bits > 8 and key == "mpeg2":
+        return False, "10 bit MPEG-2"
+    k = key + ("10" if bits > 8 else "")
+    have = caps.get(k, 0)
+    name = {"avc": "H.264", "hevc": "HEVC", "av1": "AV1", "vp9": "VP9", "mpeg2": "MPEG-2"}[key] + (" 10 bit" if bits > 8 else "")
+    if not have:
+        return False, f"{name}, this screen has no decoder for it"
+    if h and h > have + 16:
+        return False, f"{name} at {h}p, this screen decodes up to {have}p"
+    return True, ""
+
+
+def decide_play(v, caps, container_ok=True, legacy_hevc=None):
+    """How a video gets to a screen. mode: direct (the file as it is), copy (the server repackages it as a stream, the picture untouched),
+    transcode (the server converts the picture to 8 bit H.264, tone mapped to SDR when the screen has no HDR, no bigger than it decodes).
+    container_ok: the file's container and sound already suit the player. legacy_hevc: the old one-flag answer (an app or page from before caps)"""
+    v = v or {}
+    codec = v.get("codec")
+    hdr = v.get("transfer") in HDR_TRANSFERS or bool(v.get("dovi"))
+    if caps:
+        ok, why = video_playable(v, caps)
+        if ok and not container_ok and v.get("dovi") and v.get("dv_profile") == 5:
+            # Repackaged, the Dolby layer comes off (see play_start) and profile 5 has no plain picture under it
+            return {"mode": "transcode", "why": "Dolby Vision 5 can't be repackaged", "tonemap": not caps.get("hdr"), "max_h": min(1080, caps.get("avc") or 1080)}
+        if ok:
+            return {"mode": "direct" if container_ok else "copy", "why": "", "tonemap": False, "max_h": 0}
+        max_h = min(1080, caps.get("avc") or 1080)
+        return {"mode": "transcode", "why": why, "tonemap": hdr and not caps.get("hdr"), "max_h": max_h}
+    # The old rules, for a screen that sent no list: copy what most screens decode, convert the rest. H.264 High 10 is converted even so,
+    # nearly no TV or browser decodes it (it played the sound over a black picture)
+    bits = vbits(v)
+    if v.get("dovi") and v.get("dv_profile") == 5:
+        # Dolby Vision 5 has no plain HDR picture under it: copied for a screen that didn't say it has Dolby Vision, the colours come out green and purple
+        return {"mode": "transcode", "why": "Dolby Vision 5", "tonemap": True, "max_h": 1080}
+    if codec == "hevc" and legacy_hevc is False:
+        return {"mode": "transcode", "why": "this screen can't decode HEVC", "tonemap": hdr, "max_h": 1080}
+    if codec == "h264" and bits > 8:
+        return {"mode": "transcode", "why": "H.264 10 bit", "tonemap": False, "max_h": 1080}
+    if codec in ("h264", "hevc", "av1", "vp9"):
+        return {"mode": "direct" if container_ok else "copy", "why": "", "tonemap": False, "max_h": 0}
+    return {"mode": "transcode", "why": f"{str(codec or 'unknown').upper()} video", "tonemap": hdr, "max_h": 1080}
+
+
+def transcode_args(v, decision, tonemap_ok, crf="21"):
+    """ffmpeg video arguments for a converted picture: 8 bit H.264, at most max_h tall, HDR tone mapped to SDR when asked and possible"""
+    h = int((v or {}).get("height") or 0)
+    max_h = int(decision.get("max_h") or 1080)
+    vf = []
+    if decision.get("tonemap") and tonemap_ok:
+        vf.append("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+    if h > max_h:
+        vf.append(f"scale=-2:{max_h}")
+    vf.append("format=yuv420p")
+    # A big source (4K) is a lot of decoding on a server with no graphics card, so the encoder takes the quicker setting
+    preset = "superfast" if h > 1200 else "veryfast"
+    return ["-vf", ",".join(vf), "-c:v", "libx264", "-preset", preset, "-crf", crf, "-profile:v", "high", "-level:v", "4.1", "-pix_fmt", "yuv420p"]
+
+
+def vdesc(v):
+    """One short line about a video for the logs and the debug box: HEVC Main 10 10 bit 2160p HDR10 (Dolby Vision 8)"""
+    v = v or {}
+    if not v.get("codec"):
+        return ""
+    hdr = "HLG" if v.get("transfer") == "arib-std-b67" else "HDR10" if v.get("transfer") == "smpte2084" else ""
+    dv = f"Dolby Vision {v.get('dv_profile')}" if v.get("dovi") and v.get("dv_profile") else "Dolby Vision" if v.get("dovi") else ""
+    return " ".join(str(x) for x in (str(v["codec"]).upper(), v.get("profile") or "", f"{vbits(v)} bit" if vbits(v) > 8 else "",
+                                         f"{v['height']}p" if v.get("height") else "", hdr, f"({dv})" if dv else "") if x)
+
+
+CONVERT_MAX_H = int(env("CONVERT_MAX_HEIGHT", "2160"))  # the tallest source the server converts (no graphics card, 4K takes a lot of CPU)
+
+
+async def addon_probe(r):
+    """An addon source for the server's converter: the address it leads to (after the addon's and the debrid service's redirects), the headers
+    the addon asked for, and what is in it (ffprobe, kept like a TorBox copy's so a second start doesn't ask again)"""
+    client, up = await pd_open(r["url"], {"Range": "bytes=0-0"}, "play")
+    try:
+        final, status, ctype = str(up.request.url), up.status_code, up.headers.get("content-type", "")
+    finally:
+        await up.aclose()
+        await client.aclose()
+    if not video_answer(status, ctype):
+        raise HTTPException(502, f"{urlparse(r['url']).hostname or 'The source'} didn't send a video (it answered {status})")
+    hdrs = {**(SRC_HEADERS.get(r["url"]) or {}), "User-Agent": "Kino (Stremio addon client)"}
+    rows = db().q("SELECT data FROM probe WHERE path = ?", (r["url"],))
+    if rows:
+        return final, hdrs, json.loads(rows[0]["data"])
+    try:
+        data = await asyncio.wait_for(asyncio.to_thread(run_probe, final, hdrs), 45)
+    except (asyncio.TimeoutError, subprocess.TimeoutExpired):
+        raise HTTPException(504, "The source took too long to say what is in the file")
+    if data.get("video"):
+        db().q("INSERT OR REPLACE INTO probe VALUES (?,?,?,?)", (r["url"], 0, 0, json.dumps(data)))
+    return final, hdrs, data
+
+
+def run_probe(path, headers=None):
     net = ["-protocol_whitelist", "http,https,tcp,tls,crypto"] if str(path).startswith(("http://", "https://")) else []
+    if net and headers:
+        net += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
     out = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
                           "-show_chapters", *net, path], capture_output=True, timeout=120)
     j = json.loads(out.stdout or b"{}")
@@ -1224,10 +1411,13 @@ def run_probe(path):
         t = s.get("codec_type")
         tags = s.get("tags") or {}
         if t == "video" and video is None and (s.get("disposition") or {}).get("attached_pic") != 1:
+            sdl = s.get("side_data_list") or []
+            dv = next((sd for sd in sdl if "DOVI" in str(sd.get("side_data_type", "")) or "Dolby Vision" in str(sd.get("side_data_type", ""))), None)
             video = {"codec": s.get("codec_name"), "width": s.get("width"), "height": s.get("height"),
                      "transfer": s.get("color_transfer"), "profile": s.get("profile"),
-                     "dovi": any("DOVI" in str(sd.get("side_data_type", "")) or "Dolby Vision" in str(sd.get("side_data_type", ""))
-                                 for sd in s.get("side_data_list") or [])}
+                     "dovi": dv is not None, "dv_profile": dv.get("dv_profile") if dv else None,
+                     "pix_fmt": s.get("pix_fmt"), "bits": pix_bits(s.get("pix_fmt"), s.get("bits_per_raw_sample"), s.get("profile")),
+                     "level": s.get("level"), "tag": s.get("codec_tag_string")}
         elif t == "audio":
             audio.append({"n": a_i, "codec": s.get("codec_name"), "channels": s.get("channels"),
                           "profile": s.get("profile"), "lang": tags.get("language"), "title": tags.get("title"),
@@ -1240,15 +1430,19 @@ def run_probe(path):
             s_i += 1
     chapters = [{"start": float(c.get("start_time") or 0), "end": float(c.get("end_time") or 0),
                  "title": (c.get("tags") or {}).get("title", "")} for c in j.get("chapters") or []]
-    return {"duration": float(fmt.get("duration") or 0), "container": fmt.get("format_name", ""),
-            "video": video, "audio": audio, "subs": subs, "chapters": chapters}
+    out = {"duration": float(fmt.get("duration") or 0), "container": fmt.get("format_name", ""),
+           "video": video, "audio": audio, "subs": subs, "chapters": chapters}
+    if not net and ("mp4" in out["container"] or "mov" in out["container"]):
+        out["faststart"] = mp4_faststart(path)
+    return out
 
 
 async def get_probe(f):
     rows = db().q("SELECT size, mtime, data FROM probe WHERE path = ?", (f["path"],))
     if rows and rows[0]["size"] == f["size"] and abs(rows[0]["mtime"] - f["mtime"]) < 1:
         data = json.loads(rows[0]["data"])
-        if "chapters" in data:
+        # Looked at again once when it was looked at before the bit depth and the Dolby Vision profile were kept (they decide copy or convert)
+        if "chapters" in data and (not data.get("video") or "pix_fmt" in data["video"]):
             return data
     data = await asyncio.to_thread(run_probe, f["path"])
     db().q("INSERT OR REPLACE INTO probe VALUES (?,?,?,?)", (f["path"], f["size"], f["mtime"], json.dumps(data)))
@@ -5122,7 +5316,7 @@ async def file_info(fid: str, request: Request, p=Depends(current_profile)):
     a = next((x for x in pr["audio"] if x.get("default")), pr["audio"][0] if pr["audio"] else None)
     # Dolby Vision files always go through the server so the dolby layer can be taken off, see play_start
     direct = ("mp4" in pr["container"] or "mov" in pr["container"]) and v.get("codec") in ("h264", "hevc") \
-        and (a is None or a.get("codec") in ("aac", "mp3")) and not v.get("dovi")
+        and (a is None or a.get("codec") in ("aac", "mp3")) and not v.get("dovi") and not (v.get("codec") == "h264" and vbits(v) > 8)
     subs = [{"id": s["id"], "label": s["label"], "lang": s["label"], "kind": "file"} for s in f["ext_subs"]]
     for s in pr["subs"]:
         if s["codec"] in TEXT_SUB_CODECS:
@@ -5194,7 +5388,7 @@ async def file_info(fid: str, request: Request, p=Depends(current_profile)):
                        "label": " ".join(str(y) for y in (x.get("title") or lang_name(x.get("lang")),
                                                           x.get("codec", "").upper(), f"{x.get('channels')}ch") if y)}
                       for x in pr["audio"]],
-            "default_audio": a["n"] if a else 0, "direct": direct, "subs": subs, "badges": badges(pr),
+            "default_audio": a["n"] if a else 0, "direct": direct, "subs": subs, "badges": badges(pr), "vdesc": vdesc(v), "faststart": pr.get("faststart"),
             "download": dl, "resume": row[0]["pos"] if row and not row[0]["watched"] else 0,
             "season": f["season"], "episode": f["episode"], "title_id": f["title_id"],
             "intro": intro, "credits": credits, "next": nxt, "prefs": p["prefs"], "is_admin": bool(admin_user(request)),
@@ -5237,8 +5431,11 @@ async def range_response(path, request, download_name=None):
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     if download_name:
         headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(download_name)
-    return StreamingResponse(read_ahead(path, start, end), status_code=status, headers=headers,
-                             media_type=MIME.get(Path(path).suffix.lower(), "application/octet-stream"))
+    mt = MIME.get(Path(path).suffix.lower(), "application/octet-stream")
+    if request.method == "HEAD":
+        # Some players ask what is there first (size, ranges). It used to be 405, now the same headers with no body and nothing read
+        return Response(status_code=status, headers=headers, media_type=mt)
+    return StreamingResponse(read_ahead(path, start, end), status_code=status, headers=headers, media_type=mt)
 
 
 # Reads for direct play get there own threads, so a slow or frozen Storage Box cant use up the ones the rest of the app needs
@@ -5303,7 +5500,7 @@ async def read_ahead(path, start, end):
                 f.add_done_callback(done)
 
 
-@app.get("/api/stream/{fid}/direct")
+@app.api_route("/api/stream/{fid}/direct", methods=["GET", "HEAD"])
 async def stream_direct(fid: str, request: Request, p=Depends(current_profile)):
     f = file_or_404(fid)
     kids_block_file(p, f)
@@ -5317,7 +5514,7 @@ def count_direct(r):
     return r
 
 
-@app.get("/api/dl/{fid}")
+@app.api_route("/api/dl/{fid}", methods=["GET", "HEAD"])
 async def download(fid: str, u: str, exp: int, sig: str, request: Request):
     # Signed link so it works in vlc or a download manager without cookies, runs out after 6 hours
     if exp < time.time() or not hmac.compare_digest(sig, sign(fid, u, exp)):
@@ -5347,12 +5544,15 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
     if fid.startswith("s"):
         r = stream_row(fid)
         await kids_block_stream(p, r)
+        in_hdrs = None
         if r["url"].startswith("torbox:"):
             url, pr = await tb_probe(r)
         elif is_hls(r["url"]):
             url, pr = await hls_probe(r)
         else:
-            raise HTTPException(400, "That stream plays directly")
+            # An addon's own source (Torrentio and the like, a debrid link behind it): converted when the screen showed no picture from it,
+            # or it says it can't decode it. ffmpeg reads the address it leads to, with the headers the addon asked for
+            url, in_hdrs, pr = await addon_probe(r)
         f = {"id": fid, "path": url}
     else:
         f = file_or_404(fid)
@@ -5382,21 +5582,23 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
         raise HTTPException(429, "Too many people are watching right now, try again in a minute")
 
     codec = v.get("codec")
-    # The player says if this screen can decode hevc, if it cant a 1080p or smaller file gets converted instead
-    if codec == "hevc" and body.get("hevc") is False and (v.get("height") or 9999) <= 1080:
-        codec = "convert"
-    if codec == "hevc" and body.get("hevc") is False:
-        raise HTTPException(415, "This screen can't play this 4K HEVC file and it's too big to convert here. Try another version, or the app on a newer device")
-    if codec in ("h264", "hevc", "av1", "vp9"):
+    # What this screen decodes (caps, from the app or the page) decides between copying the picture and converting it. vt: the player had the
+    # picture copied before and showed nothing (sound over black), so this time it is converted whatever the list says
+    caps = parse_caps(body.get("caps"))
+    dec = decide_play(v, caps, container_ok=False, legacy_hevc=body.get("hevc"))
+    if body.get("vt") and dec["mode"] != "transcode":
+        dec = {"mode": "transcode", "why": "no picture when it was copied", "tonemap": (v.get("transfer") in HDR_TRANSFERS or bool(v.get("dovi"))) and not (caps or {}).get("hdr"),
+               "max_h": min(1080, (caps or {}).get("avc") or 1080)}
+    if dec["mode"] == "transcode" and (v.get("height") or 0) > CONVERT_MAX_H:
+        raise HTTPException(415, f"This screen can't play this video as it is ({dec['why']}) and at {v.get('height')}p it is too big to convert here. Try another version")
+    if dec["mode"] != "transcode":
         vargs = ["-c:v", "copy"] + (["-tag:v", "hvc1"] if codec == "hevc" else [])
         if codec == "hevc" and v.get("dovi"):
             # Dolby Vision layers come off so screens without it get the normal HDR picture, not colour noise
             vargs += ["-bsf:v", "filter_units=remove_types=62|63"]
-    elif (v.get("height") or 9999) <= 1080:
-        # Old codecs like xvid get converted, only up to 1080p cause the vps has no gpu
-        vargs = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p"]
     else:
-        raise HTTPException(415, f"{codec} video above 1080p can't be converted on this server, use Download instead")
+        # Converted to 8 bit H.264, which every screen decodes. A big source (4K) comes down to 1080p, HDR is tone mapped when the screen has none
+        vargs = transcode_args(v, dec, FF_INFO.get("tonemap"))
 
     # Copied video can only start on a keyframe but the audio starts exactly where you asked, so after a skip the two begin
     # at diferent times. The mp4 muxer writes that gap as an empty edit in the header and chrome, hls.js and exoplayer all
@@ -5434,6 +5636,11 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
             args += ["-readrate_catchup", "8"]
     if t > 0:
         args += ["-ss", f"{t:.3f}"]
+    if str(f["path"]).startswith(("http://", "https://")):
+        # An online source: only web addresses, and a dropped connection is picked up again instead of ending the stream
+        args += ["-protocol_whitelist", "http,https,tcp,tls,crypto", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "8"]
+        if in_hdrs:
+            args += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in in_hdrs.items())]
     args += ["-i", f["path"], "-map", "0:v:0", "-map", f"0:a:{a}?", *vargs,
              "-c:a", "aac", "-ac", "2", "-b:a", "192k", "-af", afilter, "-sn", "-dn", "-max_muxing_queue_size", "2048",
              "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event", "-hls_segment_type", "fmp4",
@@ -5459,8 +5666,9 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
         raise HTTPException(504, "The Storage Box took too long to respond, try again")
     # How long the converted stream took to get its first piece out, slow ones are the Storage Box (or a far away source) answering slowly
     playlog("hls_start", fid, media_src(fid), ua_platform(request.headers.get("user-agent")), p["id"], time.time() - started,
-            {"at": round(t), "copy": vargs[:2] == ["-c:v", "copy"], "probe": round(probe_s, 2)})
-    return {"sid": sid, "url": f"/api/hls/{sid}/index.m3u8", "offset": offset}
+            {"at": round(t), "copy": vargs[:2] == ["-c:v", "copy"], "probe": round(probe_s, 2), "mode": dec["mode"], "why": dec["why"][:80] or None,
+             "codec": vdesc(v), "caps": (caps or {}).get("src") or None, "vt": bool(body.get("vt")) or None})
+    return {"sid": sid, "url": f"/api/hls/{sid}/index.m3u8", "offset": offset, "decision": dec["mode"], "why": dec["why"], "video": vdesc(v)}
 
 
 async def video_start(path, t):
@@ -7791,12 +7999,16 @@ async def stream_file_info(sid, p, request):
                 "audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "",
                            "label": " ".join(str(y) for y in (x.get("title") or lang_name(x.get("lang")), x.get("codec", "").upper(), f"{x.get('channels')}ch") if y)}
                           for x in pr["audio"]],
-                "default_audio": a["n"] if a else 0, "subs": [], "badges": badges(pr), "duration": pr.get("duration"),
+                "default_audio": a["n"] if a else 0, "subs": [], "badges": badges(pr), "duration": pr.get("duration"), "vdesc": vdesc(pr.get("video")),
                 "download": None if is_hls(r["url"]) else f"/api/rstream/{sid}?dl=1", **common}
     ext = Path(urlparse(r["url"]).path).suffix.lower()
     cdn = await direct_link(r)  # only for addons set to Direct Play, the web player uses it and falls back to src, the app always uses src
-    return {"id": sid, "stream": True, "name": r["name"], "src": f"/api/rstream/{sid}", "cdn": cdn, "direct": True,
-            "video": {"codec": None}, "audio": [], "default_audio": 0, "subs": [], "badges": [],
+    # What is in it, when the server's converter has looked before (it is not looked at here, that would hold up every start). convert: the
+    # server can convert this source when the screen shows no picture from it (servers before this said 400 to that)
+    known = db().q("SELECT data FROM probe WHERE path = ?", (r["url"],))
+    kv = (json.loads(known[0]["data"]).get("video") if known else None) or {"codec": None}
+    return {"id": sid, "stream": True, "name": r["name"], "src": f"/api/rstream/{sid}", "cdn": cdn, "direct": True, "convert": True,
+            "video": kv, "vdesc": vdesc(kv), "audio": [], "default_audio": 0, "subs": [], "badges": [],
             "download": f"/api/rstream/{sid}?dl=1", "resume": w[0]["pos"] if w and not w[0]["watched"] else 0,
             "season": cur["season"] if cur else None, "episode": cur["episode"] if cur else None,
             "ep_name": cur.get("name") if cur else None, "show_id": show_of(r["video_id"]) if cur else None,
@@ -7978,7 +8190,7 @@ async def pd_open(url, headers, kind="play", _again=True, first_wait=None):
         raise
 
 
-@app.get("/api/rstream/{sid}")
+@app.api_route("/api/rstream/{sid}", methods=["GET", "HEAD"])
 async def rstream(sid: str, request: Request, dl: int = 0, p=Depends(current_profile)):
     r = stream_row(sid)
     await kids_block_stream(p, r)
@@ -8366,6 +8578,13 @@ async def stream_proxy(r, request, dl=0):
     if dl:
         name = re.sub(r"[^\w .()-]", "", r["name"])[:80] or "video"
         out["Content-Disposition"] = f'attachment; filename="{name}{Path(urlparse(r["url"]).path).suffix}"'
+    if up.status_code == 206 or "content-range" in out:
+        out.setdefault("accept-ranges", "bytes")  # it answered a range, so it takes them, whatever it said
+    if request.method == "HEAD":
+        # Only what is there (size, ranges, type): the source's answer is closed before any of the file comes
+        await up.aclose()
+        await client.aclose()
+        return Response(status_code=up.status_code, headers=out, media_type=ctype or "video/mp4")
 
     uh = up_host(urlparse(r["url"]).hostname or "")
 
@@ -8874,7 +9093,7 @@ async def clientlog_get(admin=Depends(require_admin)):
 # so a stall can be matched to a cause. Only the profile id is kept, at most PLAYLOG_MAX rows and PLAYLOG_DAYS days
 PLAYLOG_MAX = int(num_env("PLAYLOG_MAX", 5000, 100, 100000))
 PLAYLOG_DAYS = num_env("PLAYLOG_DAYS", 14, 1, 365)
-PLAYLOG_KINDS = {"start", "stall", "seek_wait", "slow_piece", "hls_error", "hls_restart", "error", "handoff",  # from the players (handoff: moving on to the next episode)
+PLAYLOG_KINDS = {"start", "stall", "seek_wait", "slow_piece", "hls_error", "hls_restart", "error", "handoff", "play_info", "no_picture",  # from the players (handoff: moving on to the next episode, play_info: codec, decision, first picture)
                  "hls_start", "ffmpeg_died", "slow_storage"}  # from the server
 PLAYLOG_N = [0]
 
@@ -8986,7 +9205,7 @@ async def extlink(fid: str, request: Request, p=Depends(current_profile)):
     return {"url": ext_link(fid, client_ip(request), name)}
 
 
-@app.get("/api/x/{fid}/{name}")
+@app.api_route("/api/x/{fid}/{name}", methods=["GET", "HEAD"])
 async def ext_play(fid: str, name: str, request: Request):
     if not ext_link_ok(str(request.url.path) + "?" + request.url.query, client_ip(request)):
         raise HTTPException(403, "This link ran out or was made for another device, open it from Kino again")
@@ -9353,7 +9572,9 @@ async def tb_probe(r):
     url = await tb_link(*tb_parts(r["url"]))
     rows = db().q("SELECT data FROM probe WHERE path = ?", (r["url"],))
     if rows:
-        return url, json.loads(rows[0]["data"])
+        data = json.loads(rows[0]["data"])
+        if not data.get("video") or "pix_fmt" in data["video"]:
+            return url, data
     data = await asyncio.to_thread(run_probe, url)
     db().q("INSERT OR REPLACE INTO probe VALUES (?,?,?,?)", (r["url"], 0, 0, json.dumps(data)))
     return url, data
