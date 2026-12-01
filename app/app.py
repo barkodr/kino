@@ -2834,6 +2834,27 @@ def series_eps(t, show, wm, sp, addons):
     return eps
 
 
+STREAM_ID_NAME = re.compile(r"^(tt\d+|[a-z]+:\d+)(:\d+)*$", re.I)
+
+
+def stream_name(st):
+    """A readable name for the Home cards of something played from the addons. The streams table keeps the details' name, or the video id
+    when the details had none (a Continue Watching card then said tt1234567:2:4), so an id is swapped for the cached details' name"""
+    name = str(st["name"] or "").strip()
+    if name and not STREAM_ID_NAME.match(name):
+        return name
+    m = meta_lite(f"ext:{st['kind']}:{show_of(st['video_id'])}") or {}
+    return str(m.get("name") or "").strip()
+
+
+def stream_file(st):
+    """The file name in a source's label, for when there is no name at all (the card makes a title from it)"""
+    for ln in str(st["label"] or "").split():
+        if re.search(r"\.(mkv|mp4|m4v|avi|webm|ts)$", ln, re.I):
+            return ln
+    return None
+
+
 def continue_list(summ, wm, pid=None):
     """Whats part way through, newest first, one card per show. A show only ever gets the episode your on: the one played last (by when, not the
     highest number, so going back to an older episode shows that one) or when that one is finished the next one after it. Library episodes and
@@ -2863,7 +2884,7 @@ def continue_list(summ, wm, pid=None):
                 if show in seen or r["watched"] or not 0.02 < frac < 0.93:
                     continue
                 seen.add(show)
-                out.append({**ext_preview({"id": show, "name": st["name"], "poster": st["poster"], "releaseInfo": st["year"]}, st["kind"]),
+                out.append({**ext_preview({"id": show, "name": stream_name(st), "poster": st["poster"], "releaseInfo": st["year"]}, st["kind"]), "file_name": stream_file(st),
                             "file_id": st["id"], "stream": True, "pos": r["pos"], "dur": r["dur"], "season": None, "episode": None, "next_episode": False,
                             "play": st["id"], "play_vid": None, "play_from": r["pos"]})
                 if len(out) >= 14:
@@ -2946,7 +2967,7 @@ def continue_list(summ, wm, pid=None):
             # A show in the Library gets its Library card. Pressing it plays this episode straight away, the title page is only for the card's info
             out.append({**s, "file_id": r["file_id"], "pos": pos, "dur": dur, "season": season, "episode": episode, "next_episode": nxt, **go})
         else:
-            out.append({**ext_preview({"id": show, "name": st["name"], "poster": st["poster"], "releaseInfo": st["year"]}, st["kind"]),
+            out.append({**ext_preview({"id": show, "name": stream_name(st), "poster": st["poster"], "releaseInfo": st["year"]}, st["kind"]), "file_name": stream_file(st),
                         "file_id": st["id"], "stream": True, "pos": pos, "dur": dur, "season": season, "episode": episode, "next_episode": nxt, **go})
         if len(out) >= 14:
             break
@@ -2984,7 +3005,7 @@ def recent_list(summ, wm, skip, limit=20):
             if lib:
                 out.append({**lib, "last": r["updated"], "season": se[0], "episode": se[1]})
             else:
-                out.append({**ext_preview({"id": show, "name": st["name"], "poster": st["poster"], "releaseInfo": st["year"]}, st["kind"]), "stream": True,
+                out.append({**ext_preview({"id": show, "name": stream_name(st), "poster": st["poster"], "releaseInfo": st["year"]}, st["kind"]), "file_name": stream_file(st), "stream": True,
                             "last": r["updated"], "season": se[0], "episode": se[1]})
         else:
             f = LIB["files"].get(r["file_id"])

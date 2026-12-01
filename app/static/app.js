@@ -1111,6 +1111,8 @@
     return `<a class="tile poster ${t.external ? "ext" : ""} ${t.watched ? "is-watched" : ""}" href="${href}" ${trailerAttrs(t)} ${t.external && t.poster ? `data-poster="${esc(t.poster)}"` : ""}><div class="art">${art}${mark}</div><div class="cap">${esc(t.name)}</div><div class="sub">${esc(sub)}</div></a>`;
   }
   function wideTile(t, opts = {}) {
+    // Continue Watching on a TV: the name is written on the card itself (tvCard), not under it
+    if (TV && opts.tvc != null) return tvCard(t, { ...opts, sub: opts.tvc });
     const bg = t.background
       ? `<img loading="lazy" decoding="async" src="${img(t.background, 0, WW())}" alt="${esc(t.name)}" data-fallback="ph">`
       : `<div class="ph" style="--h:${hue(t.name)}">${esc(t.name)}</div>`;
@@ -1120,6 +1122,31 @@
     const x = opts.hide && !TV ? `<button class="tile-x" data-hide="${esc(opts.hide)}" aria-label="Remove ${esc(t.name)} from Continue Watching" title="Remove from Continue Watching">${ic("close")}</button>` : "";
     return `<a class="tile landscape" href="${href}" ${trailerAttrs(t)} ${TV && opts.hide ? `data-cw="${esc(opts.hide)}" data-cwname="${esc(t.name)}"` : ""} ${opts.play ? `data-play="${esc(opts.play)}" data-tid="${esc(t.id)}"` : ""} ${opts.cont ? `data-cont="${esc(opts.cont)}"` : ""}><div class="art">${bg}${logo}${bar}${opts.play ? `<span class="tile-play">${ic("play")}</span>` : ""}${x}</div>
       <div class="cap">${esc(t.name)}</div><div class="sub">${esc(opts.sub || [t.genres?.slice(0, 2).join(", ") || t.releaseInfo || "", Number(t.rating) > 0 ? `★ ${Number(t.rating).toFixed(1)}` : ""].filter(Boolean).join(" · "))}</div></a>`;
+  }
+  // ---- TV cards for New Episodes and Continue Watching: one size (the wide card of the other rows), a wide picture with a dark shade at the
+  // bottom and the name written over it, then "S2 E4" (or Movie) and a short note. Always there and readable, focused or not, whatever the
+  // picture is (real banners mostly have no title in them, and a logo picture can fail to load or be dark on dark)
+  // The name a card shows is never empty: the title's name, or one made from a file name, or Untitled. An id (tt123:2:4) is not a name
+  const idLike = (s) => /^(tt\d+|[a-z]+:\d+)(:\d+)*$/i.test(s) || /^s[0-9a-f]{15}$/.test(s);
+  const fileTitle = (f) => String(f || "").replace(/^.*[\\/]/, "").replace(/\.[a-z0-9]{2,4}$/i, "").replace(/[._]+/g, " ")
+    .replace(/\s*[[(]?\b(S\d{1,2}\s?E\d{1,3}|\d{3,4}p|(19|20)\d{2})\b.*$/i, "").replace(/\s+/g, " ").trim();
+  function cardName(t) {
+    for (const v of [t.title, t.name]) { const s = typeof v === "string" ? v.trim() : ""; if (s && !idLike(s)) return s; }
+    for (const v of [t.file_name, t.filename, t.file]) { const s = typeof v === "string" ? fileTitle(v) : ""; if (s && !idLike(s)) return s; }
+    return "Untitled";
+  }
+  const tvEp = (t) => (t.season != null && t.episode != null ? `S${t.season} E${t.episode}` : t.episode != null ? `E${t.episode}` : t.kind === "series" ? "TV Show" : "Movie");
+  // No card trailer on these: a wide card has no room to grow on a TV, and the growing card is what threw Down off before
+  function tvCard(t, o = {}) {
+    const name = cardName(t), sub = o.sub || "";
+    const pic = t.thumbnail || t.background;
+    // A coloured block sits under the picture, so a missing or broken one still leaves a card (the name is written on it anyway)
+    const art = `<div class="ph" style="--h:${hue(name)}"></div>${pic ? `<img loading="lazy" decoding="async" src="${img(pic, 0, WW())}" alt="" data-fallback="hide">` : ""}`;
+    const bar = o.progress != null && o.progress > 0 ? `<div class="bar"><i style="width:${Math.min(100, o.progress * 100)}%"></i></div>` : "";
+    const href = o.href || (t.external ? extHref(t) : `#/title/${t.id}`);
+    const label = [name, o.pill, sub].filter(Boolean).join(", ");
+    return `<a class="tile landscape tvc ${o.cls || ""}" href="${href}" aria-label="${esc(label)}" ${o.hide ? `data-cw="${esc(o.hide)}" data-cwname="${esc(name)}"` : ""} ${o.play ? `data-play="${esc(o.play)}" data-tid="${esc(t.id)}"` : ""} ${o.cont ? `data-cont="${esc(o.cont)}"` : ""}><div class="art">${art}${o.pill ? `<span class="fresh-pill">${esc(o.pill)}</span>` : ""}${bar}
+      <div class="tvc-cap" aria-hidden="true"><div class="${o.fresh ? "fresh-name" : "cap"} tvc-name">${esc(name)}</div>${sub ? `<div class="tvc-sub">${esc(sub)}</div>` : ""}</div></div></a>`;
   }
   const metaLine = (t) => [t.kind === "video" ? "" : t.kind === "series" ? "TV Show" : "Movie", t.releaseInfo, t.genres?.slice(0, 2).join(", "), t.runtime, t.rating ? `IMDb ${t.rating}` : ""].filter(Boolean);
 
@@ -1492,10 +1519,12 @@
       </section>
       <main class="page under-hero" style="padding-top:8px">
         ${h.shelves.map((s) => s.style === "fresh" ? freshShelf(s) : `<section class="shelf" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}${s.source ? ` <span class="from">${esc(s.source)}</span>` : ""}${TV && s.style === "continue" ? ` <span class="from">Hold OK to remove</span>` : ""}${s.more ? ` <a href="${esc(s.more)}">See All</a>` : ""}</h2>
-          <div class="row ${s.style === "poster" ? "posters" : "wide"}" ${s.next != null ? `data-shelf="${esc(s.id)}" data-next="${esc(s.next)}" data-style="${esc(s.style)}"` : ""} ${s.pending ? "data-pending" : ""}>${s.pending ? Array.from({ length: 8 }, () => `<div class="sk ${s.style === "poster" ? "sk-poster" : "sk-wide"}"></div>`).join("") : ""}${s.items.map((t) => s.style === "poster" ? posterTile(t)
-            : s.style === "continue" && t.recent ? wideTile(t, { href: t.stream ? extHref(t) : undefined, sub: [t.kind === "series" && t.season != null ? epLabel(t.season, t.episode) : "", ago(t.last)].filter(Boolean).join(" · ") })
+          <div class="row ${s.style === "poster" ? "posters" : "wide"}${TV && s.style === "continue" ? " tvc-row" : ""}" ${s.next != null ? `data-shelf="${esc(s.id)}" data-next="${esc(s.next)}" data-style="${esc(s.style)}"` : ""} ${s.pending ? "data-pending" : ""}>${s.pending ? Array.from({ length: 8 }, () => `<div class="sk ${s.style === "poster" ? "sk-poster" : "sk-wide"}"></div>`).join("") : ""}${s.items.map((t) => s.style === "poster" ? posterTile(t)
+            : s.style === "continue" && t.recent ? wideTile(t, { href: t.stream ? extHref(t) : undefined, sub: [t.kind === "series" && t.season != null ? epLabel(t.season, t.episode) : "", ago(t.last)].filter(Boolean).join(" · "),
+                tvc: [tvEp(t), ago(t.last)].filter(Boolean).join(" · ") })
             : s.style === "continue" ? wideTile(t, { progress: t.dur ? t.pos / t.dur : 0, hide: t.file_id, href: t.stream ? extHref(t) : undefined, cont: t.play_vid || t.play,
-                sub: t.kind === "series" ? `${epLabel(t.season, t.episode)}${t.next_episode ? " · Next episode" : t.dur ? ` · ${clock(t.dur - t.pos)} left` : ""}` : `${clock(t.dur - t.pos)} left` })
+                sub: t.kind === "series" ? `${epLabel(t.season, t.episode)}${t.next_episode ? " · Next episode" : t.dur ? ` · ${clock(t.dur - t.pos)} left` : ""}` : `${clock(t.dur - t.pos)} left`,
+                tvc: `${tvEp(t)}${t.kind === "series" && t.next_episode ? " · Next episode" : t.dur ? ` · ${clock(t.dur - t.pos)} left` : ""}` })
             : wideTile(t)).join("")}${TV && s.more ? moreCard(s.more, s.style === "poster", s.more === "#/shows" ? "All TV Shows" : "All Movies") : ""}</div></section>`).join("")}
       </main>`;
     wireTopbar();
@@ -1635,6 +1664,10 @@
 
   // New episodes for shows in My List, shown big at the top of Home so they're hard to miss
   function freshShelf(s) {
+    // On a TV the same cards as Continue Watching, the show's name written on the card and "S2 E4 · Episode title" under it
+    if (TV) return `<section class="shelf fresh" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}</h2>
+      <div class="row wide fresh-row tvc-row">${s.items.map((t) => tvCard(t, { cls: "fresh-card", fresh: true, play: t.file_id, pill: `${t.new_count} New`,
+        sub: [t.season != null || t.episode != null ? tvEp(t) : "", t.ep_name ? nice(t.ep_name) : ""].filter(Boolean).join(" · ") })).join("")}</div></section>`;
     return `<section class="shelf fresh" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}</h2>
       <div class="row fresh-row">${s.items.map((t) => `<a class="fresh-card" href="#/title/${t.id}" data-play="${t.file_id}" data-tid="${t.id}">
         <div class="fresh-bg">${t.thumbnail || t.background ? `<img loading="lazy" decoding="async" src="${img(t.thumbnail || t.background, 0, 640)}" alt="" data-fallback="hide">` : ""}</div>
@@ -4697,6 +4730,7 @@
       const same = $$(k.tag, sec);
       k.idx = same.indexOf(el);
     }
+    if (el.dataset.tid) k.tid = el.dataset.tid;
     return k;
   }
   function findFocus(k) {
@@ -4705,6 +4739,9 @@
     let el = k.sel ? $(k.sel, scope) : null;
     if (!el && scope !== app && k.idx >= 0) { const c = $$(k.tag, scope)[k.idx]; if (c && c.textContent.trim() === k.text) el = c; }
     if (!el) el = $$(k.tag, scope).find((x) => x.textContent.trim() === k.text);
+    // A card whose words changed (New Episodes moves on to the next episode once one is played): the same title, or on a TV the card in the same place
+    if (!el && k.tid) el = $(`[data-tid="${CSS.escape(k.tid)}"]`, scope);
+    if (!el && TV && scope !== app && k.idx >= 0) { const all = $$(k.tag, scope); el = all[Math.min(k.idx, all.length - 1)] || null; }
     return el || null;
   }
   function refocus(k) {
@@ -6510,12 +6547,73 @@
   let NAV_T = 0, NAV_KEY = "", NAV_HELD = false;
   // The last thing that had focus in each row of pills, so coming back to the row lands on it instead of whichever pill is nearest sideways
   const LAST_IN = new WeakMap();
-  document.addEventListener("focusin", (e) => { const g = e.target.closest && e.target.closest(".chips"); if (g) LAST_IN.set(g, e.target); });
+  // The last card that had focus in each row of cards (row memory for Up and Down, see shelfTarget), and the last thing in the page that had it, so
+  // a remote press after the focus got lost (the player closed, a dialog went away) carries on from there instead of jumping to the top
+  const ROW_MEM = new WeakMap();
+  let LAST_FOCUS = null;
+  document.addEventListener("focusin", (e) => {
+    const t = e.target, g = t.closest && t.closest(".chips"); if (g) LAST_IN.set(g, t);
+    const r = t.closest && t.closest(".row"); if (r) ROW_MEM.set(r, t);
+    if (app.contains(t)) LAST_FOCUS = t;
+  });
+  const onScreen = (el) => { const b = el.getBoundingClientRect(); return b.width > 2 && b.height > 2 && b.bottom > 0 && b.top < innerHeight && b.right > 0 && b.left < innerWidth; };
+  // Which card Up or Down lands on in the next row of cards. The rule: the card whose middle is nearest to the middle of the card you are on
+  // (measured at the cards' resting size), out of the cards you can see in that row. Row memory: the card you last had in that row wins when
+  // it is in view and only a little further off (up to half its width), so Down and then Up comes back to the same card. A card scrolled out
+  // at the side, under the sidebar or without a size is never picked while one in view is there. Gives the cards best first
+  function shelfTarget(pool, ax, sideRight) {
+    const mid = (el) => { const b = el.getBoundingClientRect(); return b.left + b.width / 2; };
+    const shown = pool.filter((el) => {
+      const b = el.getBoundingClientRect(), row = el.closest(".row"), rb = row ? row.getBoundingClientRect() : { left: 0, right: innerWidth };
+      const l = Math.max(rb.left, sideRight, 0), r = Math.min(rb.right, innerWidth);
+      return b.width > 2 && b.height > 2 && Math.min(b.right, r) - Math.max(b.left, l) >= b.width * 0.6;
+    });
+    const list = (shown.length ? shown : pool).slice().sort((x, y) => Math.abs(mid(x) - ax) - Math.abs(mid(y) - ax));
+    const row = list[0] && list[0].closest(".row"), mem = row && ROW_MEM.get(row);
+    if (mem && mem !== list[0] && list.includes(mem) && Math.abs(mid(mem) - ax) <= Math.abs(mid(list[0]) - ax) + mem.getBoundingClientRect().width / 2) list.unshift(...list.splice(list.indexOf(mem), 1));
+    return list.concat(pool.filter((x) => !list.includes(x)));
+  }
+  // Puts a row of cards fully in view after Up or Down: its title just inside the TV's safe area at the top (5% of the height, a TV may crop the
+  // edge), the cards and their names below it, the same place every time. One movement, worked out from where things are in the page, so a
+  // scroll still running from the last press doesn't throw it off. A row taller than the screen keeps the card itself in view instead.
+  // The glide is done here frame by frame toward a target worked out again every frame, so something that moves the row while it scrolls (a
+  // picture loading, a card shrinking back, a row getting more cards) can't stop it half way or need a second jump. The browser's own smooth
+  // scroll got cut short like that, then the row stayed cut off at the bottom of the screen. A check once it has stopped catches anything later
+  let REVEAL_N = 0;
+  function revealShelf(el, smooth) {
+    const where = () => {
+      const sh = el.closest(".shelf"), h = sh && sh.querySelector("h2"), hb = h && h.getBoundingClientRect();
+      const b = el.getBoundingClientRect(), safe = Math.round(innerHeight * 0.05), zoom = b.height * 0.06;  // room for the focused card's zoom
+      const top = Math.min(hb && hb.height ? hb.top : b.top, b.top - zoom), bottom = b.bottom + zoom;
+      let dy = top - safe;
+      if (bottom - dy > innerHeight - safe) dy = bottom - (innerHeight - safe);
+      return Math.max(0, Math.min(document.documentElement.scrollHeight - innerHeight, Math.round(scrollY + dy)));
+    };
+    // Sideways the card goes fully into its row's window, straight away
+    const row = el.closest(".row");
+    if (row) {
+      const rb = row.getBoundingClientRect(), b = el.getBoundingClientRect(), cs = getComputedStyle(row);
+      const pl = parseFloat(cs.scrollPaddingLeft) || 0, pr = parseFloat(cs.scrollPaddingRight) || 0;
+      if (b.left < rb.left + pl) row.scrollLeft -= rb.left + pl - b.left;
+      else if (b.right > rb.right - pr) row.scrollLeft += b.right - (rb.right - pr);
+    }
+    const n = ++REVEAL_N, from = scrollY, t0 = performance.now(), ms = 260;
+    const jump = (y) => window.scrollTo({ top: y, behavior: "instant" });
+    const check = () => { if (n === REVEAL_N && document.activeElement === el) { const y = where(); if (Math.abs(y - scrollY) > 3) jump(y); } };
+    if (!smooth) { jump(where()); setTimeout(check, 300); return; }
+    const step = (now) => {
+      if (n !== REVEAL_N) return;  // a newer press took over, it carries on from wherever this got to
+      const p = Math.max(0, Math.min(1, (now - t0) / ms)), ease = 1 - Math.pow(1 - p, 3), to = where();
+      jump(Math.round(from + (to - from) * ease));
+      if (p < 1) requestAnimationFrame(step); else setTimeout(check, 500);
+    };
+    requestAnimationFrame(step);
+  }
   function nav(e) {
     const dirs = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
     const d = dirs[e.key];
     if (!d || e.altKey || e.ctrlKey || e.metaKey) return;
-    const cur = document.activeElement;
+    let cur = document.activeElement;
     // Moving the text cursor, until it reaches the end of the text (right) or the start (left): then the remote moves on to the buttons next to the box
     if (cur && cur.matches("input[type=search], input[type=text], input:not([type])") && d[0] && cur.value) {
       const at = cur.selectionStart, to = cur.selectionEnd;
@@ -6556,6 +6654,9 @@
     });
     if (!items.length) return;
     e.preventDefault();
+    // Focus got lost (back from the player, a dialog closed) while the card you were on is still on screen: the press moves on from that card.
+    // It used to go to the hero's Play button at the top, so Down from New Episodes took two presses and left the row below cut off
+    if ((!cur || cur === document.body || !cur.isConnected) && scope === document && !playerOpen && LAST_FOCUS && LAST_FOCUS.isConnected && items.includes(LAST_FOCUS) && onScreen(LAST_FOCUS)) cur = LAST_FOCUS;
     if (!cur || cur === document.body || !scope.contains(cur)) {
       const first = (playerOpen && $("#pPlay")) || $("[data-heroplay], .hero-slide.on .btn.primary, #pdPlay, #playMain", scope) || items.find((el) => !el.closest("#chrome")) || items[0];
       first.focus({ preventScroll: false });
@@ -6583,6 +6684,20 @@
     // Up and down from anywhere on a favourite measure from the whole card and never land on the favourites row its self,
     // the star sits on top of the picture so its own tile (and the tiles next to it) were counted as "below" the star,
     // thats why down from the star hit the tile and then down again jumped back up to the star
+    // A card that has grown to play its trailer shrinks back first, so Up and Down measure from the card where it really sits (the grown card's
+    // middle was further right, and Down landed on the second card of the next row)
+    // The shrink is instant (no transition), or the card would still be measured wide half way through it
+    if (d[1] && HV.tile && HV.tile === cur && cur.classList.contains("tile-open")) {
+      const moving = cur.parentElement ? [...cur.parentElement.children, ...$$(".art", cur)] : [cur];
+      moving.forEach((k) => (k.style.transition = "none"));
+      closeTile();
+      // Its held height goes now too (closeTile lets go of it a moment later, and the row below jumped then: by 84px on a 1080p screen)
+      const art = $(".art", cur);
+      cur.style.height = "";
+      if (art) art.style.height = art.style.aspectRatio = "";
+      void cur.offsetWidth;
+      requestAnimationFrame(() => moving.forEach((k) => (k.style.transition = "")));
+    }
     const a = (fc || cur).getBoundingClientRect();
     const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
     // The sidebar is its own column: up and down stay inside it, and things tucked behind it aren't targets
@@ -6652,8 +6767,7 @@
         const opts = items.filter((x) => nextShelf.contains(x));
         // History rows go play button to play button
         const same = cur.dataset && cur.dataset.hplay ? opts.filter((x) => x.dataset.hplay) : cur.dataset && cur.dataset.hdel ? opts.filter((x) => x.dataset.hdel) : opts.filter((x) => x.classList.contains("tile") || x.classList.contains("fresh-card"));
-        const pool = same.length ? same : opts;
-        pool.sort((x, y) => Math.abs(x.getBoundingClientRect().left + x.getBoundingClientRect().width / 2 - ax) - Math.abs(y.getBoundingClientRect().left + y.getBoundingClientRect().width / 2 - ax));
+        const pool = shelfTarget(same.length ? same : opts, ax, sideRight);
         if (pool.length) ranked = pool.concat(ranked.filter((x) => !pool.includes(x)));
       }
     }
@@ -6674,6 +6788,8 @@
       // view instead of the button being put in the middle of the screen
       const top = !playerOpen && !sheetClose && best.closest(".detail-hero, .hero");
       if (top && d[1]) window.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" });
+      // Up and down into a row of cards puts the whole row in view, its title included, at the same place every time
+      else if (d[1] && scope === document && !playerOpen && best.closest(".shelf") && best.closest(".row")) revealShelf(best, !(reduceMotion() || NAV_HELD));
       // Sideways moves jump (a smooth scroll per press piled up while a button was held and kept going after it was let go), up and down glide
       else best.scrollIntoView({ block: d[1] ? "center" : "nearest", inline: "nearest", behavior: reduceMotion() || d[0] || NAV_HELD ? "auto" : "smooth" });
     }
@@ -7188,6 +7304,9 @@
   }
   async function wrappedOffer() {
     if (WRAP_OFFER || !ME.profile || !pl.el.hidden || document.querySelector(".kw")) return;
+    // On a TV the box takes the remote's focus, so it waits for a pause in the presses. It came up in the middle of moving down the rows and the
+    // next Down went into the box instead of the row below
+    if (TV && performance.now() - KEY_AT < 3000) { const n = ROUTE_N; setTimeout(() => { if (n === ROUTE_N) wrappedOffer(); }, 3000); return; }
     WRAP_OFFER = true;
     let idx;
     try { idx = await api("/api/wrapped"); } catch (_) { return; }
@@ -7249,11 +7368,15 @@
   let BACK_UNTIL = 0;
   const wasHere = () => { try { return !!(history.state && history.state.kino) || Date.now() < BACK_UNTIL; } catch (_) { return false; } };
   const SCROLLS = (() => { try { return JSON.parse(sessionStorage.getItem("kino-scroll") || "{}"); } catch (_) { return {}; } })();
+  // On a TV the app's own player covers the page, and the app can load the page again behind it (seen on the emulator: Back from the player
+  // came to a fresh Home with the remote on the hero's Play button). So where the remote was is saved as the page goes out of sight, and the
+  // page drawn again puts it back on that card
+  document.addEventListener("visibilitychange", () => { if (TV && document.hidden && ME.profile && pl.el.hidden) saveScroll((location.hash || "#/home").split("?")[0]); });
   function saveScroll(hash) {
     if (!hash || !app.firstElementChild || $(".sk", app)) return;  // not while it is still only the placeholder shapes
-    const k = focusKey(document.activeElement);
+    const k = focusKey(document.activeElement) || (TV && LAST_FOCUS && LAST_FOCUS.isConnected ? focusKey(LAST_FOCUS) : null);
     SCROLLS[hash] = { y: Math.round(scrollY), rows: $$(".row", app).map((r) => Math.round(r.scrollLeft)), at: Date.now(),
-                      key: k ? { tag: k.tag, text: k.text.slice(0, 80), sel: k.sel || null, sec: k.sec || null, idx: k.idx ?? -1 } : null };
+                      key: k ? { tag: k.tag, text: k.text.slice(0, 80), sel: k.sel || null, sec: k.sec || null, idx: k.idx ?? -1, tid: k.tid || null } : null };
     const keep = Object.entries(SCROLLS).sort((a, b) => b[1].at - a[1].at).slice(0, 12);
     Object.keys(SCROLLS).forEach((h) => delete SCROLLS[h]);
     keep.forEach(([h, v]) => (SCROLLS[h] = v));
@@ -7297,12 +7420,13 @@
   }
   let SOFT = false;
   async function softRoute() {
-    const y = scrollY, k = focusKey(document.activeElement), h = app.offsetHeight;
+    // Back from the player the focus is nowhere (the player's buttons were hidden), so on a TV the card that started it gets it back
+    const y = scrollY, k = focusKey(document.activeElement) || (TV && LAST_FOCUS && LAST_FOCUS.isConnected ? focusKey(LAST_FOCUS) : null), h = app.offsetHeight;
     SOFT = true;
     app.style.minHeight = h + "px";
     try { await route(); } finally { SOFT = false; }
     window.scrollTo(0, y);
-    requestAnimationFrame(() => { app.style.minHeight = ""; refocus(k); if (LITE) recycle(); });
+    requestAnimationFrame(() => { app.style.minHeight = ""; const a = document.activeElement; if (TV && a && pl.el.contains(a)) a.blur(); refocus(k); if (LITE) recycle(); });
   }
 
   async function route(ev) {

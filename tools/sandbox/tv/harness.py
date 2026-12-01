@@ -173,7 +173,17 @@ class Screen:
         if wait:
             self.wait_idle()
 
+    def no_wrapped(self):
+        """The monthly Kino Wrapped box comes up on Home in the first days of a month and takes the remote's focus, which breaks any walk on
+        those days. Marked as seen for this profile before Home is drawn"""
+        with contextlib.suppress(Exception):
+            self.page.evaluate("""async () => { const h = {'X-Kino': '1', 'Content-Type': 'application/json'};
+              const r = await fetch('/api/wrapped', {credentials: 'same-origin'}).then((x) => x.json()).catch(() => ({}));
+              if (r && r.popup) await fetch('/api/wrapped/seen', {method: 'POST', headers: h, credentials: 'same-origin',
+                body: JSON.stringify({period: r.popup.period, action: 'dismiss'})}); }""")
+
     def home(self):
+        self.no_wrapped()
         self.goto("#/home")
         self.page.wait_for_selector(".shelf .tile", timeout=30000)
         self.wait_idle()
