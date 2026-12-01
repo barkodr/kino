@@ -4235,6 +4235,7 @@ SEASON_KEEP_SECS = 12 * 3600
 SEASON_OPTIONS_WAIT = 1.5  # how long the first page waits for the season lists it doesn't have yet (they carry on in the background)
 SEASON_POOL = {}           # (key, kind) -> {"t": when, "items": tiles}, and ("cur", key) for the hand picked list with its details
 SEASON_BUILD = {}          # the same keys -> the lookup on its way
+SEASON_GATE = {}           # event loop -> semaphore: one season list is made at a time, so the lookups don't crowd Cinemeta and time out
 
 
 def easter_day(y):
@@ -4299,7 +4300,7 @@ def tile_rating(t):
 async def season_meta_tile(kind, imdb, name, sem):
     async with sem:
         try:
-            m = await asyncio.wait_for(meta_lookup(kind, imdb), timeout=12)
+            m = await asyncio.wait_for(meta_lookup(kind, imdb), timeout=30)
         except Exception:
             return None
     if not m:
@@ -4377,11 +4378,29 @@ def season_task(key, kind):
     k = (key, kind)
 
     async def make():
+        loop = asyncio.get_running_loop()
+        gate = SEASON_GATE.get(loop)
+        if gate is None:
+            SEASON_GATE.clear()
+            gate = SEASON_GATE[loop] = asyncio.Semaphore(1)
         try:
-            SEASON_POOL[k] = {"t": time.time(), "items": await season_build(key, kind)}
+            async with gate:
+                SEASON_POOL[k] = {"t": time.time(), "items": await season_build(key, kind)}
         except Exception:
             log.exception("season list %s %s", key, kind)
     return season_once(k, make)
+
+
+async def warm_seasons():
+    """Makes the season lists before anyone asks (the one it is now first), after each catalog refresh, so the filter is quick"""
+    now = season_by_date()
+    for key in ([now] if now else []) + [x for x in SEASON_KEYS if x != now]:
+        for kind in ("movie", "series"):
+            if not season_fresh((key, kind)):
+                try:
+                    await asyncio.shield(season_task(key, kind))
+                except Exception as e:
+                    log.info("season list %s %s failed: %s", key, kind, e)
 
 
 async def season_pool(key, kind):
@@ -6842,6 +6861,8 @@ async def catalog_worker():
             await warm_banners()
         except Exception as e:
             log.info("banner check failed: %s", e)
+        # In the background: a cold season list takes a while (a few hundred lookups) and must not hold up the next catalog refresh
+        asyncio.ensure_future(warm_seasons())
         await asyncio.sleep(1800)
 
 
