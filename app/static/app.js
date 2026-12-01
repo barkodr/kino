@@ -413,11 +413,7 @@
   // Moving with the arrow keys or the remote: a focus sound only when an arrow key that was just pressed moved the focus (not when a page puts focus
   // somewhere by itself, or Back restores it), never while the key is held down. The focus sound is off by default (SFX.focus in sfx-core.js)
   let ARROW_AT = -1e9, ARROW_REP = false;
-  addEventListener("keydown", (e) => { if (/^Arrow/.test(e.key)) { ARROW_AT = performance.now(); ARROW_REP = e.repeat; } }, true);
-  // When the remote was last pressed (any key), the Wrapped box waits for a pause (wrappedOffer)
-  let KEY_AT = 0;
-  addEventListener("keydown", () => { KEY_AT = performance.now(); }, true);
-  document.addEventListener("focusin", (e) => {
+  addEventListener("keydown", (e) => { if (/^Arrow/.test(e.key)) { ARROW_AT = performance.now(); ARROW_REP = e.repeat; } }, true);  document.addEventListener("focusin", (e) => {
     if (performance.now() - ARROW_AT > 150) return;
     ARROW_AT = -1e9;
     if (e.target.closest && e.target.closest("#app, .sheet, .menu, #side, #chrome, .kw-offer")) sfx("focus-move", { repeat: ARROW_REP });
