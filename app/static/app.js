@@ -411,6 +411,10 @@
   // somewhere by itself, or Back restores it), never while the key is held down. The focus sound is off by default (SFX.focus in sfx-core.js)
   let ARROW_AT = -1e9, ARROW_REP = false;
   addEventListener("keydown", (e) => { if (/^Arrow/.test(e.key)) { ARROW_AT = performance.now(); ARROW_REP = e.repeat; } }, true);
+  // The time of the last key press of any kind. wrappedOffer waits on it so the Wrapped box does not take the remote's focus mid walk.
+  // It was used but never declared after the sound rewrite (#238) removed the old declaration: that threw "KEY_AT is not defined" on TVs
+  let KEY_AT = -1e9;
+  addEventListener("keydown", () => { KEY_AT = performance.now(); }, true);
   document.addEventListener("focusin", (e) => {
     if (performance.now() - ARROW_AT > 150) return;
     ARROW_AT = -1e9;
