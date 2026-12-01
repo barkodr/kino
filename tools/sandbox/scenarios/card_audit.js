@@ -8,7 +8,7 @@
   const out = { cards: 0, ok: 0, fallback: 0, waiting: 0, problems: [] };
   const boxes = [...document.querySelectorAll(".shelf .tile .art, .fresh-card .fresh-bg, .hero-slide.on .hero-bg, .kw-art")];
   for (const box of boxes) {
-    if (!vis(box)) continue;
+    if (!vis(box) || box.closest(".more-card")) continue;  // the TV's "All Movies" card is text by design
     out.cards++;
     const card = box.closest(".tile, .fresh-card, .hero-slide, .kw-s, li") || box;
     const imgs = [...box.querySelectorAll("img")].filter((i) => !i.classList.contains("logo-over") && !i.classList.contains("fresh-logo"));

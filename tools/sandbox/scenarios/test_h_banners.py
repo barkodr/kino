@@ -36,7 +36,9 @@ CARD = """([shelf, name]) => {
   const im = c.querySelector('img.art-img');
   const ph = c.querySelector('.ph-art');
   const vis = (el) => { if (!el) return false; const r = el.getBoundingClientRect(), cs = getComputedStyle(el); return r.width > 4 && r.height > 4 && cs.display !== 'none' && cs.visibility !== 'hidden'; };
-  return { img: im ? { src: im.getAttribute('src'), done: im.complete, w: im.naturalWidth, alts: im.dataset.alts || '' } : null,
+  // A TV swaps pictures far from the screen for an empty one (recycle in app.js), that one doesn't count as loaded
+  const real = im && !(im.getAttribute('src') || '').startsWith('data:');
+  return { img: im ? { src: im.getAttribute('src'), done: im.complete && real, w: real ? im.naturalWidth : 0, alts: im.dataset.alts || '' } : null,
            ph: vis(ph), blur: !!c.querySelector('.ph-blur'), text: (ph && ph.textContent) || '' };
 }"""
 
@@ -92,14 +94,16 @@ def test_no_blank_or_broken_card_on_home(sandbox, br, record, screen):
 
 @pytest.mark.parametrize("screen", ["tv", "laptop"])
 def test_failing_slow_and_returning_pictures(fresh_sandbox, br, record, screen):
-    """Paper Harbor's wide pictures fail (503, the host in trouble), Harbor Lights' are slow (4 s). Fallback within a second of the last
-    error, a tile (not an empty box) while slow, and Paper Harbor's banner is back on the next visit once the host works again"""
+    """Night Shift's wide pictures (episode still and banner) fail (503, the host in trouble), Harbor Lights' are slow (4 s). Fallback within a second of the last
+    error, a tile (not an empty box) while slow, and Night Shift's picture is back on the next visit once the host works again"""
     sb = fresh_sandbox
-    sb.control(img={"error": ["tt9900001"], "slow": ["tt9900101"], "seconds": 4, "kinds": ["background", "thumb"]})
+    sb.control(img={"error": ["tt9900103"], "slow": ["tt9900101"], "seconds": 4, "kinds": ["background", "thumb"]})
     with open_screen(sb.url, screen, br=br, name=f"h-fail-{screen}") as s:
         s.page.add_init_script(WATCH)
         s.no_wrapped()
         s.goto("#/home", wait=False)
+        s.page.reload()  # a new page load, so the watcher above is in it from the start
+        s.install_if_gone()
         s.page.wait_for_selector(".shelf .tile", timeout=30000)
         time.sleep(1.0)
         slow = s.js(CARD, ["Continue Watching", "Harbor Lights"])
@@ -108,16 +112,16 @@ def test_failing_slow_and_returning_pictures(fresh_sandbox, br, record, screen):
         end = time.time() + 15
         paper = None
         while time.time() < end:
-            paper = s.js(CARD, ["Continue Watching", "Paper Harbor"])
+            paper = s.js(CARD, ["Continue Watching", "Night Shift"])
             if paper and not paper["img"]:
                 break
             time.sleep(0.3)
         time.sleep(0.5)
-        paper = s.js(CARD, ["Continue Watching", "Paper Harbor"])
+        paper = s.js(CARD, ["Continue Watching", "Night Shift"])
         art = s.js("() => window.__art")
         s.screenshot("failed")
-        mine = [e for e in art["errors"] if "tt9900001" in e["src"]]
-        blur = [b for b in art["blur"] if "Paper Harbor" in b["card"]]
+        mine = [e for e in art["errors"] if "tt9900103" in e["src"]]
+        blur = [b for b in art["blur"] if "Night Shift" in b["card"]]
         record.update(slow=slow, audit_slow=audit_slow, paper=paper, errors=mine, blur=blur)
         # The host works again: the next visit tries the banner first and gets it
         sb.control(img={"error": [], "slow": [], "seconds": 0})
@@ -127,7 +131,7 @@ def test_failing_slow_and_returning_pictures(fresh_sandbox, br, record, screen):
         back = None
         end = time.time() + 10
         while time.time() < end:
-            back = s.js(CARD, ["Continue Watching", "Paper Harbor"])
+            back = s.js(CARD, ["Continue Watching", "Night Shift"])
             if back and back["img"] and back["img"]["done"] and back["img"]["w"] > 0:
                 break
             time.sleep(0.4)
@@ -139,7 +143,7 @@ def test_failing_slow_and_returning_pictures(fresh_sandbox, br, record, screen):
     assert paper["blur"], paper                                         # with the poster blurred on it
     assert mine and blur, (mine, blur)
     assert blur[0]["t"] - mine[-1]["t"] < 1000, (mine[-1], blur[0])
-    assert back and back["img"] and back["img"]["w"] > 0 and "background" in back["img"]["src"] and "tt9900001" in back["img"]["src"], back
+    assert back and back["img"] and back["img"]["w"] > 0 and "tt9900103" in back["img"]["src"], back
 
 
 @pytest.mark.parametrize("screen", SCREENS)
