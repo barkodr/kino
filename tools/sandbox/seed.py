@@ -25,7 +25,6 @@ D = world.VIDEO_SECONDS
 CONTINUE = [
     ("tt9900103:2:4", "series", D - 10, D, 1, 5),  # Night Shift: S2E4 finished, so the card is S2E5 "Next episode"
     ("tt9900101:3:2", "series", 600, D, 0, 10),    # Harbor Lights: S3E2 part way, the card resumes it at 10:00
-    ("tt9900013", "movie", 500, D, 0, 12),         # The Long Voyage: has a banner now, Kino's image cache still says it has none
     ("tt9900001", "movie", 400, D, 0, 15),         # Paper Harbor: film part way, has a background
     ("tt9900104:1:6", "series", D - 10, D, 1, 20), # Coastline: S1E6 (last of season 1) finished, so next is S2E1
     ("tt9900107:1:2", "series", 1200, D, 0, 25),   # The Long Watch: deep into a long episode (20:00)
@@ -33,6 +32,8 @@ CONTINUE = [
     ("tt9900106:1:3", "series", 200, D, 0, 35),    # Static Bloom: show part way, NO background
     ("tt9900102:7:12", "series", D - 10, D, 1, 40),  # Evergreen Street: long running (12 seasons), S7E12 done, next S7E13
     ("tt9900105:3:10", "series", D - 10, D, 1, 45),  # Tracker: S3E10 done. Cinemeta has 3 seasons, the TMDB addon has 4
+    # The Long Voyage: has a banner now, Kino's image cache still says it has none. Last in progress, so the cards above keep their places
+    ("tt9900013", "movie", 500, D, 0, 50),
 ]
 # Earlier episodes that were finished, so the shows look properly under way
 HISTORY = [

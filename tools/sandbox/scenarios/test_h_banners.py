@@ -33,6 +33,8 @@ CARD = """([shelf, name]) => {
   const c = [...sh.querySelectorAll('.tile, .fresh-card')].find((x) => ((x.getAttribute('aria-label') || '') + ' ' + x.textContent).includes(name));
   if (!c) return null;
   c.scrollIntoView({ block: 'center', inline: 'center' });
+  const row = c.closest('.row');
+  if (row) row.scrollLeft = Math.max(0, c.offsetLeft - 40);  // a TV row doesn't follow scrollIntoView sideways
   const im = c.querySelector('img.art-img');
   const ph = c.querySelector('.ph-art');
   const vis = (el) => { if (!el) return false; const r = el.getBoundingClientRect(), cs = getComputedStyle(el); return r.width > 4 && r.height > 4 && cs.display !== 'none' && cs.visibility !== 'hidden'; };

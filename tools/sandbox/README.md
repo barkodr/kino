@@ -53,7 +53,7 @@ Continue Watching, in order:
 | 7 | Evergreen Street S7E13 · Next episode | long running show (12 seasons x 22) |
 | then | Tracker | S3E10 done, last episode Cinemeta knows (the addon has season 4) |
 
-The Long Voyage (tt9900013, film, second card) is the banner case from The Odyssey: the fake metahub has its banner and poster, but Kino's
+The Long Voyage (tt9900013, film, after Evergreen Street, so the card numbers above stay the same) is the banner case from The Odyssey: the fake metahub has its banner and poster, but Kino's
 image cache has an old "no picture" note for both (written before the art existed) and the banner check said missing 2 days ago
 (`seed.py stale_art`). Orbit of Ash is on the Storage Box with no background (Recently Added). Last month has a Kino Wrapped
 (`seed.py wrapped_month`): The Long Voyage first, Northern Static, Orbit of Ash (a stream saved without a poster), Paper Harbor. Open it with
