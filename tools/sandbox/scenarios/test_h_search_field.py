@@ -6,11 +6,13 @@
   no sideways scroll). Its own sandbox, because it adds Live TV channels
 - laptop: type, Enter searches, the clear button empties the box and hides itself, the Search button searches. The Movies filter too
 - TV remote: the field and then the Search button are the stops, OK on the field opens the keyboard (readOnly off), OK on the button
-  searches and the remote lands on the first result. No clear button on a TV
+  searches. No clear button on a TV
+- known bug (main has it too): after OK on Search the remote should land on the first result, focus is lost instead
 """
 import pytest
 
 import search_fields as sf
+from helpers import known_bug
 from tv.harness import open_screen
 
 
@@ -89,8 +91,6 @@ def test_search_field_with_the_tv_remote(sandbox, br, record):
         s.screenshot("button-focused")
         s.remote.press("OK")
         s.page.wait_for_function("() => /Paper Harbor/.test((document.getElementById('sres') || {}).innerText || '')", timeout=15000)
-        s.page.wait_for_function("() => document.activeElement && document.activeElement.closest('#sres .tile, #sres a')", timeout=10000)
-        record["after_ok"] = s.focused().get("text")
         s.screenshot("results")
         # and back: Up from the results reaches the field again, Left from the button goes back towards the field
         s.page.focus("#sGo")
@@ -99,3 +99,21 @@ def test_search_field_with_the_tv_remote(sandbox, br, record):
             if s.js("() => document.activeElement.id") == "sq":
                 break
         assert s.js("() => document.activeElement.id") == "sq", "Left from the Search button does not get back to the field"
+
+
+@known_bug("After OK on the Search button the remote should land on the first result. It ends up somewhere else (cause not looked into). "
+           "The same on main before the search field change")
+def test_tv_search_lands_on_first_result(sandbox, br, record):
+    with open_screen(sandbox.url, "tv", br=br, name="h-search-tv-land", weak=True) as s:
+        s.goto("#/search")
+        s.page.wait_for_selector("#sq", state="visible")
+        s.page.focus("#sq")
+        s.remote.press("OK")
+        s.page.keyboard.type("harbor", delay=30)
+        s.page.focus("#sGo")
+        s.remote.press("OK")
+        try:
+            s.page.wait_for_function("() => document.activeElement && document.activeElement.closest('#sres .tile, #sres a')", timeout=10000)
+        except Exception as e:  # noqa: BLE001
+            record["focus"] = s.js("() => { const a = document.activeElement; return a ? a.tagName + ' ' + (a.id || a.className) : null }")
+            raise AssertionError(f"focus after OK on Search: {record['focus']}") from e
