@@ -953,7 +953,7 @@
   const ICON_TABS = [["icons", "Icons"], ["movies", "Movies & TV"], ["memes", "Memes"], ["logos", "Logos"]];
   const iconBox = (st) => `<div class="ib">
       <div class="ib-tabs" role="tablist">${ICON_TABS.map(([k, l]) => `<button role="tab" data-ibt="${k}" aria-selected="${k === "icons"}">${l}</button>`).join("")}</div>
-      <label class="field ib-q" hidden><span class="sr">Search</span><input id="ibQ" type="search" placeholder="Search" autocomplete="off" spellcheck="false"></label>
+      ${searchField({ form: "ibForm", input: "ibQ", cls: "ib-q", label: "Search for a picture", placeholder: "Search", hidden: true })}
       <div class="icon-grid ib-grid" role="radiogroup" aria-label="Profile icon">${iconGrid(st)}</div></div>`;
   const iconGrid = (st) => AV.map((a, i) => `<button class="icon-pick" role="radio" aria-checked="${!st.image && i === st.icon}" data-i="${i}" aria-label="${a[0]}">${avatar(i, "md")}</button>`).join("");
   function wireIconBox(root, st, changed) {
@@ -984,7 +984,7 @@
       if (tab === "icons") { seq++; grid.innerHTML = iconGrid(st); wirePicks(); } else search();
     }));
     q.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 350); };
-    q.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(timer); search(); } };
+    wireSearch(qBox, () => { clearTimeout(timer); search(); });
     wirePicks();
   }
 
@@ -2001,7 +2001,7 @@
     app.innerHTML = topbar(kind === "movie" ? "movies" : "shows") + `<main class="page">
       <h1 class="large-title">${kind === "movie" ? "Movies" : "TV Shows"}</h1>
       <div class="toolbar">
-        <form class="search" id="qForm" action="#" role="search">${ic("search")}<span class="sr">Filter</span><input id="q" type="search" enterkeyhint="search" placeholder="Search ${noun}s" autocomplete="off" autocapitalize="none" spellcheck="false"><button class="btn primary small search-go" id="qGo" type="submit">Search</button></form>
+        ${searchField({ form: "qForm", input: "q", label: `Search ${noun}s`, placeholder: `Search ${noun}s`, go: "qGo" })}
         <select class="plain" id="sort" aria-label="Sort"><option value="added">Recently Added</option><option value="name">Name</option><option value="year">Newest</option><option value="old">Oldest</option><option value="rating">Rating</option></select>
         ${seasons.length ? `<select class="plain" id="season" aria-label="Season"><option value="">Any Season</option>${seasons.map((s) => `<option value="${esc(s.key)}">${esc(s.name)}${s.now ? " · Now" : ""}</option>`).join("")}</select>` : ""}
         <select class="plain" id="decade" aria-label="Decade"><option value="">Any Year</option>${(first.decades || []).map((d) => `<option value="${d}">${d}s</option>`).join("")}</select>
@@ -2084,6 +2084,7 @@
     }));
     let qt;
     keyboardOnDemand($("#q"));
+    wireSearch($("#qForm"));
     $("#q").addEventListener("input", () => { clearTimeout(qt); qt = setTimeout(() => load(true), 300); });
     // Enter on the keyboard (or OK / play on a TV remote) and the Search button both search straight away and put the keyboard away
     $("#qForm").addEventListener("submit", (e) => {
@@ -2201,9 +2202,7 @@
     const n = ROUTE_N;
     const start = safeDecode(location.hash.split("?q=")[1] || "");
     app.innerHTML = topbar("search") + `<main class="page">
-      <form class="search big" id="sForm" role="search" action="#">${ic("search")}<label class="sr" for="sq">Search</label><input id="sq" type="search" enterkeyhint="search" autocapitalize="none" spellcheck="false" placeholder="Films, shows, actors, directors and more" value="${esc(start)}" autocomplete="off">
-        <button class="mic-btn" id="micBtn" type="button" aria-label="Search by Voice" title="Search by Voice" hidden>${ic("mic")}</button>
-        <button class="btn primary small search-go" id="sGo" type="submit">Search</button></form>
+      ${searchField({ form: "sForm", input: "sq", big: true, placeholder: "Films, shows, actors, directors and more", value: start, go: "sGo", mic: true })}
       <div id="sres"></div></main>`;
     wireTopbar();
     const input = $("#sq");
@@ -2212,6 +2211,7 @@
     const back = wasHere();
     if (!TV && !back) input.focus();
     setupMic(input, () => run());
+    wireSearch($("#sForm"));
     let t, seq = 0, ctl = null;
     const run = async () => {
       const q = input.value.trim();
@@ -2357,6 +2357,36 @@
       opening = true; input.readOnly = false; input.blur(); input.focus(); opening = false;
     }, true);
     input.addEventListener("blur", () => { if (!opening) input.readOnly = true; });
+  }
+
+  // The one search field used everywhere (Search, Movies and TV Shows, Live TV, Fix Match, Downloaded Media, the icon chooser).
+  // A real form with a search input and a Search button with the magnifier inside it on the right. Enter and the button both submit.
+  // On a TV the field and the button are two stops for the remote (OK on the field opens the keyboard, see keyboardOnDemand), and there is
+  // no clear button (the TV keyboard deletes). Elsewhere a clear button shows left of Search once there is text.
+  // o: { form, input, label, placeholder, value, big, cls, go (id of the Search button), mic, hidden }
+  function searchField(o) {
+    return `<form class="sf${o.big ? " big" : ""}${o.cls ? " " + o.cls : ""}"${o.form ? ` id="${o.form}"` : ""} role="search" action="#"${o.hidden ? " hidden" : ""}>
+      <label class="sr" for="${o.input}">${esc(o.label || "Search")}</label>
+      <input class="sf-in" id="${o.input}" type="search" name="q" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+        placeholder="${esc(o.placeholder || "Search")}" value="${esc(o.value || "")}">
+      <span class="sf-btns">${TV ? "" : `<button class="sf-btn sf-x" type="button" aria-label="Clear" title="Clear"${o.value ? "" : " hidden"}>${ic("close")}</button>`}${o.mic ? `<button class="sf-btn mic-btn" id="micBtn" type="button" aria-label="Search by Voice" title="Search by Voice" hidden>${ic("mic")}</button>` : ""}<button class="sf-btn sf-go"${o.go ? ` id="${o.go}"` : ""} type="submit" aria-label="Search" title="Search">${ic("search")}</button></span></form>`;
+  }
+  // Shows the clear button when there is text and makes room for however many buttons show. onSubmit, if given, is what Enter and the
+  // button do (the page's own submit listener does the rest). Call again after showing or hiding a button (the mic)
+  function wireSearch(form, onSubmit) {
+    if (!form) return;
+    const input = $(".sf-in", form), x = $(".sf-x", form);
+    const sync = () => {
+      if (x) x.hidden = !input.value;
+      form.style.setProperty("--sf-n", $$(".sf-btn", form).filter((b) => !b.hidden).length);
+    };
+    if (!form.dataset.wired) {
+      form.dataset.wired = "1";
+      input.addEventListener("input", sync);
+      if (x) x.addEventListener("click", () => { input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); input.focus(); });
+      if (onSubmit) form.addEventListener("submit", (e) => { e.preventDefault(); onSubmit(e); });
+    }
+    sync();
   }
 
   function setupMic(input, onDone) {
@@ -3107,9 +3137,8 @@
   function fixMatch(t) {
     const s = sheet(`<h2>Fix Match</h2><p class="secondary">The file is named <b>${esc(t.guess_name)}</b>. Search for the right film or show. Installed addons with search are included too.</p>
       <div class="toolbar" style="margin:14px 0">
-        <label class="search grow">${ic("search")}<input id="fmq" value="${esc(t.guess_name)}" placeholder="Title"></label>
-        <select class="plain" id="fmk"><option value="movie" ${t.kind === "movie" ? "selected" : ""}>Movie</option><option value="series" ${t.kind === "series" ? "selected" : ""}>TV Show</option></select>
-        <button class="btn secondary small" id="fmGo">Search</button>
+        ${searchField({ form: "fmForm", input: "fmq", cls: "grow", label: "Title to search for", placeholder: "Title", value: t.guess_name, go: "fmGo" })}
+        <select class="plain" id="fmk" aria-label="Movie or TV Show"><option value="movie" ${t.kind === "movie" ? "selected" : ""}>Movie</option><option value="series" ${t.kind === "series" ? "selected" : ""}>TV Show</option></select>
       </div>
       ${t.files.length ? `<label class="fm-ep"><input type="checkbox" class="switch" id="fmEp"> <span><b>This is one episode of a show</b><span class="secondary">For a clip or a file whose name has no season and episode. Pick the show below and say which episode it is.</span></span></label>
         <div class="fm-epbox" id="fmEpBox" hidden>${t.files.length > 1 ? `<select class="plain" id="fmFile" aria-label="Which file">${t.files.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("")}</select>` : ""}
@@ -3146,8 +3175,7 @@
         }));
       } catch (e) { box.innerHTML = `<div class="err-note">${esc(e.message)}</div>`; }
     };
-    $("#fmGo", s.el).onclick = go;
-    $("#fmq", s.el).addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    wireSearch($("#fmForm", s.el), go);
     go();
   }
 
@@ -3355,7 +3383,7 @@
         ${r.groups.length > 1 || r.fav_count ? `<label class="live-sel"><span class="sr">Category</span><select class="plain" id="lvGroup" aria-label="Category"><option value="">All Categories</option>${r.fav_count ? `<option value="__fav" ${st.fav ? "selected" : ""}>★ Favourites</option>` : ""}${r.groups.map((x) => `<option value="${esc(x)}" ${st.group === x && !st.fav ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>` : ""}
       </div>
       ${guide ? `<div id="guide" class="guide"></div>` : `
-      <form class="search live-search" id="lsForm" role="search">${ic("search")}<input id="lsq" type="search" placeholder="Find a channel" value="${esc(st.q)}" autocomplete="off"></form>
+      ${searchField({ form: "lsForm", input: "lsq", cls: "live-search", label: "Find a channel", placeholder: "Find a channel", value: st.q })}
       <div id="favRow"></div>
       <div id="liveRows"></div>
       <section class="section"><h2 class="section-title">${st.fav ? "Favourites" : st.group || st.country ? esc([flag(st.country), st.group].filter(Boolean).join(" ")) : "Channels"} <span class="from" id="chCount">${r.total ? liveCount(r) : ""}</span></h2>
@@ -3389,6 +3417,7 @@
       $("#liveRows").hidden = !!st.q;
     };
     keyboardOnDemand($("#lsq"));
+    wireSearch($("#lsForm"));
     $("#lsq").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => { st.q = e.target.value.trim(); find(); }, 300); });
     $("#lsForm").onsubmit = (e) => { e.preventDefault(); clearTimeout(t); st.q = $("#lsq").value.trim(); find(); };
     // More channels as you scroll down
@@ -4223,7 +4252,7 @@
       <button class="round-btn sm" data-mmdel="${f.id}" aria-label="Delete ${esc(f.title)}" title="Delete">${ic("trash")}</button></div>`;
     const selSize = () => st.rows.filter((f) => st.sel.has(f.id)).reduce((a, f) => a + f.size, 0);
     function drawFiles() {
-      body.innerHTML = `<div class="ip-form"><input id="mmQ" type="search" autocomplete="off" placeholder="Search" value="${esc(st.q)}" aria-label="Search downloaded media">
+      body.innerHTML = `<div class="ip-form">${searchField({ form: "mmForm", input: "mmQ", cls: "grow", label: "Search downloaded media", placeholder: "Search", value: st.q })}
         <select class="plain" id="mmSort" aria-label="Sort by"><option value="size" ${st.sort === "size" ? "selected" : ""}>Biggest First</option><option value="new" ${st.sort === "new" ? "selected" : ""}>Newest First</option><option value="name" ${st.sort === "name" ? "selected" : ""}>Name</option></select></div>
         <div class="mm-list">${st.rows.map(row).join("") || `<p class="secondary sr-empty">${st.q ? "Nothing matches that." : "Nothing on the Storage Box."}</p>`}</div>
         ${st.next != null ? `<div class="actions"><button class="btn secondary small" id="mmMore">Show More</button></div>` : ""}
@@ -4232,6 +4261,7 @@
              <div class="actions end"><button class="btn secondary small" id="mmNo">Cancel</button><button class="btn danger-solid small" id="mmYes" ${st.busy ? "disabled" : ""}>${st.busy ? "Deleting" : "Delete"}</button></div>`
           : `<div class="actions end">${st.sel.size ? `<button class="btn danger-solid small" id="mmDelSel">${ic("trash")} Delete ${st.sel.size} Selected (${bytes(selSize())})</button>` : ""}<button class="btn secondary small" data-close>Close</button></div>`}</div>`;
       $("#mmQ", body).oninput = (e) => { clearTimeout(st.qt); st.qt = setTimeout(() => { st.q = e.target.value; load(true, true); }, 300); };
+      wireSearch($("#mmForm", body), () => { clearTimeout(st.qt); st.q = $("#mmQ", body).value; load(true, true); });
       $("#mmSort", body).onchange = (e) => { st.sort = e.target.value; load(true); };
       $$("[data-mmsel]", body).forEach((c) => (c.onchange = () => { c.checked ? st.sel.add(c.dataset.mmsel) : st.sel.delete(c.dataset.mmsel); st.confirm = false; drawFiles(); }));
       $$("[data-mmdel]", body).forEach((b) => (b.onclick = () => { st.sel = new Set([b.dataset.mmdel]); st.confirm = true; drawFiles(); const y = $("#mmYes", body); if (y) y.scrollIntoView({ block: "nearest" }); }));
