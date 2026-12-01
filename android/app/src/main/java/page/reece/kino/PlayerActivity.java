@@ -1196,7 +1196,12 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     @Override
     public void onBandwidth(long bps) {
         if (bps > 0) lastData = System.currentTimeMillis();
-        if (loading && bps > 0) note((started ? "" : "Direct play  ·  ") + String.format(Locale.ROOT, "%.1f Mbps", bps / 1e6));
+        if (loading && bps > 0) {
+            // What is really going on: the speed, and how much is ready to play (it starts at 2.5 s ready)
+            double ready = eng == null ? 0 : Math.max(0, eng.buffered() - eng.pos()) / 1000.0;
+            String mode = hls ? ("transcode".equals(decision) ? "Converted  ·  " : "") : "Direct play  ·  ";
+            note((started ? "" : mode) + String.format(Locale.ROOT, "%.1f Mbps", bps / 1e6) + (ready >= 0.5 ? String.format(Locale.ROOT, "  ·  %.0f s ready", ready) : ""));
+        }
     }
 
     @Override
