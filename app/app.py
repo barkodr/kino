@@ -3361,13 +3361,17 @@ def own_rows(p, summ, wm):
     the two rows. /api/home/mine gives the two rows alone, so the page can bring them up to date in place"""
     shelves = []
     mine, fresh = mylist_items(p, summ, wm)
+    cont = continue_list(summ, wm, p["id"])
+    shown = cont + fresh
+    # The same episode never twice at the top of Home (docs/new-episodes.md): already started, it stays in Continue Watching where it resumes and
+    # the New Episodes card goes; not started, the New Episodes card stays and the Continue Watching "Next episode" card for it goes
+    key = lambda c: (c.get("id"), c.get("season"), c.get("episode"))
+    resuming = {key(c) for c in cont if c.get("pos")}
+    fresh = [f for f in fresh if key(f) not in resuming]
+    same = {key(f) for f in fresh}
+    cont = [c for c in cont if not (not c.get("pos") and key(c) in same)]
     if fresh:
         shelves.append({"id": "fresh", "title": "New Episodes in My List", "style": "fresh", "items": fresh})
-    cont = continue_list(summ, wm, p["id"])
-    # A show with a New Episodes card doesn't get a Continue Watching "Next episode" card for that same episode as well (one resuming part way stays)
-    same = {(f["id"], f["season"], f["episode"]) for f in fresh}
-    shown = cont + fresh
-    cont = [c for c in cont if not (c.get("next_episode") and not c.get("pos") and (c.get("id"), c.get("season"), c.get("episode")) in same)]
     # One row: what is part way through first (with its progress bar), then everything else played lately (finished films, shows to pick the next episode of)
     # A title goes by its library id and its imdb id, so one in Continue Watching isnt repeated further along under the other (a film from the
     # addons was: its card and a played lately card for the same film)

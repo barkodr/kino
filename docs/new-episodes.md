@@ -37,7 +37,7 @@ Other rules kept from before:
 
 - The card is new until it is seen: opening the show's page marks it seen (`mylist.checked`), a file that came after that is new again.
 - The card only shows for `NEW_EPISODE_CARD_DAYS` (30) after the episode aired.
-- The same episode is not shown twice at the top of Home: when a show has a New Episodes card, its Continue Watching "Next episode" card for that same episode is left out. A card that resumes an episode part way through stays.
+- The same episode is not shown twice at the top of Home. Started part way: the Continue Watching card (it resumes) stays and the New Episodes card goes. Not started: the New Episodes card stays and the Continue Watching "Next episode" card for that same episode goes.
 
 ## Settings (environment)
 
