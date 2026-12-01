@@ -2855,6 +2855,11 @@ def stream_file(st):
     return None
 
 
+def cont_hidden(pid):
+    """What this profile took out of Continue Watching: title key -> when"""
+    return {r["key"]: r["at"] for r in db().q("SELECT key, at FROM cont_hidden WHERE profile_id = ?", (pid,))} if pid else {}
+
+
 def continue_list(summ, wm, pid=None):
     """Whats part way through, newest first, one card per show. A show only ever gets the episode your on: the one played last (by when, not the
     highest number, so going back to an older episode shows that one) or when that one is finished the next one after it. Library episodes and
@@ -2864,7 +2869,7 @@ def continue_list(summ, wm, pid=None):
     by_id = {s["id"]: s for s in summ}
     lib_meta = lib_by_meta_id(summ)
     # Things someone removed from Continue Watching stay gone until they watch them again
-    hidden = {r["key"]: r["at"] for r in db().q("SELECT key, at FROM cont_hidden WHERE profile_id = ?", (pid,))} if pid else {}
+    hidden = cont_hidden(pid)
     addons = None
     sp_cache = {}
     for r in rows:
@@ -2980,11 +2985,13 @@ def stream_prog(pid, show, cache):
     return cache[show]
 
 
-def recent_list(summ, wm, skip, limit=20):
+def recent_list(summ, wm, skip, limit=20, hidden=None):
     """Everything this profile played lately, newest first, one tile per title (a show once, whichever episode it was). Finished things count too, unlike
     Continue Watching, so a show can be opened from here to pick the next episode. Titles that are already in Continue Watching (skip) aren't repeated,
-    a show counts as the same one whether it was played from the Library or the addons"""
+    a show counts as the same one whether it was played from the Library or the addons. Something taken out of Continue Watching (hidden) stays out
+    of here too until it is played again, it used to come straight back as a played lately card in the same row"""
     out, seen = [], set(skip)
+    hidden = hidden or {}
     by_id = {s["id"]: s for s in summ}
     lib_meta = lib_by_meta_id(summ)
     for r in sorted(wm.values(), key=lambda r: r["updated"], reverse=True):
@@ -3001,6 +3008,8 @@ def recent_list(summ, wm, skip, limit=20):
             if keys & seen:
                 continue
             seen |= keys
+            if max((hidden.get(k, 0) for k in keys), default=0) >= r["updated"]:
+                continue
             se = stream_se(st)
             if lib:
                 out.append({**lib, "last": r["updated"], "season": se[0], "episode": se[1]})
@@ -3013,10 +3022,12 @@ def recent_list(summ, wm, skip, limit=20):
             sm = f and by_id.get(f["title_id"])
             if not t or not sm:
                 continue
-            keys = {t["id"], sm["imdb"]} if sm["kind"] == "series" and sm.get("imdb") else {t["id"]}
+            keys = {t["id"], sm["imdb"]} if sm.get("imdb") else {t["id"]}
             if keys & seen:
                 continue
             seen |= keys
+            if max((hidden.get(k, 0) for k in keys), default=0) >= r["updated"]:
+                continue
             out.append({**sm, "last": r["updated"], "season": f["season"], "episode": f["episode"]})
         if len(out) >= limit:
             break
@@ -3236,22 +3247,13 @@ async def home(request: Request, p=Depends(current_profile)):
         s["score"] = rec_score(s, weights, now) + interest_boost(s, ints)
     by_score = sorted(pool, key=lambda s: s["score"], reverse=True)
 
-    cont = continue_list(summ, wm, p["id"])
+    mine, cont, shelves = own_rows(p, summ, wm)
     # The hero is only ever featured titles, never a big Continue Watching slide for whatever was watched last (Home looked like a different
     # page every time). Things your part way through are left out of it too, they are in the Continue Watching row right below.
     # What fits the profile best when theres something to go on, otherwise the top of the catalogs, films and shows taking turns
     busy = {k for c in cont for k in (c.get("id"), c.get("imdb")) if k}
     hero_pool = [s for s in (by_score if has_signal else mix_kinds(pool)) if s["background"] and not s["watched"] and s["imdb"] not in busy]
     hero = hero_pool[:20]  # more than the 5 shown, the ones without a banner come out further down
-    shelves = []
-    mine, fresh = mylist_items(p, summ, wm)
-    if fresh:
-        shelves.append({"id": "fresh", "title": "New Episodes in My List", "style": "fresh", "items": fresh})
-    # One row: what is part way through first (with its progress bar), then everything else played lately (finished films, shows to pick the next episode of)
-    # Shows go by their library id and their imdb id, so one in Continue Watching isnt repeated further along under the other
-    played = recent_list(summ, wm, {k for c in cont for k in (c.get("id"), c.get("imdb") if c.get("kind") == "series" else None) if k})
-    if cont or played:
-        shelves.append({"id": "continue", "title": f"Continue Watching for {p['name']}", "style": "continue", "items": cont + [{**r, "recent": True} for r in played]})
     if has_signal:
         picks = [s for s in by_score if not s["watched"]][:13]
         # Every few picks is something well rated from outside what they usually watch, so there's always room for
@@ -3351,7 +3353,33 @@ async def home(request: Request, p=Depends(current_profile)):
     if not hero:
         hero = [s for s in lib_score if s.get("background") and s["matched"] and not s["watched"]][:5]
     return {"hero": hero, "shelves": shelves, "empty": not summ and not hero and not any(sh["items"] or sh.get("pending") for sh in shelves), "storage": storage_state() if admin_user(request) else None, "scanning": LIB["scanning"], "error": LIB["error"],
-            "mounted": box_mounted()}
+            "mounted": box_mounted(), "refreshing": bool(SERIES_REFRESHING)}
+
+
+def own_rows(p, summ, wm):
+    """The profile's own rows at the top of Home: New Episodes in My List and Continue Watching. Returns My List, the Continue Watching cards and
+    the two rows. /api/home/mine gives the two rows alone, so the page can bring them up to date in place"""
+    shelves = []
+    mine, fresh = mylist_items(p, summ, wm)
+    if fresh:
+        shelves.append({"id": "fresh", "title": "New Episodes in My List", "style": "fresh", "items": fresh})
+    cont = continue_list(summ, wm, p["id"])
+    # One row: what is part way through first (with its progress bar), then everything else played lately (finished films, shows to pick the next episode of)
+    # A title goes by its library id and its imdb id, so one in Continue Watching isnt repeated further along under the other (a film from the
+    # addons was: its card and a played lately card for the same film)
+    played = recent_list(summ, wm, {k for c in cont for k in (c.get("id"), c.get("imdb")) if k}, hidden=cont_hidden(p["id"]))
+    if cont or played:
+        shelves.append({"id": "continue", "title": f"Continue Watching for {p['name']}", "style": "continue", "items": cont + [{**r, "recent": True} for r in played]})
+    return mine, cont, shelves
+
+
+@app.get("/api/home/mine")
+async def home_mine(p=Depends(current_profile)):
+    """Only New Episodes and Continue Watching, for the page to update those rows in place: after taking a card out, after a show's episode list
+    was asked again in the background (refreshing), and now and then while Home stays open (a new episode on the Storage Box)"""
+    summ, wm, _ = all_summaries(p["id"])
+    _, _, shelves = own_rows(p, summ, wm)
+    return {"shelves": shelves, "refreshing": bool(SERIES_REFRESHING)}
 
 
 def mix_kinds(items):
@@ -6825,6 +6853,7 @@ async def meta_lookup(kind, mid, full=False):
 # marked upcoming, and no source can take away a season another one has
 SERIES_META_SECS = hours_env("SERIES_META_HOURS", 6, 1, 72) * 3600
 SERIES_REFRESH_AT = {}  # show id -> when it was last asked again from Continue Watching
+SERIES_REFRESHING = set()  # shows being asked again right now, Home says so and the page fetches its own rows again once they are done
 EP_FIELDS = ("name", "overview", "thumbnail", "released")
 
 
@@ -6925,18 +6954,23 @@ def refresh_series_soon(t, show):
     SERIES_REFRESH_AT[k] = time.time()
 
     async def go():
-        if t:
-            await refresh_lib_series(t)
-        elif show:
-            m, _ = cached_meta(f"ext:series:{show}")
-            if m and m.get("id"):
-                m["merged_at"] = 0
-                meta_put(f"ext:series:{show}", m)
-            await meta_lookup("series", show, full=True)
+        try:
+            if t:
+                await refresh_lib_series(t)
+            elif show:
+                m, _ = cached_meta(f"ext:series:{show}")
+                if m and m.get("id"):
+                    m["merged_at"] = 0
+                    meta_put(f"ext:series:{show}", m)
+                await meta_lookup("series", show, full=True)
+        finally:
+            SERIES_REFRESHING.discard(k)
     try:
-        asyncio.get_running_loop().create_task(go())
+        loop = asyncio.get_running_loop()
     except RuntimeError:
-        pass
+        return
+    SERIES_REFRESHING.add(k)
+    loop.create_task(go())
 
 
 def same_title(a, b):
