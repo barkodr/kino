@@ -119,8 +119,18 @@ After, TorBox taking 45 s:
 6. **A quick second handover was dropped**: `playNative` ignored any open within 2.5 s of the last one, even when that player had already
    closed (a source that failed at once and the next one). The page had stopped its watchdog at the handover, so its loading screen stayed for good.
 
-The "sandbox in use for 15 minutes" variant: see the PR report. The runs below did not need 15 minutes of use to show it; it is the second
-path (4), reached from a card with more than one source, with the page let go on a 2 GB device.
+7. **The page was let go after the player had already closed**: on a 2 GB TV `parkSoon()` loads `about:blank` 1.5 s after the player opens.
+   When the player closed inside those 1.5 s (Back on its loading screen, a source that failed at once) the page went blank afterwards and
+   nothing brought it back: a black screen with no words. Seen on the emulator (Back 1.3 s after OK: the page's focus was on the body of
+   `about:blank`, the recording's last frame was black, mean brightness 0). Now it only lets the page go while the player is still open.
+8. **The monthly Kino Wrapped offer came up over the loading screen** (it loads after Home, and Play was pressed meanwhile). It took the remote,
+   and Back closed the offer instead of cancelling the start. It now checks again that no player is up before it shows.
+
+The "sandbox in use for 15 minutes" variant (black, then Home at about 23 s, no message) was not reproduced as such in these runs: 15 plays
+in a row (ten-in-a-row plus the cases before it) all started, so leaked sessions, the device limit (`PROFILE_DEVICES`, only for the converted
+stream) or memory did not show. What the code and the runs do show is how it can happen on a 2 GB device: the player gives up at 20 s (1), it
+closes with `sourceFailed`, the page has been let go and loads again, and the result ends in `splashOff()` with only a toast (4), or the page
+goes blank after a quick close (7). All three are fixed.
 
 ## Compatibility
 
@@ -135,3 +145,29 @@ path (4), reached from a card with more than one source, with the page let go on
 
 `tools/sandbox/play_matrix.sh` runs `start_matrix.py` in the browser and on the emulator and prints the table. The same cases run as pytest
 scenarios in `scenarios/test_g_start.py`. See tools/sandbox/README.md.
+
+Results, 1 Dec 2026. Before: the code before this change (main at 1377b8d plus the sandbox), app 5.2. After: this branch, app 5.3. Seconds are
+from the press of OK to the first frame. The emulator is the `gtv` AVD (2 GB, so the page is let go while the player is open). For the old
+app on the emulator the outcome was read from the screen recording (it logs nothing), with a 70 s cap.
+
+| Case | Browser before | Browser after | Emulator before (app 5.2) | Emulator after (app 5.3) |
+|---|---|---|---|---|
+| instant | plays 5.8 s, words: `... Connecting to the source` | plays 2.8 s | (harness: the press did not register) | plays 4.2 s |
+| slow 12 s | plays 19.4 s, 4 lines incl. `Still waiting ...` | plays 15.4 s | plays, then `This source keeps buffering` box | plays 16.6 s |
+| slow 20 s (resume) | plays 23.4 s | plays 22.0 s | **`This won't play here (it took too long to start)` over the video** | plays 23.1 s |
+| slow 20 s (next episode) | plays 28.0 s | plays 25.2 s | **the same error box** | plays 24.6 s |
+| slow 45 s | **message `This copy won't play here ... taking too long`** | plays 49.6 s | **`Direct play · buffering` on black at 85 s** | plays 49.9 s |
+| fail once | plays 4.2 s | plays 3.6 s | (not run) | plays 4.3 s |
+| 429 twice | plays 10.8 s | plays 6.9 s | plays | plays 8.5 s |
+| never ready | message, 5 lines of `That source didn't work ...` | message `This didn't start` with Try Again, Back | **`Direct play · buffering`, no message at 85 s** | message `This didn't start`, Try Again, Back |
+| deep resume 20:00 | plays 9.3 s | plays 3.1 s | (not run) | plays 3.6 s |
+| S1 to S2 from Continue Watching | plays 5.6 s | plays 3.1 s | (not run) | plays 3.3 s |
+| long list, S7E13 | plays 13.7 s | plays 12.3 s | (not run) | plays 12.2 s |
+| double OK | plays, **`Finding S2, E5` twice (a second start)** | plays 10.1 s, one start | plays, `Finding` twice | plays 11.1 s, one start |
+| Back while Finding | ok | ok, focus on the card | (not run) | ok, focus on the card |
+| Back while Getting the file ready | ok | ok, focus on the card | (not run) | ok, focus on the card |
+| Back while Starting | (no Starting step) | ok, focus on the card | (no Starting step) | ok, focus on the card (before the fix of cause 7: black page) |
+| 10 plays in a row | **1 of 10 did not play** (Coastline, not looked into) | 10 of 10 | (not run) | 10 of 10 |
+
+Every after case: the words are only the three steps, in order, the native player's lines start with the page's, no black screen without
+words for more than 2 s (screen recording, 2 frames a second), and the picture moves at the end.

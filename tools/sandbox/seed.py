@@ -74,7 +74,8 @@ def main():
         sid = "s" + k.short_id(f"{kind}:{vid}:{url}")[:15]
         t = world.find(vid.split(":")[0])
         label = " ".join(str(x).strip() for x in (st.get("name"), st.get("title")) if x)
-        d.q("INSERT OR REPLACE INTO streams VALUES (?,?,?,?,?,?,?,?,?,?)",
+        # Named columns: the app adds columns to this table over time (headers came with the addon proxy headers)
+        d.q("INSERT OR REPLACE INTO streams (id, url, kind, video_id, name, label, addon, poster, year, added) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (sid, url, kind, vid, t[1], label[:200], "Torrentio", world.POSTER.format(id=t[0]), str(t[2]), now - ago * 60))
         k.put_watch(pid, sid, pos, dur, watched, now=now - ago * 60)
     print(json.dumps({"ok": True, "streams": len(CONTINUE + HISTORY)}))
