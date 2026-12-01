@@ -527,7 +527,7 @@
         <span class="side-pill" id="sidePill" aria-hidden="true"></span>
         <nav class="side-nav" aria-label="Sections">${main.map(([k, l, i]) => item(k, l, i, k === "live" && !isAdmin() ? `<span class="side-badge soon"><span class="txt">Soon</span></span>` : "")).join("")}</nav>
         <div class="side-group ${open ? "open" : ""}" id="sideGroup">
-          <button class="side-head" id="sideHead" aria-expanded="${open}"><span class="side-lbl">Settings</span>${ic("chevron")}</button>
+          <button class="side-head" id="sideHead" aria-expanded="${open}" aria-label="Settings"><span class="side-lbl">Settings</span>${ic("chevron")}</button>
           <div class="side-sub"><div class="side-sub-in">${group.map(([k, l, i]) => item(k, l, i, k === "admin" ? `<span class="side-badge" id="syncChip"><span class="dot"></span><span class="txt"></span></span>` : "")).join("")}</div></div>
         </div>
       </div>
@@ -617,6 +617,16 @@
     // Tapping anywhere else closes the profile menu again, there's no mouse leaving on a touch screen
     if (!window.__sideOut) { window.__sideOut = true; document.addEventListener("click", (e) => { const sd = $("#side"), mm = $("#avatarMenu"); if (sd && mm && !mm.hidden && !sd.contains(e.target)) { mm.hidden = true; sd.classList.remove("pinned"); } }); }
     $$(".mi", m).forEach((x) => x.addEventListener("click", () => { m.hidden = true; side.classList.remove("pinned"); }));
+    // Escape closes the profile menu from a keyboard, like the other menus do (on a tv the back button already did)
+    if (!TV && !window.__sideEsc) {
+      window.__sideEsc = true;
+      document.addEventListener("keydown", (e) => {
+        const mm = $("#avatarMenu");
+        if (e.key !== "Escape" || !mm || mm.hidden) return;
+        mm.hidden = true; $("#side").classList.remove("pinned");
+        const ab = $("#avatarBtn"); if (ab) ab.focus();
+      });
+    }
     wireThemePicker(m);
     const ai = $("#adminIn"); if (ai) ai.onclick = () => adminLogin(() => route());
     const ao = $("#adminOut"); if (ao) ao.onclick = async () => { await api("/api/admin/logout", {}); ME.admin = null; toast("Signed out of admin"); route(); };
@@ -774,7 +784,8 @@
     const jp = $("#jointProfile"); if (jp) jp.onclick = () => jointSheet(r);
     const mb = $("#manageBtn"); if (mb) mb.onclick = () => pageProfiles(true);
     const dm = $("#doneManage"); if (dm) dm.onclick = () => pageProfiles(false);
-    const first = $(".who-tile"); if (first) first.focus();
+    // A ring on the first profile helps a remote or a keyboard. On a touch screen it looked like that profile was already picked
+    const first = $(".who-tile"); if (first && (TV || !matchMedia("(pointer: coarse)").matches)) first.focus();
     fitWho();
   }
 
@@ -1431,7 +1442,7 @@
     const heroes = h.hero;
     app.innerHTML = topbar("home") + `
       ${!h.mounted ? `<div class="banner" role="status">The Storage Box isn't connected right now, it's being reconnected automatically.</div>` : ""}
-      ${h.storage && h.storage.warn && isAdmin() ? `<a class="banner warn" href="#/server" role="status">${ic("info")} The Storage Box is ${Math.round(h.storage.pct)}% full, ${bytes(h.storage.free)} left. <b>Review what to clear</b></a>` : ""}
+      ${h.storage && h.storage.warn && isAdmin() ? `<a class="banner warn" href="#/server" aria-live="polite">${ic("info")} The Storage Box is ${Math.round(h.storage.pct)}% full, ${bytes(h.storage.free)} left. <b>Review what to clear</b></a>` : ""}
       <section class="hero" id="hero" aria-roledescription="carousel" aria-label="Featured">
         ${heroes.map((t, i) => heroSlide(t, i)).join("")}
         ${heroes.length > 1 ? `<div class="hero-dots glass" role="tablist">${heroes.map((t, i) => `<button role="tab" aria-selected="${i === 0}" aria-label="Show ${esc(t.name)}" data-dot="${i}"><i></i></button>`).join("")}</div>` : ""}
@@ -2207,10 +2218,10 @@
           ${t.is_admin ? `<button class="round-btn sm" data-delfile="${f.id}" aria-label="Delete this version" title="Delete this version">${ic("trash")}</button>` : ""}</div>`).join("")}</div></section>` : ""}
         ${t.cast?.length ? `<section class="section"><h2 class="section-title">Cast</h2><div class="cast">${t.cast.map((c) => `<a href="#/person/${encodeURIComponent(c)}">${esc(c)}</a>`).join("")}</div></section>` : ""}
         <section class="section"><div class="facts">
-          ${t.director ? `<div><h4>Director</h4><p>${[].concat(t.director).map((d) => `<a class="plain-link" href="#/person/${encodeURIComponent(d)}">${esc(d)}</a>`).join(", ")}</p></div>` : ""}
-          <div><h4>In Your Library</h4><p>${t.files.length} file${t.files.length === 1 ? "" : "s"}, ${bytes(t.size)}</p></div>
-          ${t.genres?.length ? `<div><h4>Genres</h4><p>${esc(t.genres.join(", "))}</p></div>` : ""}
-          ${!t.matched ? `<div><h4>Info</h4><p>Couldn't find this title on Cinemeta, so its shown with the file name.${t.is_admin ? " Use Fix match to pick the right one." : ""}</p></div>` : ""}
+          ${t.director ? `<div><h3>Director</h3><p>${[].concat(t.director).map((d) => `<a class="plain-link" href="#/person/${encodeURIComponent(d)}">${esc(d)}</a>`).join(", ")}</p></div>` : ""}
+          <div><h3>In Your Library</h3><p>${t.files.length} file${t.files.length === 1 ? "" : "s"}, ${bytes(t.size)}</p></div>
+          ${t.genres?.length ? `<div><h3>Genres</h3><p>${esc(t.genres.join(", "))}</p></div>` : ""}
+          ${!t.matched ? `<div><h3>Info</h3><p>Couldn't find this title on Cinemeta, so it's shown with the file name.${t.is_admin ? " Use Fix match to pick the right one." : ""}</p></div>` : ""}
         </div></section>
       </main>`;
     wireTopbar();
@@ -2374,9 +2385,9 @@
           <div class="episodes" id="eps"></div></section>` : ""}
         ${t.cast?.length ? `<section class="section"><h2 class="section-title">Cast</h2><div class="cast">${t.cast.map((c) => `<a href="#/person/${encodeURIComponent(c)}">${esc(c)}</a>`).join("")}</div></section>` : ""}
         <section class="section"><div class="facts">
-          ${t.director ? `<div><h4>Director</h4><p>${[].concat(t.director).map((d) => `<a class="plain-link" href="#/person/${encodeURIComponent(d)}">${esc(d)}</a>`).join(", ")}</p></div>` : ""}
-          ${t.genres?.length ? `<div><h4>Genres</h4><p>${esc(t.genres.join(", "))}</p></div>` : ""}
-          ${kind === "series" && t.seasons ? `<div><h4>Seasons</h4><p>${t.seasons} season${t.seasons === 1 ? "" : "s"}, ${t.episodes} episodes</p></div>` : ""}
+          ${t.director ? `<div><h3>Director</h3><p>${[].concat(t.director).map((d) => `<a class="plain-link" href="#/person/${encodeURIComponent(d)}">${esc(d)}</a>`).join(", ")}</p></div>` : ""}
+          ${t.genres?.length ? `<div><h3>Genres</h3><p>${esc(t.genres.join(", "))}</p></div>` : ""}
+          ${kind === "series" && t.seasons ? `<div><h3>Seasons</h3><p>${t.seasons} season${t.seasons === 1 ? "" : "s"}, ${t.episodes} episodes</p></div>` : ""}
         </div></section>
       </main>`;
     wireTopbar();
@@ -2439,7 +2450,7 @@
       </section>
       <main class="page under-hero" style="padding-top:12px">
         ${list.length ? `<section class="section" style="margin-top:0"><h2 class="section-title">Videos <span class="from">${list.length}</span></h2><div class="episodes vid-list" id="eps"></div></section>` : ""}
-        ${t.genres?.length ? `<section class="section"><div class="facts"><div><h4>Tags</h4><p>${esc(t.genres.join(", "))}</p></div></div></section>` : ""}
+        ${t.genres?.length ? `<section class="section"><div class="facts"><div><h3>Tags</h3><p>${esc(t.genres.join(", "))}</p></div></div></section>` : ""}
       </main>`;
     wireTopbar();
     if (t.single) return drawStreams(kind, t.single, t);
@@ -4170,12 +4181,13 @@
         : last.result === "error" ? "The last sync failed" : last.result === "stopped" ? "The last sync was stopped" : "Waiting for the next sync") : "No sync has run yet";
       line = last ? `${last.message ? last.message + ". " : ""}Finished ${ago(last.finished)}.` : "";
     }
-    const post = s.poster ? `<img src="${img(s.poster, 0, 342)}" alt="" data-fallback="hide">` : `<div class="ph" style="--h:${hue(headline)}"></div>`;
+    // With nothing downloading and no poster, an empty coloured box sat next to "No sync has run yet", so it is left out
+    const post = s.poster ? `<img src="${img(s.poster, 0, 342)}" alt="" data-fallback="hide">` : running ? `<div class="ph" style="--h:${hue(headline)}"></div>` : "";
 
     b.innerHTML = `<div class="cards">
       <section class="card now-card span-12">
         ${c && c.background ? `<div class="bgblur" style="background-image:url(&quot;${esc(img(c.background, 0, 640))}&quot;)"></div>` : ""}
-        <div class="post">${post}</div>
+        ${post ? `<div class="post">${post}</div>` : ""}
         <div style="min-width:0">
           <div class="state-line ${ss.cls}"><span class="dot"></span>${running ? (c ? "Downloading" : "Running") : s.paused ? "Paused" : ss.cls === "error" ? "Needs attention" : "Idle"}</div>
           <div class="now-title">${esc(headline)}</div>
