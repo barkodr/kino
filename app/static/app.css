@@ -2102,8 +2102,17 @@ body.tv #heroMute, body.tv #trSnd, body.tv .tile-snd { display: none !important;
 .dl-ep-body { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 1 1 150px; }
 .dl-ep-body b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-group-acts { justify-content: flex-end; }
-#dlSeason { margin-left: 10px; }
-@media (max-width: 560px) { .dl-head { grid-template-columns: 54px 1fr 20px; gap: 12px; } #dlSeason { margin: 10px 0 0; } }
+/* The season row: the dropdown and Download season sit side by side and are always the same height (--ctl-h). 44px on touch screens and tvs */
+.seasons { --ctl-h: 40px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+@media (hover: none) and (pointer: coarse) { .seasons { --ctl-h: 44px; } }
+body.tv .seasons { --ctl-h: 44px; }
+.seasons .season-pick { display: flex; margin: 0; }
+.seasons #seasonPick, .seasons #seasonPickBtn, .seasons #dlSeason {
+  box-sizing: border-box; height: var(--ctl-h); min-height: var(--ctl-h); margin: 0; font-size: 16px; line-height: 1.2; font-weight: 600; vertical-align: middle;
+}
+.seasons .dl-why { font-size: 14px; color: var(--label-2); line-height: 1.2; }
+.ep-none { margin: 0; padding: 4px 0 12px; font-size: 15px; }
+@media (max-width: 560px) { .dl-head { grid-template-columns: 54px 1fr 20px; gap: 12px; } }
 
 /* Landscape phones with a notch or island: nothing sits under it on the right either */
 body.with-side .page { padding-right: max(var(--gutter), env(safe-area-inset-right)); }
