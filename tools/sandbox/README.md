@@ -78,6 +78,13 @@ curl 127.0.0.1:7100/_control | python3 -m json.tool | less
 |---|---|---|
 | `torbox` | `instant`, `slow` (`seconds`), `fail_once` (first requestdl fails, `fails` to change), `rate_limited` (429 with `Retry-After: seconds`, `fails: N` then works, 0 = always), `never_ready` (not cached, resolve redirects to a `downloading_v2.mp4` placeholder) | applies to the Torrentio resolve step and `/requestdl`. `only: [ids or hashes]` limits it |
 | `torrentio`, `tmdb`, `cinemeta` | `normal`, `slow` (`seconds`), `error` (500), `empty` | `only: [ids]` limits it |
+| `dl` | `video` (serve this file from the videos folder instead), `kbps` (cap per connection), `close_after_kb` (each answer stops there), `max_conns` (more at once get 429) | TorBox's download server: slow links, dropped connections, codec test files |
+
+### Codec matrix (sound but no picture)
+
+`scenarios/test_h_codecs.py` plays H.264, H.264 High 10, HEVC Main 10, HEVC HDR10, AV1, VP9, MPEG-2 and an mp4 with its index at the end in
+the web player and fails on more than 5 s of sound over a black picture. `android/codec_matrix.py` plays the same files in the real app on
+the emulator (Kino player, or `--engine android` for the Android player). See docs/playback-video.md.
 
 Kino remembers a source's redirect for 10 minutes and the list of sources for 5, so a behaviour change only shows on a title not played yet in that run. Scenarios use a fresh sandbox per playback case.
 

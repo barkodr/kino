@@ -4882,7 +4882,7 @@
   }
 
   // When and why videos stopped to load, from the players and the server, so a "it keeps buffering" can be looked up
-  const PLOG_NAMES = { handoff: "Next episode", start: "Slow start", stall: "Stopped to load", seek_wait: "Wait after skipping", slow_piece: "Slow piece", hls_error: "Player error", hls_restart: "Stream restarted", error: "Error", hls_start: "Converting started", ffmpeg_died: "Converting stopped", slow_storage: "Storage Box slow" };
+  const PLOG_NAMES = { handoff: "Next episode", start: "Slow start", stall: "Stopped to load", seek_wait: "Wait after skipping", slow_piece: "Slow piece", hls_error: "Player error", hls_restart: "Stream restarted", error: "Error", hls_start: "Converting started", ffmpeg_died: "Converting stopped", slow_storage: "Storage Box slow", play_info: "Played", no_picture: "No picture" };
   async function drawPlayLog() {
     const r = await api("/api/admin/playlog").catch(() => null);
     const box = $("#playLog");
@@ -4892,9 +4892,17 @@
     const sumLine = Object.entries(sum).map(([k, v]) => `${esc(k)}: ${v.n} ${v.n === 1 ? "stop" : "stops"}, ${Math.round(v.s)} s`).join("<br>");
     // Starts are logged every time, only slow ones (over 5 seconds) are worth showing
     // Moving on to the next episode logs every step, only the ones where something went wrong show here
-    const items = r.items.filter((x) => !((x.kind === "start" || x.kind === "hls_start") && (x.secs || 0) < 5)
+    // A play that went well (direct, first picture quickly, nothing dropped) isn't a problem: Played shows only when it was converted, slow or rough
+    const fine = (x) => { const d = x.data || {}; return x.kind === "play_info" && d.mode === "direct" && (d.first_frame == null || d.first_frame < 8) && !(d.dropped > 30) && !d.retries; };
+    const items = r.items.filter((x) => !((x.kind === "start" || x.kind === "hls_start") && (x.secs || 0) < 5) && !fine(x)
       && !(x.kind === "handoff" && ["chain_start", "lookup_ok", "native_open"].includes((x.data || {}).stage))).slice(0, 25);
-    const detail = (x) => { const d = x.data || {}; return [x.platform, x.profile, d.mode === "hls" ? "converted" : d.mode === "direct" ? "direct play" : "", d.ahead != null ? `${d.ahead} s ready` : "", d.pos != null ? `at ${clock(d.pos)}` : "", d.details, d.code ? `answer ${d.code}` : "", d.error, d.mb ? `${d.mb} MB` : "", d.stage, d.why, d.app ? `app ${d.app}` : ""].filter(Boolean).map(String).join(" · "); };
+    const MODE = { hls: "converted", direct: "direct play", copy: "picture copied", transcode: "picture converted" };
+    const PLAYER = { android: "Android player", web: "web player", exo: "Kino player" };
+    // The video and what was done with it (Played and No picture come from the players and the converter), so "sound but no picture" can be read here
+    const detail = (x) => { const d = x.data || {}; return [x.platform, x.profile, PLAYER[d.engine] || "", MODE[d.mode] || "", d.codec, d.format && d.format !== d.codec ? `decoder sees ${d.format}` : "", d.decoder,
+      d.first_frame != null ? `first picture ${d.first_frame} s` : "", d.dropped ? `${d.dropped} dropped` : "", d.retries ? `${d.retries} reconnects` : "", d.ahead != null ? `${d.ahead} s ready` : "",
+      d.pos != null ? `at ${clock(d.pos)}` : "", d.details, d.code ? `answer ${d.code}` : "", d.error, d.mb ? `${d.mb} MB` : "", d.stage, d.why,
+      d.caps && String(d.caps).length > 12 ? `decodes: ${d.caps}` : "", d.app ? `app ${d.app}` : ""].filter(Boolean).map(String).join(" · "); };
     box.innerHTML = `<section class="card backups"><h2 class="set-title">Playback Problems</h2>
       <p class="secondary set-hint">When videos stopped to load, started slowly or broke off, from the players and from the server. Kept for 2 weeks.</p>
       <p class="set-hint">${sumLine ? `<b>Last 24 hours</b><br>${sumLine}` : "No stops to load in the last 24 hours."}${r.top.length ? `<br>Most stops: ${r.top.map((x) => `${esc(x.name || "?")} (${x.n}, ${Math.round(x.s || 0)} s)`).join(", ")}` : ""}</p>
@@ -5086,6 +5094,55 @@
     const t = types[codec];
     if (!t) return true;
     return (MS && MS.isTypeSupported && MS.isTypeSupported(t)) || pl.v.canPlayType(t) !== "";
+  }
+
+  // What this screen's video decoders can do, as the server's parse_caps reads it: the tallest picture per codec (and its 10 bit profile), 0 for
+  // none. The app (5.4) asks Android itself (KinoAndroid.videoCaps), a browser is asked through MediaSource with the exact profile, so a TV
+  // whose web video says yes to HEVC but not to HEVC Main 10 gets that file converted instead of playing its sound over black. Kept per device
+  const CAPS_KEY = "kino-caps-v1";
+  let CAPS = null;
+  function deviceCaps() {
+    if (CAPS) return CAPS;
+    try { if (window.KinoAndroid && typeof window.KinoAndroid.videoCaps === "function") { CAPS = JSON.parse(window.KinoAndroid.videoCaps()); return CAPS; } } catch (_) {}
+    try { const k = JSON.parse(localStorage.getItem(CAPS_KEY) || "null"); if (k && Date.now() - k.at < 7 * 86400000 && k.ua === navigator.userAgent) { CAPS = k.caps; return CAPS; } } catch (_) {}
+    const MS = window.ManagedMediaSource || window.MediaSource;
+    const ok = (t) => { try { return !!((MS && MS.isTypeSupported && MS.isTypeSupported(t)) || pl.v.canPlayType(t) !== ""); } catch (_) { return false; } };
+    const h = (t) => (ok(t) ? 1080 : 0);
+    CAPS = {
+      v: 1, src: "web", avc: h('video/mp4; codecs="avc1.640028"'), avc10: h('video/mp4; codecs="avc1.6E0028"'),
+      hevc: h('video/mp4; codecs="hvc1.1.6.L120.90"'), hevc10: h('video/mp4; codecs="hvc1.2.4.L120.90"'),
+      av1: h('video/mp4; codecs="av01.0.08M.08"'), av110: h('video/mp4; codecs="av01.0.08M.10"'),
+      vp9: h('video/mp4; codecs="vp09.00.40.08"'), vp910: h('video/mp4; codecs="vp09.02.40.10"'), mpeg2: 0, dv: ok('video/mp4; codecs="dvh1.08.06"') ? 1 : 0,
+      hdr: window.matchMedia && matchMedia("(dynamic-range: high)").matches ? 1 : 0,
+    };
+    // 4K where the browser says it decodes it smoothly (MediaCapabilities), else 1080p at most. Ready for the next play
+    const big = { avc: "avc1.640033", hevc: "hvc1.1.6.L153.90", hevc10: "hvc1.2.4.L153.90", av1: "av01.0.12M.08", av110: "av01.0.12M.10", vp9: "vp09.00.51.08", vp910: "vp09.02.51.10" };
+    const caps = CAPS;
+    if (navigator.mediaCapabilities && navigator.mediaCapabilities.decodingInfo) {
+      Promise.all(Object.entries(big).filter(([k]) => caps[k]).map(([k, c]) => navigator.mediaCapabilities.decodingInfo({ type: "media-source", video: { contentType: `video/mp4; codecs="${c}"`, width: 3840, height: 2160, bitrate: 20e6, framerate: 24 } })
+        .then((r) => { if (r.supported && r.smooth) caps[k] = 2160; }).catch(() => {})))
+        .then(() => { try { localStorage.setItem(CAPS_KEY, JSON.stringify({ at: Date.now(), ua: navigator.userAgent, caps })); } catch (_) {} });
+    }
+    return CAPS;
+  }
+  // The same rules as the server's video_playable: can this screen show this video (a probe of it) as it is
+  function videoOk(v) {
+    if (!v || !v.codec) return true;
+    const c = deviceCaps(), key = { h264: "avc", hevc: "hevc", av1: "av1", vp9: "vp9", mpeg2video: "mpeg2" }[v.codec];
+    if (!key) return codecOk(v.codec);
+    let bits = v.bits || (/\b10\b/.test(String(v.profile || "")) ? 10 : 8);
+    if (v.dovi && !c.dv) { if (v.dv_profile === 5) return false; bits = Math.max(bits, 10); }
+    const have = c[bits > 8 ? key + "10" : key] || 0;
+    return have > 0 && (!v.height || v.height <= have + 16);
+  }
+  // Titles (by codec and size) that showed no picture on this device: they go straight to the converted picture next time
+  const VT_KEY = "kino-vt-v1";
+  const vtPrint = (v) => (v && v.codec ? [v.codec, v.profile || "", v.bits || "", v.height || "", v.transfer || "", v.dv_profile || ""].join("|") : "");
+  function vtNeeded(info) {
+    try { const l = JSON.parse(localStorage.getItem(VT_KEY) || "[]"); return l.includes(info.id) || (!!vtPrint(info.video) && l.includes(vtPrint(info.video))); } catch (_) { return false; }
+  }
+  function vtRemember(info) {
+    try { const l = JSON.parse(localStorage.getItem(VT_KEY) || "[]").filter((x) => x !== info.id && x !== vtPrint(info.video)); l.push(info.id); if (vtPrint(info.video)) l.push(vtPrint(info.video)); localStorage.setItem(VT_KEY, JSON.stringify(l.slice(-60))); } catch (_) {}
   }
 
   function showMsg(title, text, actions = "") {
@@ -5468,7 +5525,7 @@
     }, 5000);
     window.KinoAndroid.playNative(JSON.stringify({
       loader, startBudget: budget,
-      isStream: !!info.stream, torbox: !!(info.stream && !info.src), moreSources: moreSources(fid),
+      isStream: !!info.stream, torbox: !!(info.stream && !info.src), moreSources: moreSources(fid), canConvert: !!info.convert,
       art, video: info.video || {}, credits: info.credits || 0, autoplay: prefs.autoplay !== false, loadStats: prefs.load_stats !== false,
       subSize: prefs.sub_size || "m", titleId: info.title_id || (t && t.id) || null,
       next: n ? { id: n.id || null, video_id: n.video_id || null, name: n.name ? nice(n.name) : null, season: n.season ?? null, episode: n.episode ?? null, thumbnail: n.thumbnail || null } : null,
@@ -5477,7 +5534,8 @@
       audioN, audioChosen: audioN !== info.default_audio, audioLang: langCode(prefs.audio_lang), subLang: langCode(prefs.sub_lang), subs,
       checkFake: !!(info.stream && (info.kind === "movie" || info.kind === "series")), expect: info.expect || 0, autoNextSource: !!prefs.auto_next_source,
       intro: info.intro, autoSkip: !!prefs.skip_intro, stillMins: Number(prefs.still_watching) || 0, dovi: !!(info.video && info.video.dovi),
-      forceHls: !!(info.video && info.video.codec && !["h264", "hevc", "av1", "vp9", "mpeg4", "mpeg2video", "vp8"].includes(info.video.codec)),
+      forceHls: !!(info.video && info.video.codec && (!["h264", "hevc", "av1", "vp9", "mpeg4", "mpeg2video", "vp8"].includes(info.video.codec)
+        || (info.video.codec === "h264" && (info.video.bits > 8 || /\b10\b/.test(info.video.profile || ""))) || (info.video.dovi && info.video.dv_profile === 5))),
     }));
     return true;
   }
@@ -5750,6 +5808,7 @@
     pl.cookieless = false;
     pl.info = info; pl.cues = null; pl.subId = null; pl.upNextShown = false; pl.introSkipped = false; pl.fakeAsked = false; pl.greenChecked = false; pl.frameAt = 0;
     pl.playedAt = 0; pl.stalls = []; pl.bufStart = 0; pl.lastSeek = 0; pl.stallAskedAt = 0; pl.sameRetries = 0; pl.hlsRestarts = []; pl.ad = 0; pl.openAt = Date.now(); pl.startLogged = false;
+    pl.vtTried = false; pl.decision = ""; pl.decisionWhy = ""; pl.firstFrameAt = 0; pl.infoLogged = false;
     pl.title = opts.title || null;
     const prefs = info.prefs || {};
     subLook(prefs);
@@ -5769,6 +5828,14 @@
         const p = await prepareSource(fid, my);
         if (p === false || my !== PLAY_N || pl.info !== info) return;
         if (p) { closePlayer(true, true); prepFailed(fid, opts.from, p); return; }
+      }
+      // A source whose picture this screen can't show (known from an earlier look, or it showed no picture here before): the server converts it
+      if (info.convert && (!videoOk(info.video) || vtNeeded(info))) {
+        await startHls(opts.from != null ? opts.from : info.resume || 0, { vt: true });
+        pl.evStarted = false; pl.subUserSet = false;
+        pl.saveT = setInterval(saveProgress, 10000);
+        wakeUi();
+        return;
       }
       pl.mode = "direct";
       loadPhase(3, "Starting");
@@ -5795,6 +5862,12 @@
           pl.v.src = info.src;
           pl.v.addEventListener("loadedmetadata", () => { if (pl.info !== info || my !== PLAY_N) return; if (at0) pl.v.currentTime = at0; }, { once: true });
           pl.v.play().catch(() => {});
+          return;
+        }
+        // A picture this browser can't decode (3) or a file it can't read (4): the server converts it, once, if it can
+        if ((code === 3 || code === 4) && info.convert && !pl.vtTried) {
+          plog("no_picture", null, { why: `media error ${code}`, mode: "direct", codec: info.vdesc || "" });
+          startHls(pl.v.currentTime || (opts.from || 0), { vt: true });
           return;
         }
         // Online sources often stall on the first try, one more go before saying it won't play
@@ -5850,20 +5923,17 @@
     const dlBtn = info.download ? `<a class="btn secondary small" href="${esc(info.download)}&save=1">${ic("download")} Download</a>
       <button class="btn secondary small" id="copyLink">${ic("link")} Copy link for VLC</button>` : "";
 
-    if (info.direct && codecOk(vcodec) && pl.audio === info.default_audio) {
+    if (info.direct && codecOk(vcodec) && videoOk(info.video) && !vtNeeded(info) && pl.audio === info.default_audio) {
       pl.mode = "direct";
       loadPhase(3, "Starting");
       loadNote(["Direct play", vcodec && vcodec.toUpperCase(), ...(info.badges || [])].filter(Boolean).join(" · "));
       pl.v.src = `/api/stream/${fid}/direct`;
       pl.v.addEventListener("loadedmetadata", () => { if (pl.info !== info || my !== PLAY_N) return; if (start) pl.v.currentTime = start; }, { once: true });
       pl.v.play().catch(() => {});
-    } else if (!codecOk(vcodec)) {
-      loadHide();
-      showMsg("This browser can't play this video", `It uses ${String(vcodec).toUpperCase()} video. Safari or Chrome on a Mac usually can, or you can download it and use VLC.`, dlBtn);
-      wireCopy(info);
-      return;
     } else {
-      await startHls(start);
+      // The server copies the picture when this screen decodes it, and converts it (8 bit H.264) when it doesn't. A browser that can't decode the
+      // video at all used to get "This browser can't play this video", the server converts it now
+      await startHls(start, { vt: vtNeeded(info) });
     }
     pl.v.playbackRate = pl.rate;
     const pickSub = () => {
@@ -5894,9 +5964,13 @@
     };
   }
 
-  async function startHls(t) {
+  // o.vt: convert the picture whatever the server would pick (it showed no picture when copied or played directly). Remembered for the rest of
+  // this play, so a restart after a pause or a seek converts it again
+  async function startHls(t, o = {}) {
     // Moving on to another source closes this one first, anything still on its way here from the old one has nothing to start
     if (!pl.info) return;
+    if (o.vt) pl.vtTried = true;
+    const vt = !!pl.vtTried;
     const my = PLAY_N;
     // Every call gets its own number, if a newer one starts while this waits for the server this one stands down
     const mine = pl.hlsSeq = (pl.hlsSeq || 0) + 1;
@@ -5909,9 +5983,14 @@
     const vc = pl.info.video || {};
     loadPhase(3, "Starting");
     const au = (pl.info.audio || []).find((x) => x.n === pl.audio);
-    loadNote([vc.codec && !["h264", "hevc", "av1", "vp9"].includes(vc.codec) ? "converting the video for this screen" : "", au && au.label, vc.dovi ? "Dolby Vision to HDR" : "", t > 1 ? `from ${clock(t)}` : ""].filter(Boolean).join(" · "));
+    const conv = vt || (vc.codec && (!["h264", "hevc", "av1", "vp9"].includes(vc.codec) || !videoOk(vc)));
+    loadNote([o.vt ? "Switching to a compatible stream" : "", conv ? "converting the video for this screen" : "", au && au.label, vc.dovi && !conv ? "Dolby Vision to HDR" : "", t > 1 ? `from ${clock(t)}` : ""].filter(Boolean).join(" · "));
     try {
-      r = await api(`/api/${pl.cookieless ? "cast" : "play"}/${pl.info.id}`, { t, audio: pl.audio, hevc: pl.cookieless ? false : codecOk("hevc"), ad: pl.ad || 0 });
+      const body = { t, audio: pl.audio, hevc: pl.cookieless ? false : codecOk("hevc"), ad: pl.ad || 0 };
+      if (!pl.cookieless) body.caps = deviceCaps();
+      if (vt) body.vt = true;
+      r = await api(`/api/${pl.cookieless ? "cast" : "play"}/${pl.info.id}`, body);
+      pl.decision = r.decision || (vt ? "transcode" : "copy"); pl.decisionWhy = r.why || "";
       if (pl.cookieless) r.url = location.origin + r.url;  // for AirPlay, a link that works without this page's login
     } catch (e) {
       if (my !== PLAY_N || !pl.info || mine !== pl.hlsSeq) return;
@@ -6617,6 +6696,33 @@
     pl.advT = t;
   });
   v.addEventListener("progress", drawTime);
+  // What happened with this play, once, five seconds into it: the file's video, direct or copied or converted (and why), frames shown and
+  // dropped, how long to the first picture. Goes to the Playback Problems card. With ?debug=1 (once per device, ?debug=0 ends it) a small box
+  // on the player shows the same, live
+  const DEBUG = (() => { try { const q = new URLSearchParams(location.search).get("debug"); if (q != null) localStorage.setItem("kino-debug", q === "1" ? "1" : "0"); return localStorage.getItem("kino-debug") === "1"; } catch (_) { return false; } })();
+  function webPlayInfo() {
+    const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null, info = pl.info || {};
+    return { engine: "web", mode: pl.mode === "hls" ? pl.decision || "copy" : pl.mode, why: pl.decisionWhy || undefined, codec: info.vdesc || (info.video && info.video.codec) || "",
+      size: `${v.videoWidth}x${v.videoHeight}`, frames: q ? q.totalVideoFrames : null, dropped: q ? q.droppedVideoFrames : null,
+      first_frame: pl.firstFrameAt && pl.openAt ? Math.round((pl.firstFrameAt - pl.openAt) / 100) / 10 : null, caps: (deviceCaps() || {}).src || "", app: ANDROID ? window.KinoAndroid.version() : undefined };
+  }
+  v.addEventListener("playing", () => {
+    if (!pl.info || pl.info.live) return;
+    if (!pl.firstFrameAt) {
+      pl.firstFrameAt = Date.now();
+      if (typeof v.requestVideoFrameCallback === "function") v.requestVideoFrameCallback(() => { pl.firstFrameAt = Date.now(); });
+    }
+    const id = pl.info.id;
+    setTimeout(() => { if (!pl.info || pl.info.id !== id || pl.infoLogged || pl.el.hidden) return; pl.infoLogged = true; plog("play_info", pl.firstFrameAt && pl.openAt ? (pl.firstFrameAt - pl.openAt) / 1000 : null, webPlayInfo()); }, 5000);
+  });
+  if (DEBUG) {
+    const box = document.createElement("pre");
+    box.className = "pl-debug";
+    box.style.cssText = "position:absolute;top:8px;left:8px;z-index:9;margin:0;padding:6px 8px;font:12px/1.35 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,0.6);border-radius:6px;pointer-events:none;max-width:60vw;white-space:pre-wrap";
+    pl.el.appendChild(box);
+    setInterval(() => { if (pl.el.hidden || !pl.info) { box.textContent = ""; return; } const d = webPlayInfo(); box.textContent = Object.entries(d).filter(([, x]) => x != null && x !== "").map(([k, x]) => `${k}: ${x}`).join("\n"); }, 1000);
+    window.kinoDebugPlay = (fid, o) => playFile(fid, o || {});
+  }
   v.addEventListener("waiting", () => { if (!LOAD.on) spinner(true); if (!pl.bufStart) { pl.bufStart = Date.now(); pl.bufAhead = aheadNow(); } });
   v.addEventListener("playing", () => {
     // For the playback log: how long it took to start, and every stop to load with how much was ready when it happened
@@ -6654,14 +6760,27 @@
   // Sound but no picture: some TVs' web video plays the audio of a film and shows one frozen frame. Six seconds into a film the page looks at how many
   // pictures were really shown, and if there were none (or next to none) it hands the film over to the app's own player, from the same spot. Not for a
   // film that was sent to the web player on purpose (the app's player had failed on it), so it can't bounce back and forth
+  // A picture this screen can't decode while the sound plays (HEVC 10 bit, Dolby Vision 5, AV1 on an older TV): four seconds of sound with no
+  // picture size or no frames shown, and the server converts the picture instead (8 bit H.264), with one line on the loading screen. This title
+  // (and others like it) go straight to the converted picture on this device after that
   v.addEventListener("playing", () => {
     clearTimeout(pl.picT);
-    if (!nativeOk() || !pl.info || pl.info.live || pl.mode === "live" || (pl.opts && pl.opts.web) || pl.switchedNative === pl.info.id) return;
+    if (!pl.info || pl.info.live || pl.mode === "live" || pl.info.offline) return;
     const id = pl.info.id;
     pl.picT = setTimeout(() => {
       if (pl.el.hidden || v.paused || !pl.info || pl.info.id !== id) return;
       const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null, frames = q ? q.totalVideoFrames : -1;
-      if (v.currentTime < 3 || !(v.videoWidth === 0 || frames === 0 || (frames > 0 && frames < 3))) return;
+      if (v.currentTime < 2 || !(v.videoWidth === 0 || frames === 0 || (frames > 0 && frames < 3))) return;
+      const info = pl.info, canConv = !pl.vtTried && !pl.cookieless && (!info.stream || info.convert || !info.src);
+      plog("no_picture", null, { why: `no picture after 4 s (${v.videoWidth}x${v.videoHeight}, ${frames} frames)`, mode: pl.mode === "hls" ? pl.decision || "copy" : "direct", codec: info.vdesc || (info.video && info.video.codec) || "" });
+      if (canConv) {
+        vtRemember(info);
+        const tt = pl.title;
+        loadShow(tt ? { background: tt.background, logo: tt.logo } : info.art, tt ? tt.name : info.show || info.name);
+        startHls(pos(), { vt: true });
+        return;
+      }
+      if (!nativeOk() || (pl.opts && pl.opts.web) || pl.switchedNative === id) return;
       pl.switchedNative = id;
       const at = pos(), o = { ...(pl.opts || {}), from: at, web: false };
       toast("No picture in the web player, switching to the Kino Player", 5000);

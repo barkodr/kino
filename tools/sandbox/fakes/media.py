@@ -47,6 +47,44 @@ def make_video(out, secs, label, tmp):
     png.unlink(missing_ok=True)
 
 
+# The codec matrix: small (320x180, 40 s) videos in the formats that gave "sound but no picture" on TVs. name: (ffmpeg video args, container)
+CODECS = {
+    "h264": (["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"], "mp4"),
+    "h264_hi10": (["-c:v", "libx264", "-preset", "ultrafast", "-profile:v", "high10", "-pix_fmt", "yuv420p10le"], "mp4"),
+    "hevc": (["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-x265-params", "log-level=error"], "mp4"),
+    "hevc10": (["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-x265-params", "log-level=error"], "mp4"),
+    "hevc_hdr10": (["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-color_primaries", "bt2020", "-color_trc", "smpte2084",
+                    "-colorspace", "bt2020nc", "-x265-params", "log-level=error:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"], "mp4"),
+    "av1": (["-c:v", "libsvtav1", "-preset", "12", "-pix_fmt", "yuv420p"], "mp4"),
+    "vp9": (["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k"], "mp4"),
+    "hevc10_mkv": (["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error"], "mkv"),
+    "mpeg2": (["-c:v", "mpeg2video", "-b:v", "1M"], "mkv"),
+    "h264_moov_end": (["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"], "mp4-noflag"),
+}
+
+
+def make_codec_videos(folder, names=None, secs=40):
+    """The codec matrix videos in folder (skips ones already there, and encoders this ffmpeg lacks). Returns {name: path}"""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    encs = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    out = {}
+    for name, (vargs, cont) in CODECS.items():
+        if names and name not in names:
+            continue
+        enc = vargs[vargs.index("-c:v") + 1]
+        if f" {enc} " not in encs:
+            continue
+        ext = "mkv" if cont == "mkv" else "mp4"
+        p = folder / f"{name}.{ext}"
+        if not p.exists() or p.stat().st_size == 0:
+            mov = [] if cont != "mp4" else ["-movflags", "+faststart"]
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size=320x180:rate=15:duration={secs}", "-f", "lavfi",
+                            "-i", f"sine=frequency=440:sample_rate=48000:duration={secs}", *vargs, "-c:a", "aac", "-b:a", "48k", *mov, str(p)], check=True)
+        out[name] = p
+    return out
+
+
 def ensure_videos(folder):
     """Makes every test video in folder (skips ones already there). Returns folder"""
     if not shutil.which("ffmpeg"):
