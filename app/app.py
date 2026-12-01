@@ -3510,10 +3510,11 @@ def drop_lib_dupes(out):
     return [s_ for s_ in out if not s_.get("imdb") or best[(s_.get("kind"), s_["imdb"])] is s_]
 
 
-async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, src="", sort="added", q=""):
+async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, src="", sort="added", q="", season=""):
     """Movies or TV Shows: the addon catalogs (Cinemeta first) in there own order, a page at a time with the filters applied. The Library used
     to come first, now it is only listed when asked for (src=lib), a title the Library has shows in its place in the catalog. Catalogs that can
-    filter by genre are asked for that genre, so a genre keeps going past the first page. Titles with no banner are left out (keep_banners)"""
+    filter by genre are asked for that genre, so a genre keeps going past the first page. Titles with no banner are left out (keep_banners).
+    A season (see season_pool) is its own list, with the same filters and sorts on top"""
     yr = lambda t: int(str(t.get("releaseInfo") or t.get("year") or "")[:4]) if str(t.get("releaseInfo") or t.get("year") or "")[:4].isdigit() else 0
     rating = lambda t: float(t["rating"]) if str(t.get("rating") or "").replace(".", "", 1).isdigit() else 0.0
     qn = norm(q)
@@ -3537,6 +3538,18 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
     key = keys.get(sort, keys["added"])
     summ, _, _ = all_summaries(p["id"])
     have = lib_by_meta_id(summ)
+    if season:
+        if src == "lib":
+            # The Library's titles for the season: on the hand picked list, or fitting by their own words
+            ids = {i for i, _, _ in SEASON_TITLES[season]}
+            found = sorted((s for s in summ if s["kind"] == kind and keep(s) and (s.get("imdb") in ids or season_fits(season, s))), key=key)
+        else:
+            found = [{**t, "watched": bool((have.get(t["imdb"]) or {}).get("watched"))} for t in await season_pool(season, kind)
+                     if keep(t) and not (p.get("kids") and not kids_ok(t["genres"], t["imdb"]))]
+            if sort != "added":
+                found.sort(key=key)  # added keeps the season's own order: hand picked first, then the best rated
+        items = found[skip:skip + limit]
+        return {"items": items, "next": skip + len(items) if len(found) > skip + limit and items else None, "library": len(found) if src == "lib" else None}
     lib = [s for s in summ if s["kind"] == kind and keep(s)] if src == "lib" else []
     lib.sort(key=key)
     ext, done = [], True
@@ -3609,11 +3622,14 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
 
 @app.get("/api/browse")
 async def browse(kind: str, skip: int = 0, genres: str = "", decade: int = 0, minr: float = 0, src: str = "", sort: str = "added", q: str = "",
-                 p=Depends(current_profile)):
+                 season: str = "", p=Depends(current_profile)):
     if kind not in ("movie", "series"):
         raise HTTPException(400, "Unknown type")
+    season = season.strip().lower()
+    if season and season not in SEASON_TITLES:
+        raise HTTPException(400, "Unknown season")
     gl = [g for g in genres.split(",") if g][:4]
-    r = await browse_list(p, kind, max(0, skip), 60, gl, decade, minr, src, sort, q)
+    r = await browse_list(p, kind, max(0, skip), 60, gl, decade, minr, src, sort, q, season)
     if skip == 0:
         # Every genre the library or a catalog knows about, most common in the library first
         summ, _, _ = all_summaries(p["id"])
@@ -3629,6 +3645,7 @@ async def browse(kind: str, skip: int = 0, genres: str = "", decade: int = 0, mi
         r["genres"] = sorted(opts, key=lambda g: (-counts.get(g, 0), g))
         r["decades"] = sorted({(int(str(s.get("releaseInfo") or "")[:4]) // 10) * 10 for s in summ if str(s.get("releaseInfo") or "")[:4].isdigit()} | set(range(1920, 2030, 10)), reverse=True)
         r["has_ext"] = any(c.get("type") == kind for _, c in home_catalogs())
+        r["seasons"] = await season_options(kind, bool(p.get("kids")), season)
     return r
 
 
@@ -3917,10 +3934,10 @@ async def uk_items(rid, summ, kids, skip, take):
     return items
 
 
-# ---- seasonal row on Home
-# Around Halloween, Christmas, Valentine's Day and Easter Home gets a row of the popular films and shows for it. What the library has comes first
-# (the well known ones in list order, then anything else that fits by its name, description or genre), then the rest of the list from the addons.
-# HOME_SEASON in kino.env can force one (christmas, halloween, valentines, easter) or turn the row off (off)
+# ---- seasons: the seasonal row on Home and the Season filter on Movies and TV Shows
+# Around Halloween, Christmas, Valentine's Day and Easter Home gets a row of the popular films and shows for it, the list below in its own order.
+# HOME_SEASON in kino.env can force one (christmas, halloween, valentines, easter) or turn the row off (off). That is only the Home row: the
+# Season filter always has every season and marks the one it is by the date. Each id here was checked against Cinemeta
 SEASON_TITLES = {
     "christmas": [
         ("tt0319343", "m", "Elf"),
@@ -3978,6 +3995,15 @@ SEASON_TITLES = {
         ("tt3530002", "m", "The Night Before"),
         ("tt1711525", "m", "Office Christmas Party"),
         ("tt1242447", "m", "Nativity!"),
+        ("tt0762121", "m", "The Nativity Story"),
+        ("tt14849194", "m", "The Holdovers"),
+        ("tt2402927", "m", "Carol"),
+        ("tt10069398", "s", "Home for Christmas"),
+        ("tt1758589", "s", "Dash & Lily"),
+        ("tt17047510", "s", "The Santa Clauses"),
+        ("tt10160804", "s", "Hawkeye"),
+        ("tt9770286", "s", "Merry Happy Whatever"),
+        ("tt15340790", "s", "Christmas Flow"),
     ],
     "halloween": [
         ("tt0077651", "m", "Halloween"),
@@ -4020,7 +4046,7 @@ SEASON_TITLES = {
         ("tt0087363", "m", "Gremlins"),
         ("tt0365748", "m", "Shaun of the Dead"),
         ("tt1156398", "m", "Zombieland"),
-        ("tt1468737", "m", "Stranger Things"),
+        ("tt4574334", "s", "Stranger Things"),
         ("tt13443470", "s", "Wednesday"),
         ("tt1051904", "m", "Goosebumps"),
         ("tt0107688", "m", "The Nightmare Before Christmas"),
@@ -4041,6 +4067,27 @@ SEASON_TITLES = {
         ("tt4263482", "m", "The Witch"),
         ("tt6857112", "m", "Us"),
         ("tt10954984", "m", "Nope"),
+        ("tt1844624", "s", "American Horror Story"),
+        ("tt6763664", "s", "The Haunting of Hill House"),
+        ("tt10970552", "s", "The Haunting of Bly Manor"),
+        ("tt0111987", "s", "Goosebumps"),
+        ("tt0103352", "s", "Are You Afraid of the Dark?"),
+        ("tt0118276", "s", "Buffy the Vampire Slayer"),
+        ("tt7908628", "s", "What We Do in the Shadows"),
+        ("tt0460681", "s", "Supernatural"),
+        ("tt1520211", "s", "The Walking Dead"),
+        ("tt7569592", "s", "Chilling Adventures of Sabrina"),
+        ("tt10574558", "s", "Midnight Mass"),
+        ("tt4189022", "s", "Ash vs Evil Dead"),
+        ("tt2628232", "s", "Penny Dreadful"),
+        ("tt0096708", "s", "Tales from the Crypt"),
+        ("tt0052520", "s", "The Twilight Zone"),
+        ("tt4145384", "s", "Scream Queens"),
+        ("tt0057729", "s", "The Addams Family"),
+        ("tt0057773", "s", "The Munsters"),
+        ("tt15567174", "s", "The Fall of the House of Usher"),
+        ("tt3960394", "s", "Interview with the Vampire"),
+        ("tt6517102", "s", "Castlevania"),
     ],
     "valentines": [
         ("tt0332280", "m", "The Notebook"),
@@ -4082,11 +4129,32 @@ SEASON_TITLES = {
         ("tt0251127", "m", "How to Lose a Guy in 10 Days"),
         ("tt0109831", "m", "Four Weddings and a Funeral"),
         ("tt1041829", "m", "The Proposal"),
+        ("tt8740790", "s", "Bridgerton"),
+        ("tt9059760", "s", "Normal People"),
+        ("tt3006802", "s", "Outlander"),
+        ("tt8962124", "s", "Emily in Paris"),
+        ("tt9077530", "s", "Virgin River"),
+        ("tt10638036", "s", "Heartstopper"),
+        ("tt8543390", "s", "Modern Love"),
+        ("tt0112130", "s", "Pride and Prejudice"),
+        ("tt10850932", "s", "Crash Landing on You"),
+        ("tt16283804", "s", "One Day"),
+        ("tt3566726", "s", "Jane the Virgin"),
+        ("tt0159206", "s", "Sex and the City"),
+        ("tt1758589", "s", "Dash & Lily"),
+        ("tt14490706", "s", "XO, Kitty"),
+        ("tt4061080", "s", "Love"),
+        ("tt4051832", "s", "Lovesick"),
+        ("tt10801368", "s", "Starstruck"),
     ],
     "easter": [
         ("tt1411704", "m", "Hop"),
         ("tt1446192", "m", "Rise of the Guardians"),
         ("tt5117670", "m", "Peter Rabbit"),
+        ("tt8376234", "m", "Peter Rabbit 2: The Runaway"),
+        ("tt0040308", "m", "Easter Parade"),
+        ("tt11952606", "m", "Easter Sunday"),
+        ("tt0335345", "m", "The Passion of the Christ"),
         ("tt0049833", "m", "The Ten Commandments"),
         ("tt0120630", "m", "Chicken Run"),
         ("tt0367594", "m", "Charlie and the Chocolate Factory"),
@@ -4114,17 +4182,59 @@ SEASON_TITLES = {
         ("tt0227538", "m", "Spy Kids"),
         ("tt0106965", "m", "Free Willy"),
         ("tt0117008", "m", "Matilda"),
+        ("tt3231054", "m", "Risen"),
+        ("tt0052618", "m", "Ben-Hur"),
+        ("tt0046247", "m", "The Robe"),
+        ("tt0055047", "m", "King of Kings"),
+        ("tt0059245", "m", "The Greatest Story Ever Told"),
+        ("tt3210686", "m", "Son of God"),
+        ("tt0249577", "m", "Here Comes Peter Cottontail"),
+        ("tt0079470", "m", "Monty Python's Life of Brian"),
+        ("tt5622316", "s", "The Chosen"),
+        ("tt0075520", "s", "Jesus of Nazareth"),
+        ("tt2245988", "s", "The Bible"),
+        ("tt4074084", "s", "A.D. The Bible Continues"),
     ],
 }
 SEASON_NAMES = {"christmas": "Christmas Time", "halloween": "Halloween Nights", "valentines": "Valentine's Day", "easter": "Easter"}
-SEASON_WORDS = {
-    "christmas": re.compile(r"\b(christmas|xmas|santa|krampus|grinch|reindeer|noel)\b", re.I),
-    "halloween": re.compile(r"\b(halloween|haunted|haunting|witch|witches|vampire|ghost|ghosts)\b", re.I),
-    "valentines": re.compile(r"\bvalentines?\b", re.I),
-    "easter": re.compile(r"\b(easter|bunny)\b", re.I),
-}
-SEASON_GENRES = {"halloween": {"horror"}}
+SEASON_LABELS = {"christmas": "Christmas", "halloween": "Halloween", "valentines": "Valentine's Day", "easter": "Easter"}  # the filter's words
+SEASON_KEYS = tuple(SEASON_TITLES)
 SEASON = {"key": None, "t": 0.0, "busy": False, "ext": []}
+
+# ---- the Season filter on Movies and TV Shows
+# The same hand picked lists as the Home row (in their own order first), then titles that fit by their own words, best rated first. Those come
+# from the addons' search for the season's words and from the catalogs Kino has already, and need SEASON_MIN_RATING on IMDb.
+# Whole words only, so Eastern is not Easter and Santa Clarita is not Christmas. Words that also mean other things only count with a genre
+# that backs them up: a ghost or a witch is Halloween in a horror or family title, not in a romance (Ghost) or an action film (Ghost Rider).
+# Valentine's and Easter leave horror out (My Bloody Valentine, Easter Bloody Easter), Christmas keeps it (Black Christmas is a Christmas film).
+# A description only counts for the plain words (Christmas, Halloween, Valentine's Day, Easter Sunday), never cast or crew
+SEASON_WORDS = {
+    "christmas": re.compile(r"\b(?:christmas(?!\s+island\b)|xmas|x-mas|krampus|grinch|nutcracker|mistletoe|yuletide|reindeer|"
+                            r"santa(?!\s+(?:clarita|barbara|monica|fe|cruz|evita|maria|ana|rosa|sangre|lucia|muerte|teresa|clara)\b))\b", re.I),
+    "halloween": re.compile(r"\bhalloween\b", re.I),
+    "valentines": re.compile(r"\bvalentine['’]?s\b", re.I),
+    "easter": re.compile(r"\beaster\b(?!\s+(?:island|rising)\b)", re.I),
+}
+SEASON_GUARDED = {
+    "halloween": (re.compile(r"\b(?:haunted|haunting|witch|witches|vampires?|ghosts?|zombies?|werewolf|werewolves|spooky|frankenstein|dracula)\b", re.I),
+                  {"horror", "family"}),
+    "valentines": (re.compile(r"\b(?:valentine|cupid)\b", re.I), {"romance"}),
+}
+SEASON_NO_GENRES = {"valentines": {"horror"}, "easter": {"horror"}}
+SEASON_DESC = {
+    "christmas": re.compile(r"\bchristmas\b(?!\s+island\b)", re.I),
+    "halloween": re.compile(r"\bhalloween\b", re.I),
+    "valentines": re.compile(r"\bvalentine['’]?s\s+day\b", re.I),
+    "easter": re.compile(r"\beaster\s+(?:sunday|weekend|bunny|eggs?|holidays?)\b", re.I),
+}
+SEASON_SEARCH = {"christmas": ("christmas", "santa", "xmas"), "halloween": ("halloween", "haunted", "vampire", "witch"), "valentines": ("valentine",),
+                 "easter": ("easter",)}
+SEASON_MIN = 8             # a season with fewer titles than this for the page's type is left out of the filter
+SEASON_MIN_RATING = 5.0    # titles that only fit by their words need this on IMDb (the hand picked ones don't)
+SEASON_KEEP_SECS = 12 * 3600
+SEASON_OPTIONS_WAIT = 1.5  # how long the first page waits for the season lists it doesn't have yet (they carry on in the background)
+SEASON_POOL = {}           # (key, kind) -> {"t": when, "items": tiles}, and ("cur", key) for the hand picked list with its details
+SEASON_BUILD = {}          # the same keys -> the lookup on its way
 
 
 def easter_day(y):
@@ -4139,12 +4249,8 @@ def easter_day(y):
     return datetime.date(y, n, (h + l - 7 * m + 33 * n + 19) % 32)
 
 
-def season_key(today=None):
-    force = env("HOME_SEASON", "auto").strip().lower()
-    if force == "off":
-        return None
-    if force in SEASON_TITLES:
-        return force
+def season_by_date(today=None):
+    """The season it is by the calendar, or None. The Season filter marks this one Now, whatever HOME_SEASON says"""
     d = today or datetime.date.today()
     md = (d.month, d.day)
     if (9, 28) <= md <= (11, 1):
@@ -4159,25 +4265,162 @@ def season_key(today=None):
     return None
 
 
+def season_key(today=None):
+    """The season for the Home row: HOME_SEASON can force one or turn the row off, auto goes by the date"""
+    force = env("HOME_SEASON", "auto").strip().lower()
+    if force == "off":
+        return None
+    if force in SEASON_TITLES:
+        return force
+    return season_by_date(today)
+
+
+def season_fits(key, t):
+    """True when a title fits the season by its own name, genres and description (see above)"""
+    g = {str(x).lower() for x in t.get("genres") or []}
+    if g & SEASON_NO_GENRES.get(key, set()):
+        return False
+    name = str(t.get("name") or "")
+    if SEASON_WORDS[key].search(name):
+        return True
+    guard = SEASON_GUARDED.get(key)
+    if guard and guard[0].search(name) and g & guard[1]:
+        return True
+    return bool(SEASON_DESC[key].search(str(t.get("description") or "")))
+
+
+def tile_rating(t):
+    try:
+        return float(t.get("rating") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+async def season_meta_tile(kind, imdb, name, sem):
+    async with sem:
+        try:
+            m = await asyncio.wait_for(meta_lookup(kind, imdb), timeout=12)
+        except Exception:
+            return None
+    if not m:
+        return None
+    return ext_preview({"id": imdb, "type": kind, "name": m.get("name") or name, "poster": m.get("poster"), "background": m.get("background"), "logo": m.get("logo"),
+                        "genres": m.get("genres"), "releaseInfo": m.get("releaseInfo"), "imdbRating": m.get("rating"), "description": m.get("description")}, kind)
+
+
+def season_once(k, make):
+    """The lookup for k, started once however many lists ask for it at the same time"""
+    f = SEASON_BUILD.get(k)
+    if f is None or f.get_loop() is not asyncio.get_running_loop():
+        f = SEASON_BUILD[k] = asyncio.ensure_future(make())
+        f.add_done_callback(lambda _, k=k: SEASON_BUILD.pop(k, None) if SEASON_BUILD.get(k) is _ else None)
+    return f
+
+
+def season_fresh(k):
+    hit = SEASON_POOL.get(k)
+    return bool(hit) and time.time() - hit["t"] < (SEASON_KEEP_SECS if hit["items"] else 600)
+
+
+async def season_curated(key):
+    """The hand picked list for a season with its details (kept for days by the meta cache), films and shows, in list order"""
+    k = ("cur", key)
+    if not season_fresh(k):
+        async def make():
+            sem = asyncio.Semaphore(6)
+            res = await asyncio.gather(*(season_meta_tile("series" if x == "s" else "movie", i, n, sem) for i, x, n in SEASON_TITLES[key]))
+            SEASON_POOL[k] = {"t": time.time(), "items": [x for x in res if x]}
+        await asyncio.shield(season_once(k, make))
+    return (SEASON_POOL.get(k) or {}).get("items") or []
+
+
+async def season_build(key, kind):
+    """Every title for a season of one type, for every profile (a kids profile and the filters are applied when the list is asked for).
+    Titles without a banner are left out here, waiting for every answer, so the pages of the list never change under you"""
+    cur = [x for x in await season_curated(key) if x["kind"] == kind]
+    seen, dups = {x["imdb"] for x in cur}, DupSet(cur)
+    cands = []
+    for a, c in home_catalogs():
+        if c.get("type") == kind or (kind == "series" and c.get("type") == "anime"):
+            cands += [ext_preview(m, c["type"]) for m in cached_catalog(a, c) or [] if isinstance(m, dict) and m.get("id")]
+    try:
+        hits = await asyncio.wait_for(asyncio.gather(*(addon_search(kind, w) for w in SEASON_SEARCH[key])), 20)
+    except asyncio.TimeoutError:
+        hits = []
+    want, asked = [], set()
+    guard = SEASON_GUARDED.get(key)
+    for a, c, m in (x for r in hits for x in r):
+        t = ext_preview(m, c["type"])
+        mid = t.get("imdb")
+        if t["kind"] != kind or not mid or mid in seen or mid in asked:
+            continue
+        # Search hits come without genres or a rating, so only names that could fit are looked up for them
+        if not (SEASON_WORDS[key].search(t["name"]) or (guard and guard[0].search(t["name"]))):
+            continue
+        asked.add(mid)
+        want.append(t)
+    sem = asyncio.Semaphore(6)
+    looked = await asyncio.gather(*(season_meta_tile(kind, t["imdb"], t["name"], sem) for t in want if t["imdb"].startswith("tt")))
+    cands += [x for x in looked if x] + [t for t in want if not t["imdb"].startswith("tt")]
+    extra = []
+    for t in cands:
+        if t["kind"] != kind or t["imdb"] in seen or tile_rating(t) < SEASON_MIN_RATING or not season_fits(key, t):
+            continue
+        seen.add(t["imdb"])
+        if dups.take(t):
+            extra.append(t)
+    extra.sort(key=lambda t: -tile_rating(t))
+    return await keep_banners(cur + extra, None)
+
+
+def season_task(key, kind):
+    k = (key, kind)
+
+    async def make():
+        try:
+            SEASON_POOL[k] = {"t": time.time(), "items": await season_build(key, kind)}
+        except Exception:
+            log.exception("season list %s %s", key, kind)
+    return season_once(k, make)
+
+
+async def season_pool(key, kind):
+    """The season's titles of one type: straight away when kept (a list older than SEASON_KEEP_SECS is looked up again in the background),
+    the first time it waits for the lookup"""
+    k = (key, kind)
+    if not season_fresh(k):
+        f = season_task(key, kind)
+        if k not in SEASON_POOL:
+            await asyncio.shield(f)
+    return (SEASON_POOL.get(k) or {}).get("items") or []
+
+
+async def season_options(kind, kids=False, chosen=""):
+    """The Season filter's choices for Movies or TV Shows: the one it is now first (marked now), then the rest in their usual order, each with
+    how many titles it has. A season with fewer than SEASON_MIN is left out (unless it is the one picked). A list not looked up yet is waited
+    for a moment, then counted by its hand picked titles until it is ready"""
+    now = season_by_date()
+    order = ([now] if now else []) + [k for k in SEASON_KEYS if k != now]
+    todo = [season_task(k, kind) for k in order if not season_fresh((k, kind))]
+    if todo:
+        await asyncio.wait([asyncio.shield(f) for f in todo], timeout=SEASON_OPTIONS_WAIT)
+    out = []
+    for k in order:
+        hit = SEASON_POOL.get((k, kind))
+        if hit is not None:
+            n = sum(1 for t in hit["items"] if not kids or kids_ok(t["genres"], t["imdb"]))
+        else:
+            n = sum(1 for _, x, _ in SEASON_TITLES[k] if (x == "s") == (kind == "series"))
+        if n >= SEASON_MIN or k == chosen:
+            out.append({"key": k, "name": SEASON_LABELS[k], "count": n, "now": k == now})
+    return out
+
+
 async def season_refresh(key):
     """Looks up the details of the list for this season (kept for days by the meta cache), in the background so Home never waits for it"""
     SEASON["busy"] = True
     try:
-        sem = asyncio.Semaphore(6)
-
-        async def one(imdb, kind, name):
-            kind = "series" if kind == "s" else "movie"
-            async with sem:
-                try:
-                    m = await asyncio.wait_for(meta_lookup(kind, imdb), timeout=12)
-                except Exception:
-                    return None
-            if not m:
-                return None
-            return ext_preview({"id": imdb, "type": kind, "name": m.get("name") or name, "poster": m.get("poster"), "background": m.get("background"), "logo": m.get("logo"),
-                                "genres": m.get("genres"), "releaseInfo": m.get("releaseInfo"), "imdbRating": m.get("rating"), "description": m.get("description")}, kind)
-        res = await asyncio.gather(*(one(*x) for x in SEASON_TITLES[key]))
-        SEASON.update(key=key, t=time.time(), ext=[x for x in res if x])
+        SEASON.update(key=key, t=time.time(), ext=await season_curated(key))
     except Exception:
         log.exception("seasonal row")
     finally:
