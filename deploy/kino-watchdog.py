@@ -85,14 +85,24 @@ def responsive():
         return False
 
 
+def run(cmd, timeout):
+    """subprocess.run that says a hang failed instead of raising, a raise here ended the check before the status was written"""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", f"{cmd[0]} took over {timeout} seconds")
+    except OSError as e:
+        return subprocess.CompletedProcess(cmd, 127, "", str(e))
+
+
 def remount():
-    subprocess.run(["umount", "-l", MOUNT], capture_output=True, timeout=30)
+    run(["umount", "-l", MOUNT], 30)
     # Through systemd's own mount unit (made from the fstab line), so sshfs belongs to that and not to this short job.
     # Plain mount is the fallback for a box without one
-    unit = subprocess.run(["systemd-escape", "-p", "--suffix=mount", MOUNT], capture_output=True, text=True).stdout.strip()
-    r = subprocess.run(["systemctl", "restart", unit], capture_output=True, text=True, timeout=90) if unit else None
+    unit = run(["systemd-escape", "-p", "--suffix=mount", MOUNT], 10).stdout.strip()
+    r = run(["systemctl", "restart", unit], 90) if unit else None
     if r is None or r.returncode != 0:
-        r = subprocess.run(["mount", MOUNT], capture_output=True, text=True, timeout=60)
+        r = run(["mount", MOUNT], 60)
     # Waits a moment and checks again, so a mount that drops straight away counts as failed instead of "remounted"
     time.sleep(3)
     if r.returncode == 0 and not is_mounted():

@@ -1,7 +1,9 @@
 """Loads Kino against a throwaway data folder and the local stub server (tests/stubs.py), never the real Cinemeta or addons.
 Run with: ~/.venvs/kino/bin/python -m pytest tests"""
 import asyncio
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -17,10 +19,15 @@ from stubs import Stub  # noqa: E402
 STUB = Stub(tls=True)
 os.environ["SSL_CERT_FILE"] = STUB.cert
 TMP = tempfile.mkdtemp(prefix="kino-test-")
+atexit.register(shutil.rmtree, TMP, True)
 os.makedirs(f"{TMP}/media", exist_ok=True)
+# A file for the range and file tests (tests/test_server_robustness.py). Any bytes do, they are never decoded.
+os.makedirs(f"{TMP}/media/Movies/Big Test (2020)", exist_ok=True)
+with open(f"{TMP}/media/Movies/Big Test (2020)/Big Test (2020).mp4", "wb") as _f:
+    _f.write(os.urandom(3 * 1024 * 1024 + 123))
 os.environ.update({
     "MEDIA_DIR": f"{TMP}/media", "DATA_DIR": f"{TMP}/data", "KINO_SECRET": "testsecret-testsecret", "COOKIE_SECURE": "0",
-    "ASSUME_MOUNTED": "1", "ADDON_ALLOW_PRIVATE": "1", "TORBOX_API_KEY": "", "OFFLINE_META": "0",
+    "ASSUME_MOUNTED": "1", "ADDON_ALLOW_PRIVATE": "1", "TORBOX_API_KEY": "", "TORBOX_API": "http://127.0.0.1:9", "OFFLINE_META": "1",
     "CINEMETA_URL": f"{STUB.base}/cinemeta", "SEMANTIC_SEARCH": "0", "HOME_SEASON": "off",
 })
 
