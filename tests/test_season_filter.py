@@ -110,6 +110,16 @@ def test_unknown_season_is_a_400_and_case_does_not_matter(k, stub, monkeypatch):
     ("valentines", "Valentine's Day", ["Comedy", "Romance"], "", True),
     ("valentines", "Valentine", ["Romance"], "", True),
     ("valentines", "Valentine Road", ["Documentary"], "", False),
+    # False hits seen in a run against the real Cinemeta
+    ("christmas", "Santa diabla", ["Crime", "Drama", "Mystery"], "", False),
+    ("christmas", "Santa Claus: The Serial Killer", ["Documentary", "Crime"], "", False),
+    ("christmas", "Bad Santa 2", ["Comedy", "Crime", "Drama"], "", True),
+    ("christmas", "Santa's Slay", ["Comedy", "Fantasy", "Horror"], "", True),
+    ("halloween", "Race to Witch Mountain", ["Action", "Adventure", "Family"], "", False),
+    ("halloween", "The Chronicles of Narnia: The Lion, the Witch and the Wardrobe", ["Adventure", "Family", "Fantasy"], "", False),
+    ("halloween", "Haunted Mansion", ["Comedy", "Drama", "Family"], "", True),
+    ("valentines", "The St. Valentine's Day Massacre", ["Crime", "Drama", "History"], "", False),
+    ("valentines", "Shirley Valentine", ["Comedy", "Drama", "Romance"], "", True),
 ])
 def test_words_are_whole_and_guarded(k, key, name, genres, desc, want):
     assert k.season_fits(key, {"name": name, "genres": genres, "description": desc}) is want

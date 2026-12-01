@@ -4205,22 +4205,26 @@ SEASON = {"key": None, "t": 0.0, "busy": False, "ext": []}
 # The same hand picked lists as the Home row (in their own order first), then titles that fit by their own words, best rated first. Those come
 # from the addons' search for the season's words and from the catalogs Kino has already, and need SEASON_MIN_RATING on IMDb.
 # Whole words only, so Eastern is not Easter and Santa Clarita is not Christmas. Words that also mean other things only count with a genre
-# that backs them up: a ghost or a witch is Halloween in a horror or family title, not in a romance (Ghost) or an action film (Ghost Rider).
-# Valentine's and Easter leave horror out (My Bloody Valentine, Easter Bloody Easter), Christmas keeps it (Black Christmas is a Christmas film).
+# that backs them up: a ghost is Halloween in a horror or family title, not in a romance (Ghost) or an action film (Ghost Rider), a witch
+# only in horror (not Race to Witch Mountain or Narnia), Santa only in a comedy, family, animated, romance or fantasy title (Santa is also
+# Spanish and Italian for saint). Valentine's leaves horror and crime out (My Bloody Valentine, The St. Valentine's Day Massacre), Easter
+# leaves horror out (Easter Bloody Easter), Christmas keeps it (Black Christmas is a Christmas film).
 # A description only counts for the plain words (Christmas, Halloween, Valentine's Day, Easter Sunday), never cast or crew
 SEASON_WORDS = {
-    "christmas": re.compile(r"\b(?:christmas(?!\s+island\b)|xmas|x-mas|krampus|grinch|nutcracker|mistletoe|yuletide|reindeer|"
-                            r"santa(?!\s+(?:clarita|barbara|monica|fe|cruz|evita|maria|ana|rosa|sangre|lucia|muerte|teresa|clara)\b))\b", re.I),
+    "christmas": re.compile(r"\b(?:christmas(?!\s+island\b)|xmas|x-mas|krampus|grinch|nutcracker|mistletoe|yuletide|reindeer)\b", re.I),
     "halloween": re.compile(r"\bhalloween\b", re.I),
     "valentines": re.compile(r"\bvalentine['’]?s\b", re.I),
     "easter": re.compile(r"\beaster\b(?!\s+(?:island|rising)\b)", re.I),
 }
-SEASON_GUARDED = {
-    "halloween": (re.compile(r"\b(?:haunted|haunting|witch|witches|vampires?|ghosts?|zombies?|werewolf|werewolves|spooky|frankenstein|dracula)\b", re.I),
-                  {"horror", "family"}),
-    "valentines": (re.compile(r"\b(?:valentine|cupid)\b", re.I), {"romance"}),
+SEASON_GUARDED = {  # key -> [(words, genres one of which the title needs)]
+    "christmas": [(re.compile(r"\bsanta(?!\s+(?:clarita|barbara|monica|fe|cruz|evita|maria|ana|rosa|sangre|lucia|muerte|teresa|clara)\b)", re.I),
+                   {"comedy", "family", "animation", "romance", "fantasy"})],
+    "halloween": [(re.compile(r"\b(?:haunted|haunting|witch|witches|vampires?|ghosts?|zombies?|werewolf|werewolves|spooky|frankenstein|dracula)\b", re.I),
+                   {"horror"}),
+                  (re.compile(r"\b(?:haunted|haunting|ghosts?|spooky|vampires?)\b", re.I), {"family"})],
+    "valentines": [(re.compile(r"\b(?:valentine|cupid)\b", re.I), {"romance"})],
 }
-SEASON_NO_GENRES = {"valentines": {"horror"}, "easter": {"horror"}}
+SEASON_NO_GENRES = {"valentines": {"horror", "crime"}, "easter": {"horror"}}
 SEASON_DESC = {
     "christmas": re.compile(r"\bchristmas\b(?!\s+island\b)", re.I),
     "halloween": re.compile(r"\bhalloween\b", re.I),
@@ -4284,8 +4288,7 @@ def season_fits(key, t):
     name = str(t.get("name") or "")
     if SEASON_WORDS[key].search(name):
         return True
-    guard = SEASON_GUARDED.get(key)
-    if guard and guard[0].search(name) and g & guard[1]:
+    if any(rx.search(name) and g & need for rx, need in SEASON_GUARDED.get(key, ())):
         return True
     return bool(SEASON_DESC[key].search(str(t.get("description") or "")))
 
@@ -4349,14 +4352,14 @@ async def season_build(key, kind):
     except asyncio.TimeoutError:
         hits = []
     want, asked = [], set()
-    guard = SEASON_GUARDED.get(key)
+    guards = [rx for rx, _ in SEASON_GUARDED.get(key, ())]
     for a, c, m in (x for r in hits for x in r):
         t = ext_preview(m, c["type"])
         mid = t.get("imdb")
         if t["kind"] != kind or not mid or mid in seen or mid in asked:
             continue
         # Search hits come without genres or a rating, so only names that could fit are looked up for them
-        if not (SEASON_WORDS[key].search(t["name"]) or (guard and guard[0].search(t["name"]))):
+        if not (SEASON_WORDS[key].search(t["name"]) or any(rx.search(t["name"]) for rx in guards)):
             continue
         asked.add(mid)
         want.append(t)
