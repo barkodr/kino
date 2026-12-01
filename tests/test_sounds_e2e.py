@@ -144,7 +144,9 @@ def test_desktop_sequence(server, browser):
     pg.click(".who-tile[data-pid]")
     pg.wait_for_timeout(600)
     assert sounds(pg) == ["select"]
-    pg.evaluate("location.hash = '#/movies'")
+    # the film is put in My List first, so the My List page has a tile for it (Movies and Shows browse Cinemeta, which this test has not got)
+    assert c.request.post(server + "/api/mylist", data={"title_id": tid}, headers={"X-Kino": "1"}).ok
+    pg.evaluate("location.hash = '#/mylist'")
     pg.wait_for_selector(f'a[href="#/title/{tid}"]', timeout=15000)
     pg.wait_for_timeout(500)
     assert sounds(pg) == ["select"], "the page changing by itself makes no sound"
@@ -152,25 +154,27 @@ def test_desktop_sequence(server, browser):
 
     # open a title with the mouse: the sound comes on mouse down, and the click after it does not add a second one
     pg.click(f'a[href="#/title/{tid}"]')
-    pg.wait_for_selector("#listBtn", timeout=15000)
+    pg.wait_for_selector('#listBtn[aria-pressed="true"]', timeout=15000)
     assert sounds(pg) == ["select"]
     pg.wait_for_timeout(300)
     clear(pg)
 
-    # add to My List: the add sound, and the "Added to My List" message that follows stays quiet
+    # take it out of My List: the remove sound, and the "Removed from My List" message that follows stays quiet
     pg.click("#listBtn")
-    pg.wait_for_selector('#listBtn[aria-pressed="true"]', timeout=5000)
+    pg.wait_for_selector('#listBtn[aria-pressed="false"]', timeout=5000)
     pg.wait_for_timeout(300)
-    assert sounds(pg) == ["success"], pg.evaluate("JSON.stringify(window.__kinoSfxLog)")
+    assert sounds(pg) == ["remove"], pg.evaluate("JSON.stringify(window.__kinoSfxLog)")
     skipped = pg.evaluate("window.__kinoSfxSkip.map((e) => e.action + ':' + e.why)")
-    assert "toast-success:toast-after-action" in skipped
+    assert "toast-remove:toast-after-action" in skipped
     clear(pg)
     pg.wait_for_timeout(200)
 
-    # and taking it out again is a different sound
+    # and adding it back is a different sound
     pg.click("#listBtn")
-    pg.wait_for_selector('#listBtn[aria-pressed="false"]', timeout=5000)
-    assert sounds(pg) == ["remove"]
+    pg.wait_for_selector('#listBtn[aria-pressed="true"]', timeout=5000)
+    pg.wait_for_timeout(300)
+    assert sounds(pg) == ["success"]
+    assert "toast-success:toast-after-action" in pg.evaluate("window.__kinoSfxSkip.map((e) => e.action + ':' + e.why)")
     clear(pg)
     pg.wait_for_timeout(200)
 
