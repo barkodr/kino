@@ -1,10 +1,13 @@
-// The page a device sees when its not on an allowed network and the admin hasnt approved it yet
+// The page a device sees when its not on an allowed network and the admin hasnt approved it yet.
+// The device code comes first: one press of Ask for Access and the admin allows it in Settings. Email sign in is the second option (docs/auth.md)
 (() => {
   // On a TV (the app, or ?tv=1 to try it) the page uses the TV sizes: bigger text, 5 percent away from the edges, nothing running off the screen
   if (/KinoTV/.test(navigator.userAgent) || /[?&]tv=1/.test(location.search)) document.body.classList.add("tv");
   const $ = (s) => document.querySelector(s);
   const H = { "X-Kino": "1", "Content-Type": "application/json" };
   const msg = (t) => ($("#gateMsg").textContent = t);
+  const WHERE = "Settings, Access, Allowed Devices";
+  let signup = false, lastStatus = "";
 
   // What went wrong, in words: the server's own message when there is one, otherwise from the status (nginx and the proxy answer with plain pages)
   const why = (r, j) => {
@@ -16,29 +19,55 @@
     return `That didn't work (error ${r.status}), try again.`;
   };
 
+  // Which part of the card shows: dev (the device code), in (email sign in) or up (create an account)
+  const show = (pane, focus) => {
+    for (const p of ["Dev", "In", "Up"]) $("#pane" + p).hidden = p.toLowerCase() !== pane;
+    $("#showUp").hidden = !signup;
+    const el = focus && $(focus);
+    if (el) el.focus();
+  };
+
   async function check() {
     const r = await fetch("/api/gate/status", { credentials: "same-origin" }).then((x) => x.json()).catch(() => null);
     if (!r) return msg("Couldn't reach Kino, check your connection.");
     if (r.allowed) { location.replace("/"); return; }
+    signup = !!r.signup;
+    $("#showUp").hidden = !signup;
     $("#gateCode").textContent = r.code || "···-···";
+    const name = $("#gateName");
+    if (!name.value && document.activeElement !== name) name.value = r.name || r.name_hint || "";
+    if (r.status === lastStatus) return;
+    lastStatus = r.status;
     if (r.status === "pending") {
       $("#gateForm").hidden = true;
-      msg(`Waiting for the admin to approve ${r.name ? `"${r.name}"` : "this device"}. This page opens Kino by itself once they do.`);
+      $("#devTitle").textContent = "Waiting for the Admin";
+      $("#devLead").textContent = `Ask the admin to allow this code in ${WHERE}. Kino opens here by itself once they do.`;
+      msg(r.name ? `Asked as "${r.name}".` : "");
+      if (!$("#paneDev").hidden) $("#showSign").focus();
     } else if (r.status === "denied") {
       $("#gateForm").hidden = true;
-      msg("The admin said no to this device.");
+      $("#devTitle").textContent = "Not Allowed";
+      $("#devLead").textContent = `The admin turned this device down. If that was a mistake, ask them to allow this code in ${WHERE}.`;
+      msg("");
+    } else {
+      $("#gateForm").hidden = false;
+      $("#devTitle").textContent = "New Device";
+      $("#devLead").textContent = "The admin allows each device once. After that, Kino opens here on any network.";
     }
   }
 
   $("#gateForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const r = await fetch("/api/gate/request", { method: "POST", headers: H, credentials: "same-origin", body: JSON.stringify({ name: $("#gateName").value }) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) return msg(j.detail || "That didn't work, try again in a minute.");
+    const b = $("#askBtn");
+    b.disabled = true;
+    const r = await fetch("/api/gate/request", { method: "POST", headers: H, credentials: "same-origin", body: JSON.stringify({ name: $("#gateName").value }) }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    b.disabled = false;
+    if (!r || !r.ok) return msg(why(r, j));
     check();
   });
 
-  // Signing in with an account: any device, any network
+  // Signing in with an email account: any device, any network
   $("#signForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const b = e.target.querySelector("button"), m = $("#signMsg");
@@ -47,24 +76,21 @@
     const j = r ? await r.json().catch(() => ({})) : {};
     if (r && r.ok) { location.replace("/"); return; }
     m.textContent = why(r, j);
+    $("#gatePw").value = "";
     b.disabled = false;
   });
   $("#forgotBtn").addEventListener("click", async () => {
     const m = $("#signMsg"), em = $("#gateEmail").value.trim();
-    if (!em) { m.textContent = "Type your email above first, then tap Forgot your password."; $("#gateEmail").focus(); return; }
+    if (!em) { m.textContent = "Type your email above first, then choose Forgot your password."; $("#gateEmail").focus(); return; }
     const r = await fetch("/api/account/forgot", { method: "POST", headers: H, credentials: "same-origin", body: JSON.stringify({ email: em }) }).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : {};
     m.textContent = r && r.ok ? "If that email has an account, a link to choose a new password is on its way." : why(r, j);
   });
 
-  // Tabs: sign in, or ask for an account
-  const tab = (up) => {
-    $("#paneIn").hidden = up; $("#paneUp").hidden = !up;
-    $("#tabIn").setAttribute("aria-selected", String(!up)); $("#tabUp").setAttribute("aria-selected", String(up));
-  };
-  $("#tabIn").onclick = () => tab(false);
-  $("#tabUp").onclick = () => tab(true);
-  if (location.hash === "#signup") tab(true);
+  $("#showSign").onclick = () => show("in", "#gateEmail");
+  $("#backDev").onclick = () => show("dev", $("#gateForm").hidden ? "#showSign" : "#askBtn");
+  $("#showUp").onclick = () => show("up", "#upName");
+  $("#upBack").onclick = () => show("in", "#gateEmail");
 
   // A rough strength hint while typing (the server does the real checks, including leaked password lists)
   const meter = () => {
@@ -104,7 +130,12 @@
     $("#codeMsg").textContent = "If that email is waiting for a code, a new one is on its way (you can ask once a minute).";
   });
 
-  check();
+  // Old links to /gate#signup still open the account form when it can work
+  check().then(() => {
+    if (location.hash === "#signup" && signup) show("up", "#upName");
+    else if (location.hash === "#signin") show("in", "#gateEmail");
+    else if (!$("#gateForm").hidden) $("#askBtn").focus();
+  });
   // Keeps checking so it opens straight away when the admin approves it
   setInterval(check, 8000);
 })();

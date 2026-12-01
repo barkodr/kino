@@ -527,7 +527,7 @@
         <span class="side-pill" id="sidePill" aria-hidden="true"></span>
         <nav class="side-nav" aria-label="Sections">${main.map(([k, l, i]) => item(k, l, i, k === "live" && !isAdmin() ? `<span class="side-badge soon"><span class="txt">Soon</span></span>` : "")).join("")}</nav>
         <div class="side-group ${open ? "open" : ""}" id="sideGroup">
-          <button class="side-head" id="sideHead" aria-expanded="${open}"><span class="side-lbl">Settings</span>${ic("chevron")}</button>
+          <button class="side-head" id="sideHead" aria-expanded="${open}" aria-label="Settings"><span class="side-lbl">Settings</span>${ic("chevron")}</button>
           <div class="side-sub"><div class="side-sub-in">${group.map(([k, l, i]) => item(k, l, i, k === "admin" ? `<span class="side-badge" id="syncChip"><span class="dot"></span><span class="txt"></span></span>` : "")).join("")}</div></div>
         </div>
       </div>
@@ -617,6 +617,16 @@
     // Tapping anywhere else closes the profile menu again, there's no mouse leaving on a touch screen
     if (!window.__sideOut) { window.__sideOut = true; document.addEventListener("click", (e) => { const sd = $("#side"), mm = $("#avatarMenu"); if (sd && mm && !mm.hidden && !sd.contains(e.target)) { mm.hidden = true; sd.classList.remove("pinned"); } }); }
     $$(".mi", m).forEach((x) => x.addEventListener("click", () => { m.hidden = true; side.classList.remove("pinned"); }));
+    // Escape closes the profile menu from a keyboard, like the other menus do (on a tv the back button already did)
+    if (!TV && !window.__sideEsc) {
+      window.__sideEsc = true;
+      document.addEventListener("keydown", (e) => {
+        const mm = $("#avatarMenu");
+        if (e.key !== "Escape" || !mm || mm.hidden) return;
+        mm.hidden = true; $("#side").classList.remove("pinned");
+        const ab = $("#avatarBtn"); if (ab) ab.focus();
+      });
+    }
     wireThemePicker(m);
     const ai = $("#adminIn"); if (ai) ai.onclick = () => adminLogin(() => route());
     const ao = $("#adminOut"); if (ao) ao.onclick = async () => { await api("/api/admin/logout", {}); ME.admin = null; toast("Signed out of admin"); route(); };
@@ -774,7 +784,8 @@
     const jp = $("#jointProfile"); if (jp) jp.onclick = () => jointSheet(r);
     const mb = $("#manageBtn"); if (mb) mb.onclick = () => pageProfiles(true);
     const dm = $("#doneManage"); if (dm) dm.onclick = () => pageProfiles(false);
-    const first = $(".who-tile"); if (first) first.focus();
+    // A ring on the first profile helps a remote or a keyboard. On a touch screen it looked like that profile was already picked
+    const first = $(".who-tile"); if (first && (TV || !matchMedia("(pointer: coarse)").matches)) first.focus();
     fitWho();
   }
 
@@ -1031,13 +1042,14 @@
     };
   }
 
-  // Season dropdown, with how many episodes each one has
-  function seasonPick(seasons, cur, eps, more = []) {
-    const n = (s) => eps.filter((e) => (e.season ?? 0) === s).length;
-    // "more" are seasons with no file in the library, they open the all episodes page where the addons find sources
-    return `<label class="season-pick"><span class="sr">Season</span><select class="plain" id="seasonPick">${seasons.map((s) =>
-      `<option value="${s}" ${s === cur ? "selected" : ""}>${s ? `Season ${s}` : "Extras"} (${n(s)} episode${n(s) === 1 ? "" : "s"})</option>`).join("")}${more.map((s) =>
-      `<option value="more${s}">Season ${s} (from addons)</option>`).join("")}</select></label>`;
+  // Season dropdown. Every season reads the same way, "Season 2 · 10 episodes", wherever its episodes come from (the server's season_info).
+  // A season with nothing out yet says when it comes out, or "coming soon"
+  const seasonName = (s) => (s ? `Season ${s}` : "Extras");
+  const seasonText = (r) => `${seasonName(r.season)} · ${r.episodes ? `${r.episodes} episode${r.episodes === 1 ? "" : "s"}`
+    : r.date ? `coming ${new Date(r.date + "T12:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}` : "coming soon"}`;
+  function seasonPick(info, cur) {
+    return `<label class="season-pick"><span class="sr">Season</span><select class="plain" id="seasonPick">${info.map((r) =>
+      `<option value="${r.season}" ${r.season === cur ? "selected" : ""}>${esc(seasonText(r))}</option>`).join("")}</select></label>`;
   }
 
   // ---------------------------------------------------------- tiles
@@ -1458,7 +1470,7 @@
     const heroes = h.hero;
     app.innerHTML = topbar("home") + `
       ${!h.mounted ? `<div class="banner" role="status">The Storage Box isn't connected right now, it's being reconnected automatically.</div>` : ""}
-      ${h.storage && h.storage.warn && isAdmin() ? `<a class="banner warn" href="#/server" role="status">${ic("info")} The Storage Box is ${Math.round(h.storage.pct)}% full, ${bytes(h.storage.free)} left. <b>Review what to clear</b></a>` : ""}
+      ${h.storage && h.storage.warn && isAdmin() ? `<a class="banner warn" href="#/server" aria-live="polite">${ic("info")} The Storage Box is ${Math.round(h.storage.pct)}% full, ${bytes(h.storage.free)} left. <b>Review what to clear</b></a>` : ""}
       <section class="hero" id="hero" aria-roledescription="carousel" aria-label="Featured">
         ${heroes.map((t, i) => heroSlide(t, i)).join("")}
         ${heroes.length > 1 ? `<div class="hero-dots glass" role="tablist">${heroes.map((t, i) => `<button role="tab" aria-selected="${i === 0}" aria-label="Show ${esc(t.name)}" data-dot="${i}"><i></i></button>`).join("")}</div>` : ""}
@@ -1506,6 +1518,14 @@
       playCont(c);
     }));
     app.querySelectorAll("[data-heroplay]").forEach((b) => (b.onclick = async () => {
+      // The hero is made from the catalogs now, so most slides are addon titles: a film plays straight from its sources, a show opens its
+      // page (that works out which episode to start)
+      const x = b.dataset.heroext ? heroes.find((h) => h.ext === b.dataset.heroext) : null;
+      if (x) {
+        if (x.kind === "movie") return playEpisode(x.imdb, null, "movie", { art: { background: x.background, logo: x.logo }, name: x.name });
+        location.hash = extHref(x);
+        return;
+      }
       const tok = splashUp(null, "", "Getting the file ready");
       const t = await api(`/api/title/${b.dataset.heroplay}`).catch((er) => { if (tok === PLAY_N) splashOff(); toast(er.message, 5000); return null; });
       if (!t || tok !== PLAY_N) return;
@@ -1594,7 +1614,7 @@
         <div class="hero-meta">${metaLine(t).map((m, j) => `<span class="${j ? "dot-sep" : ""}">${esc(m)}</span>`).join("")}</div>
         ${t.description ? `<p class="hero-desc">${esc(t.description)}</p>` : ""}
         <div class="actions">
-          <button class="btn primary" data-heroplay="${esc(t.id)}" ${tab}>${ic("play")} Play</button>
+          <button class="btn primary" data-heroplay="${esc(t.id || "")}" ${t.external ? `data-heroext="${esc(t.ext)}"` : ""} ${tab}>${ic("play")} Play</button>
           <a class="btn secondary glass-btn-lg" href="${link}" ${tab}>More Info</a>
         </div>
       </div></div>`;
@@ -1729,7 +1749,7 @@
         <select class="plain" id="sort" aria-label="Sort"><option value="added">Recently Added</option><option value="name">Name</option><option value="year">Newest</option><option value="old">Oldest</option><option value="rating">Rating</option></select>
         <select class="plain" id="decade" aria-label="Decade"><option value="">Any Year</option>${(first.decades || []).map((d) => `<option value="${d}">${d}s</option>`).join("")}</select>
         <select class="plain" id="minr" aria-label="Rating"><option value="">Any Rating</option><option value="6">6+ on IMDb</option><option value="7">7+ on IMDb</option><option value="8">8+ on IMDb</option></select>
-        ${first.has_ext ? `<select class="plain" id="src" aria-label="Where"><option value="">Library and Addons</option><option value="lib">In Your Library</option><option value="ext">From Addons</option></select>` : ""}
+        ${first.has_ext ? `<select class="plain" id="src" aria-label="Where"><option value="">All Titles</option><option value="lib">In Your Library</option></select>` : ""}
         <span class="secondary" id="count" style="font-size:15px"></span>
       </div>
       ${genres.length ? `<div class="chips" role="group" aria-label="Genres"><button class="chip on" data-g="" aria-pressed="true">All Genres</button>${genres.map((g) => `<button class="chip" data-g="${esc(g)}" aria-pressed="false">${esc(g)}</button>`).join("")}</div>` : ""}
@@ -2182,9 +2202,10 @@
     const allBadges = [...new Set(t.files.flatMap((f) => f.badges))];
     const resume = up && up.progress && up.progress.dur && up.progress.pos > 30;
     const playLabel = resume ? `Resume${t.kind === "series" ? " " + epLabel(up.season, up.episode) : ""}` : t.kind === "series" && up ? `Play ${epLabel(up.season, up.episode)}` : "Play";
-    const seasons = [...new Set(t.files.map((f) => f.season ?? 0))].sort((a, b) => a - b);
-    // Play can point at an episode from the addons in a season that isnt in the Library (so isnt in the picker), the page then shows the last
-    // Library season before it instead of an empty list with Season 1 in the picker
+    // One list of seasons with how many episodes each has, the Library's and the ones Play finds a source for alike (season_info from the server)
+    const info = t.season_info || [...new Set(t.files.map((f) => f.season ?? 0))].sort((a, b) => a - b).map((s) => ({ season: s, episodes: t.files.filter((f) => (f.season ?? 0) === s).length, date: null }));
+    const seasons = info.map((r) => r.season);
+    // Play points at a season that isnt in the list (an older answer without season_info): the page shows the last season before it
     let curSeason = up ? up.season ?? 0 : seasons[0];
     if (!seasons.includes(curSeason)) curSeason = seasons.filter((x) => x <= curSeason).pop() ?? seasons[seasons.length - 1];
     // A season you picked by hand stays when the page redraws (closing the player, marking an episode) or you come back to it with Back, as long
@@ -2231,7 +2252,7 @@
       </section>
       <main class="page under-hero" style="padding-top:12px">
         ${t.kind === "series" ? `<section class="section" style="margin-top:0">
-          <div class="seasons">${seasonPick(seasons, curSeason, [...t.files, ...(t.missing || [])], t.pd_streams && t.imdb ? t.more_seasons || [] : [])}${offlineAvail() ? `<button class="btn secondary small" id="dlSeason" type="button">${ic("download")} Download season</button>` : ""}</div>
+          <div class="seasons">${seasonPick(info, curSeason)}${offlineAvail() ? `<button class="btn secondary small" id="dlSeason" type="button" aria-describedby="dlWhy">${ic("download")} Download season</button><span class="dl-why" id="dlWhy" hidden></span>` : ""}</div>
           <div class="episodes" id="eps"></div>
           ${t.pd_streams ? `<a class="btn secondary small pd-more" href="#/discover/series/${encodeURIComponent(t.imdb)}?all=1">${ic("globe")} More Episodes</a>` : ""}</section>` : ""}
         ${t.kind === "movie" && t.files.length > 1 ? `<section class="section"><h2 class="section-title">Versions</h2><div class="versions">${t.files.map((f) => `
@@ -2240,10 +2261,10 @@
           ${t.is_admin ? `<button class="round-btn sm" data-delfile="${f.id}" aria-label="Delete this version" title="Delete this version">${ic("trash")}</button>` : ""}</div>`).join("")}</div></section>` : ""}
         ${t.cast?.length ? `<section class="section"><h2 class="section-title">Cast</h2><div class="cast">${t.cast.map((c) => `<a href="#/person/${encodeURIComponent(c)}">${esc(c)}</a>`).join("")}</div></section>` : ""}
         <section class="section"><div class="facts">
-          ${t.director ? `<div><h4>Director</h4><p>${[].concat(t.director).map((d) => `<a class="plain-link" href="#/person/${encodeURIComponent(d)}">${esc(d)}</a>`).join(", ")}</p></div>` : ""}
-          <div><h4>In Your Library</h4><p>${t.files.length} file${t.files.length === 1 ? "" : "s"}, ${bytes(t.size)}</p></div>
-          ${t.genres?.length ? `<div><h4>Genres</h4><p>${esc(t.genres.join(", "))}</p></div>` : ""}
-          ${!t.matched ? `<div><h4>Info</h4><p>Couldn't find this title on Cinemeta, so its shown with the file name.${t.is_admin ? " Use Fix match to pick the right one." : ""}</p></div>` : ""}
+          ${t.director ? `<div><h3>Director</h3><p>${[].concat(t.director).map((d) => `<a class="plain-link" href="#/person/${encodeURIComponent(d)}">${esc(d)}</a>`).join(", ")}</p></div>` : ""}
+          <div><h3>In Your Library</h3><p>${t.files.length} file${t.files.length === 1 ? "" : "s"}, ${bytes(t.size)}</p></div>
+          ${t.genres?.length ? `<div><h3>Genres</h3><p>${esc(t.genres.join(", "))}</p></div>` : ""}
+          ${!t.matched ? `<div><h3>Info</h3><p>Couldn't find this title on Cinemeta, so it's shown with the file name.${t.is_admin ? " Use Fix match to pick the right one." : ""}</p></div>` : ""}
         </div></section>
       </main>`;
     wireTopbar();
@@ -2251,9 +2272,9 @@
 
     const drawEps = (season) => {
       const eps = t.files.filter((f) => (f.season ?? 0) === season);
-      // Episodes that aren't in the Library (only part of the season was saved) sit in their place and play from the addons
+      // Episodes that aren't in the Library sit in their place, Play finds a source for them. The list doesn't say where each one comes from
       const gone = (t.missing || []).filter((m) => m.season === season).map((m) => ({ n: m.episode, html: `<div class="ep"><button class="tile landscape" data-playaddon="${esc(m.video_id)}" aria-label="Play ${esc(epLabel(m.season, m.episode))} ${esc(m.ep_name || "")}"><div class="art">${m.thumbnail ? `<img loading="lazy" decoding="async" src="${img(m.thumbnail, 0, WW())}" alt="" data-fallback="ph">` : `<div class="ph" style="--h:${hue(t.name)}">${esc(epLabel(m.season, m.episode))}</div>`}<span class="tile-play">${ic("play")}</span></div></button>
-          <div class="ep-row"><div class="num">${esc(epLabel(m.season, m.episode))} · from addons</div></div>
+          <div class="ep-row"><div class="num">${esc(epLabel(m.season, m.episode))}</div></div>
           <div class="cap">${esc(nice(m.ep_name) || epLabel(m.season, m.episode))}</div>${m.ep_overview ? `<div class="ov">${esc(m.ep_overview)}</div>` : ""}</div>` }));
       $("#eps").innerHTML = [...eps.map((f) => ({ n: f.episode ?? 0, html: (() => {
         const p = f.progress && f.progress.dur ? f.progress.pos / f.progress.dur : null;
@@ -2265,7 +2286,12 @@
             <button class="ep-mark" data-epwatch="${f.id}" data-state="${f.watched ? 1 : 0}" aria-label="${f.watched ? "Mark as unwatched" : "Mark as watched"}" title="${f.watched ? "Watched, click to unmark" : "Mark as watched"}">${ic(f.watched ? "check" : "plus")}</button>
             ${t.is_admin ? `<button class="ep-mark" data-delfile="${f.id}" aria-label="Delete this episode" title="Delete this episode">${ic("trash")}</button>` : ""}</div>
           <div class="cap">${esc(nice(f.ep_name) || f.name)}</div>${f.ep_overview ? `<div class="ov">${esc(f.ep_overview)}</div>` : ""}</div>`;
-      })() })), ...gone].sort((x, y) => x.n - y.n).map((x) => x.html).join("");
+      })() })), ...gone].sort((x, y) => x.n - y.n).map((x) => x.html).join("") || (() => {
+        // A season with nothing out yet
+        const r = info.find((x) => x.season === season) || {};
+        const day = r.date ? new Date(r.date + "T12:00:00").toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : "";
+        return `<p class="secondary ep-none">${esc(seasonName(season))} isn't out yet.${day ? ` The first episode comes out ${esc(day)}.` : ""}</p>`;
+      })();
       wireFileButtons();
     };
     const wireFileButtons = () => {
@@ -2288,16 +2314,34 @@
       }));
     };
     if (t.kind === "series") {
-      let shownSeason = curSeason;
+      // Download season stays next to the dropdown for every season and always downloads the one picked. Before, a season with no file in
+      // the Library sent you to another page that had no button, so it looked like it vanished. Now it is greyed out with a short reason
       const dls = $("#dlSeason");
-      if (dls) dls.onclick = () => { const f = t.files.find((x) => (x.season ?? 0) === shownSeason); if (f) offlineSheet(f.id, t, "season"); else toast("Nothing in the Library for this season yet"); };
+      const syncDl = (season) => {
+        if (!dls) return;
+        const has = t.files.some((f) => (f.season ?? 0) === season);
+        const r = info.find((x) => x.season === season);
+        const why = has ? "" : r && !r.episodes ? "Nothing to download yet" : "Can't download this season yet";
+        dls.disabled = !has;
+        dls.dataset.season = String(season);
+        dls.setAttribute("aria-label", `Download ${seasonName(season)}`);
+        const w = $("#dlWhy");
+        w.textContent = why;
+        w.hidden = !why;
+      };
+      if (dls) dls.onclick = () => {
+        const s = Number(dls.dataset.season);
+        const f = t.files.find((x) => (x.season ?? 0) === s);
+        if (f) offlineSheet(f.id, t, "season");
+      };
       $("#seasonPick").onchange = (e) => {
-        const v = e.target.value;
-        if (!v.startsWith("more")) { shownSeason = Number(v); SEASON_PICK = { tid: t.id, up: upKey, season: shownSeason }; }
-        if (v.startsWith("more")) { location.hash = `#/discover/series/${encodeURIComponent(t.imdb)}?all=1&season=${v.slice(4)}`; return; }
-        drawEps(Number(v));
+        const s = Number(e.target.value);
+        SEASON_PICK = { tid: t.id, up: upKey, season: s };
+        drawEps(s);
+        syncDl(s);
       };
       drawEps(curSeason);
+      syncDl(curSeason);
     } else wireFileButtons();
 
     const pm = $("#playMain");
@@ -2407,9 +2451,9 @@
           <div class="episodes" id="eps"></div></section>` : ""}
         ${t.cast?.length ? `<section class="section"><h2 class="section-title">Cast</h2><div class="cast">${t.cast.map((c) => `<a href="#/person/${encodeURIComponent(c)}">${esc(c)}</a>`).join("")}</div></section>` : ""}
         <section class="section"><div class="facts">
-          ${t.director ? `<div><h4>Director</h4><p>${[].concat(t.director).map((d) => `<a class="plain-link" href="#/person/${encodeURIComponent(d)}">${esc(d)}</a>`).join(", ")}</p></div>` : ""}
-          ${t.genres?.length ? `<div><h4>Genres</h4><p>${esc(t.genres.join(", "))}</p></div>` : ""}
-          ${kind === "series" && t.seasons ? `<div><h4>Seasons</h4><p>${t.seasons} season${t.seasons === 1 ? "" : "s"}, ${t.episodes} episodes</p></div>` : ""}
+          ${t.director ? `<div><h3>Director</h3><p>${[].concat(t.director).map((d) => `<a class="plain-link" href="#/person/${encodeURIComponent(d)}">${esc(d)}</a>`).join(", ")}</p></div>` : ""}
+          ${t.genres?.length ? `<div><h3>Genres</h3><p>${esc(t.genres.join(", "))}</p></div>` : ""}
+          ${kind === "series" && t.seasons ? `<div><h3>Seasons</h3><p>${t.seasons} season${t.seasons === 1 ? "" : "s"}, ${t.episodes} episodes</p></div>` : ""}
         </div></section>
       </main>`;
     wireTopbar();
@@ -2432,7 +2476,7 @@
         return `<div class="ep"><button class="tile landscape ${v.progress && v.progress.watched ? "is-watched" : ""}" data-playep="${esc(v.id)}" aria-label="Play ${esc(epLabel(v.season, v.episode))} ${esc(v.name || "")}"><div class="art">${art}${pr != null ? `<div class="bar"><i style="width:${Math.min(100, pr * 100)}%"></i></div>` : ""}${v.progress && v.progress.watched ? `<span class="tile-check">${ic("check")}</span>` : ""}<span class="tile-play">${ic("play")}</span></div></button>
           <div class="ep-row"><div class="num">${esc(epLabel(v.season, v.episode))}</div>
             ${isAdmin() ? `<button class="ep-mark" data-saveep="${esc(v.id)}" aria-label="Save to Library" title="Save to Library">${ic("download")}</button>` : ""}</div>
-          <div class="cap">${esc(nice(v.name) || epLabel(v.season, v.episode))}</div>${v.overview ? `<div class="ov">${esc(v.overview)}</div>` : ""}</div>`;
+          <div class="cap">${esc(nice(v.name) || epLabel(v.season, v.episode))}</div>${v.upcoming ? `<div class="ov">${v.released ? `Comes out ${esc(new Date(v.released).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }))}` : "Not out yet"}</div>` : v.overview ? `<div class="ov">${esc(v.overview)}</div>` : ""}</div>`;
       }).join("");
       $$("[data-playep]").forEach((b) => (b.onclick = () => playEpisode(b.dataset.playep, t.videos.find((v) => v.id === b.dataset.playep), "series", { art: t && { background: t.background, logo: t.logo }, name: t && t.name })));
       $$("[data-saveep]").forEach((b) => (b.onclick = () => saveEpisode(b.dataset.saveep, t)));
@@ -2447,7 +2491,7 @@
       if (shown || n !== ROUTE_N || !$("#eps")) return;
       shown = true;
       $("#eps").removeAttribute("aria-busy");
-      $("#extSeasons").innerHTML = seasonPick(t.season_list, target.season, t.videos);
+      $("#extSeasons").innerHTML = seasonPick(t.season_info || t.season_list.map((s) => ({ season: s, episodes: t.videos.filter((v) => v.season === s && !v.upcoming).length, date: null })), target.season);
       $("#seasonPick").onchange = (e) => drawEps(Number(e.target.value));
       drawEps(target.season);
     };
@@ -2472,7 +2516,7 @@
       </section>
       <main class="page under-hero" style="padding-top:12px">
         ${list.length ? `<section class="section" style="margin-top:0"><h2 class="section-title">Videos <span class="from">${list.length}</span></h2><div class="episodes vid-list" id="eps"></div></section>` : ""}
-        ${t.genres?.length ? `<section class="section"><div class="facts"><div><h4>Tags</h4><p>${esc(t.genres.join(", "))}</p></div></div></section>` : ""}
+        ${t.genres?.length ? `<section class="section"><div class="facts"><div><h3>Tags</h3><p>${esc(t.genres.join(", "))}</p></div></div></section>` : ""}
       </main>`;
     wireTopbar();
     if (t.single) return drawStreams(kind, t.single, t);
@@ -3937,18 +3981,20 @@
     if (!box) return;
     let r;
     try { r = await api("/api/admin/devices"); } catch (e) { box.innerHTML = `<div class="err-note">${esc(e.message)}</div>`; return; }
-    const kind = (ua) => /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /CrKey|TV|Tizen|Web0S/.test(ua) ? "TV" : "Browser";
-    const pending = r.devices.filter((d) => d.status === "pending"), allowed = r.devices.filter((d) => d.status === "allowed");
+    const kind = (ua) => /KinoTV/.test(ua) ? "TV app" : /KinoAndroid/.test(ua) ? "Android app" : /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /CrKey|TV|Tizen|Web0S/.test(ua) ? "TV" : "Browser";
+    const pending = r.devices.filter((d) => d.status === "pending"), allowed = r.devices.filter((d) => d.status === "allowed"), denied = r.devices.filter((d) => d.status === "denied");
+    const rm = (d) => `<button class="round-btn sm" data-dev-rm="${d.id}" aria-label="Remove ${esc(d.name)}" title="Remove">${ic("trash")}</button>`;
     const row = (d) => `<div class="li dev"><span class="dev-code mono">${esc(d.code)}</span>
-      <span class="grow"><b>${esc(d.name || "Unnamed device")}</b>${d.this ? ` <span class="badge">This Device</span>` : ""}<span class="secondary">${esc(kind(d.ua || ""))} · ${d.status === "pending" ? `asked ${ago(d.created)}` : `last used ${ago(d.last_seen)}`}${d.ip ? ` · ${esc(d.ip)}` : ""}</span></span>
+      <span class="grow"><b>${esc(d.name || "Unnamed device")}</b>${d.this ? ` <span class="badge">This Device</span>` : ""}<span class="secondary">${esc(kind(d.ua || ""))} · ${d.status === "allowed" ? `last used ${ago(d.last_seen)}` : `asked ${ago(d.created)}`}${d.ip ? ` · ${esc(d.ip)}` : ""}</span></span>
       ${d.status === "pending" ? `<button class="btn primary small" data-dev-ok="${d.id}">Allow</button><button class="btn secondary small" data-dev-no="${d.id}">Deny</button>`
-        : `<button class="round-btn sm" data-dev-rm="${d.id}" aria-label="Remove ${esc(d.name)}" title="Remove">${ic("trash")}</button>`}</div>`;
+        : d.status === "denied" ? `<button class="btn secondary small" data-dev-ok="${d.id}">Allow</button>${rm(d)}` : rm(d)}</div>`;
     const badge = $("#devBadge");
     if (badge) { badge.textContent = pending.length ? `${pending.length} waiting` : ""; badge.hidden = !pending.length; }
     box.innerHTML = `
-      <p class="secondary set-hint">A device on this list can open Kino from any network, like a phone on mobile data or a laptop on holiday. Open Kino on the device, tap Ask for Access, then allow it here or type the code it shows.</p>
+      <p class="secondary set-hint">A device on this list can open Kino from any network, like a phone on mobile data or a laptop on holiday. Open Kino on the device, press Ask for Access, then allow it here or type the code it shows.</p>
       ${pending.length ? `<h3 class="sr-sub">Waiting for You</h3><div class="list">${pending.map(row).join("")}</div>` : ""}
       ${allowed.length ? listFold("devList", `Allowed Devices (${allowed.length})`, `<div class="list">${allowed.map(row).join("")}</div>`) : `<p class="secondary sr-empty">No devices yet, networks are the only way in right now.</p>`}
+      ${denied.length ? listFold("devDenied", `Turned Down (${denied.length})`, `<div class="list">${denied.map(row).join("")}</div>`) : ""}
       <form class="ip-form" id="devForm">
         <input id="devCode" placeholder="Code, like K7F-29Q" maxlength="8" required spellcheck="false" autocapitalize="characters" class="mono">
         <input id="devName" placeholder="Name, like Mum's iPad" maxlength="40">
@@ -4103,13 +4149,13 @@
           <select class="plain" data-aprio="${a.id}" aria-label="Source priority for ${esc(a.name)}">${[["0", "Normal"], ["1", "First"], ["2", "Second"], ["3", "Third"], ["4", "Fourth"]].map(([v, l]) => `<option value="${v}" ${Number(a.prio || 0) === Number(v) ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
         ${a.uses.streams ? `<label class="set-row"><span><b>Play Directly</b><span class="secondary">Browsers fetch this addon's videos themselves instead of through the server. Takes the load off the server and the addon sees each viewer's own address, but it doesn't work if the addon ties links to one address, and the app on TVs and phones still goes through the server</span></span>
           <input type="checkbox" class="switch" data-adir="${a.id}" ${a.direct ? "checked" : ""} aria-label="Play ${esc(a.name)} directly"></label>` : ""}
-        ${a.config_required ? `<div class="note">This addon has to be set up on its own website first. Paste the link it gives you after setting it up.</div>` : ""}
+        ${a.config_required ? `<div class="note">This addon has to be set up on its own website first. Press Configure, set it up, then install the new link it gives you and remove this one.</div>` : ""}
         ${onlySearch(a) ? `<div class="note">${ic("info")} This addon only has search catalogs, so its videos show up in Search but it has nothing to put on Home. In the addon's own settings add your cookies, a playlist or a channel as a catalog, then install the new link it gives you.</div>` : ""}
         <div class="addon-foot">
         ${a.catalogs.filter((c) => c.home).length ? `<details class="addon-cats"><summary>Home Shelves</summary>${a.catalogs.filter((c) => c.home).map((c) => `
           <label class="set-row"><span><b>${esc(c.name)}</b><span class="secondary">${c.type === "series" ? "TV Shows" : c.type === "movie" ? "Movies" : esc(c.type)}${c.problem ? ` · <span class="warn-text">${esc(c.problem)}, so it's not on Home</span>` : ""}</span></span>
           <input type="checkbox" class="switch" data-cat="${a.id}" data-key="${esc(c.key)}" ${c.shown ? "checked" : ""}></label>`).join("")}</details>` : "<span></span>"}
-        <div class="actions end"><button class="btn secondary small" data-aref="${a.id}">${ic("refresh")} Refresh</button>
+        <div class="actions end">${a.configure_url && /^https?:\/\//.test(a.configure_url) ? `<a class="btn secondary small" href="${esc(a.configure_url)}" target="_blank" rel="noopener noreferrer">Configure</a>` : ""}<button class="btn secondary small" data-aref="${a.id}">${ic("refresh")} Refresh</button>
           <button class="btn danger small" data-arm="${a.id}">${ic("trash")} Remove</button></div></div>
       </div>`).join("") || `<div class="secondary" style="padding:8px 0">No addons installed yet.</div>`}</div>
       <form class="ip-form addon-form" id="addonForm">
@@ -4201,12 +4247,13 @@
         : last.result === "error" ? "The last sync failed" : last.result === "stopped" ? "The last sync was stopped" : "Waiting for the next sync") : "No sync has run yet";
       line = last ? `${last.message ? last.message + ". " : ""}Finished ${ago(last.finished)}.` : "";
     }
-    const post = s.poster ? `<img src="${img(s.poster, 0, 342)}" alt="" data-fallback="hide">` : `<div class="ph" style="--h:${hue(headline)}"></div>`;
+    // With nothing downloading and no poster, an empty coloured box sat next to "No sync has run yet", so it is left out
+    const post = s.poster ? `<img src="${img(s.poster, 0, 342)}" alt="" data-fallback="hide">` : running ? `<div class="ph" style="--h:${hue(headline)}"></div>` : "";
 
     b.innerHTML = `<div class="cards">
       <section class="card now-card span-12">
         ${c && c.background ? `<div class="bgblur" style="background-image:url(&quot;${esc(img(c.background, 0, 640))}&quot;)"></div>` : ""}
-        <div class="post">${post}</div>
+        ${post ? `<div class="post">${post}</div>` : ""}
         <div style="min-width:0">
           <div class="state-line ${ss.cls}"><span class="dot"></span>${running ? (c ? "Downloading" : "Running") : s.paused ? "Paused" : ss.cls === "error" ? "Needs attention" : "Idle"}</div>
           <div class="now-title">${esc(headline)}</div>
@@ -4544,6 +4591,7 @@
       ${up ? `<section class="card span-12"><h3>Source Hosts</h3>
         <div class="note" style="margin:2px 0 10px">What the server asked other hosts for in the last hour. A host that says "too many requests" is left alone for as long as it asks.
           ${up.merged ? `${up.merged} identical request${up.merged === 1 ? " was" : "s were"} merged into one. ` : ""}${up.stale ? `${up.stale} time${up.stale === 1 ? "" : "s"} an older answer was used. ` : ""}${up.ips.length ? `Leaving from ${up.ips.length} addresses.` : "Leaving from one address (set OUTBOUND_IPS to spread it)."}</div>
+        ${up.banners ? `<div class="note" style="margin:0 0 10px">${up.banners.on ? `Titles without a banner picture are hidden from Home, browse and search: ${up.banners.dropped} left out since the server started, ${up.banners.missing} known without one and ${up.banners.with} with one.${up.banners.pending ? ` ${up.banners.pending} were still being checked.` : ""}${up.banners.errors ? ` ${up.banners.errors} checks couldn't reach the picture host (those titles stay).` : ""}` : "Titles without a banner picture are shown (HIDE_NO_BANNER=0)."}</div>` : ""}
         ${up.hosts.length ? `<div class="list">${up.hosts.map((h) => `<div class="li"><span class="grow"><b>${esc(h.host)}</b> <span class="secondary">${h.list} data, ${h.check} checks, ${h.play} video · ${h.open} open now, most at once ${h.peak}</span>
           ${h.last.length ? `<span class="addon-desc secondary">Said too many requests ${h.last.map((l) => `${l.ago < 90 ? l.ago + "s" : Math.round(l.ago / 60) + " min"} ago with ${l.open} open and ${l.recent} requests in the minute before`).join(", ")}</span>` : ""}</span>
           <span class="r">${h.wait ? `<span class="badge warn">Waiting ${h.wait}s</span>` : h.limited ? `<span class="badge warn">${h.limited} limited</span>` : `<span class="badge">Fine</span>`}</span></div>`).join("")}</div>` : `<div class="secondary">Nothing asked yet.</div>`}</section>` : ""}

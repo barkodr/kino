@@ -192,6 +192,7 @@ CREATE TABLE IF NOT EXISTS playlog (id INTEGER PRIMARY KEY AUTOINCREMENT, at REA
 CREATE INDEX IF NOT EXISTS playlog_at ON playlog (at);
 CREATE TABLE IF NOT EXISTS stream_health (id TEXT PRIMARY KEY, good REAL, bad REAL);
 CREATE TABLE IF NOT EXISTS sources_seen (id TEXT PRIMARY KEY, kind TEXT, has INTEGER, checked REAL);
+CREATE TABLE IF NOT EXISTS banners (url TEXT PRIMARY KEY, ok INTEGER, checked REAL);
 CREATE TABLE IF NOT EXISTS iptv_lists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, url TEXT, epg TEXT, local INTEGER DEFAULT 0,
   enabled INTEGER DEFAULT 1, added REAL, refreshed REAL, count INTEGER DEFAULT 0, error TEXT);
 CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, list_id INTEGER, name TEXT, logo TEXT, grp TEXT, country TEXT, tvg TEXT,
@@ -290,6 +291,8 @@ def migrate():
         d.q("ALTER TABLE channels ADD COLUMN lang TEXT")  # the languages a channel is in, like "eng" or "eng,fra" (iptv-org's database, or a guess from the name)
     if "relay" not in [r["name"] for r in d.q("PRAGMA table_info(iptv_lists)")]:
         d.q("ALTER TABLE iptv_lists ADD COLUMN relay INTEGER DEFAULT 0")  # 1 = its channels play through the UK server (UK_PROXY)
+    if "headers" not in [r["name"] for r in d.q("PRAGMA table_info(streams)")]:
+        d.q("ALTER TABLE streams ADD COLUMN headers TEXT")  # behaviorHints.proxyHeaders.request from the addon, sent when the server opens the source
     if "src_prio" not in [r["name"] for r in d.q("PRAGMA table_info(addons)")]:
         d.q("ALTER TABLE addons ADD COLUMN src_prio INTEGER DEFAULT 0")  # 1 = its sources are tried first, 2 next, and so on, 0 = normal
     if "profile_id" not in [r["name"] for r in d.q("PRAGMA table_info(sessions)")]:
@@ -359,8 +362,24 @@ def check_pw(pw, stored):
         return False
 
 
+# Admin passwords get the stronger setting OWASP asks for (128 MiB, about 0.3 s). Older hashes made with 2**14 still work and are
+# upgraded the next time the admin signs in. Profile codes keep the default, their limit is the wrong code counter
+ADMIN_SCRYPT_N = 2**17
+ADMIN_HASHING = asyncio.Semaphore(2)  # at most 2 admin hashes at once, so a burst of sign in tries can't use up the memory
+# Passwords that must never guard a real Kino. adminpassword123 is the test admin, test setups only. In production (COOKIE_SECURE=1)
+# signing in with one of these is refused, and Kino warns at start if an admin still has one
+KNOWN_ADMIN_DEFAULTS = ("adminpassword123", "adminpassword", "admin", "administrator", "password", "changeme", "kino", "kinoadmin")
+
+
+def hash_n(stored):
+    try:
+        return int(str(stored).split("$")[1])
+    except (IndexError, ValueError):
+        return 0
+
+
 # Used when the username dosent exist so the response takes the same time and you cant guess usernames
-DUMMY_HASH = hash_pw(secrets.token_hex(8))
+DUMMY_HASH = hash_pw(secrets.token_hex(8), ADMIN_SCRYPT_N)
 FAILS = {}  # ip -> times of failed logins
 
 
@@ -1081,6 +1100,10 @@ async def ensure_meta(keys, force=False):
                 continue
             if time.time() < WD["pause"] and not junk_name(name) and not ov and (not m or fit_score(name, m.get("name") or "") < 0.8):
                 continue  # Wikidata couldn't be asked just now, so this isn't saved as a guess or as not found, the next scan tries it again
+            if m and data and data.get("id") == m.get("id") and m.get("videos") is not None and data.get("videos"):
+                # The same show again: the episodes the meta addons added earlier stay (a season is never taken away by one answer)
+                m["videos"] = merge_videos([m.get("videos"), data.get("videos")])
+                m["merged_at"] = data.get("merged_at")
             meta_put(key, m)
             await asyncio.sleep(0.3)
 
@@ -1599,6 +1622,7 @@ async def lifespan(app):
     await asyncio.to_thread(write_deleted_json)  # Keeps the sync's copy of what was deleted in step with the database
     if len(env("KINO_SECRET", "").strip()) < 16:
         log.warning("KINO_SECRET is missing or under 16 chars, using the generated one in %s, set a proper one in /etc/kino/kino.env", DATA_DIR / "secret.key")
+    asyncio.create_task(asyncio.to_thread(warn_default_admins))
     shutil.rmtree(HLS_DIR, ignore_errors=True)
     HLS_DIR.mkdir(parents=True, exist_ok=True)
     SUBS_DIR.mkdir(parents=True, exist_ok=True)
@@ -2110,7 +2134,10 @@ async def profile_update(request: Request, p=Depends(current_profile)):
     image = clean_image(b.get("image", p.get("image"))) if not p.get("members") else ""
     folder = clean_folder(b.get("folder", p.get("folder")))
     prefs = dict(p["prefs"])
-    for k, v in (b.get("prefs") or {}).items():
+    sent = b.get("prefs")
+    if sent is not None and not isinstance(sent, dict):
+        raise HTTPException(400, "prefs has to be an object")
+    for k, v in (sent or {}).items():
         if k in ("audio_lang", "sub_lang"):
             prefs[k] = str(v or "")[:30]
         elif k == "sub_size" and v in ("s", "m", "l", "xl"):
@@ -2372,7 +2399,8 @@ async def admin_login(request: Request):
     user = str(body.get("username", "")).strip().lower()[:64]
     pw = str(body.get("password", ""))[:256]
     rows = db().q("SELECT pw FROM users WHERE username = ? AND role = 'admin'", (user,))
-    ok = await asyncio.to_thread(check_pw, pw, rows[0]["pw"] if rows else DUMMY_HASH)
+    async with ADMIN_HASHING:
+        ok = await asyncio.to_thread(check_pw, pw, rows[0]["pw"] if rows else DUMMY_HASH)
     if not rows or not ok:
         FAILS.setdefault(ip, deque()).append(time.time())
         FAILS.setdefault("*", deque()).append(time.time())
@@ -2380,6 +2408,15 @@ async def admin_login(request: Request):
         log.warning("kino login failed user=%s ip=%s", re.sub(r"\s", "_", logsafe(user))[:64], ip)
         raise HTTPException(401, "That username and password don't match")
     FAILS.pop(ip, None)
+    if COOKIE_SECURE and (pw.lower() in KNOWN_ADMIN_DEFAULTS or pw.lower() in COMMON_PW):
+        log.warning("kino admin %s tried to sign in with a default password, refused", re.sub(r"\s", "_", logsafe(user))[:64])
+        raise HTTPException(403, "This admin password is a default one, so it isn't allowed. Set a new one on the server: "
+                                 f"sudo -u kino /opt/kino/venv/bin/python /opt/kino/app.py passwd {user}")
+    if hash_n(rows[0]["pw"]) < ADMIN_SCRYPT_N:
+        # An older, lighter hash: swapped for the stronger one now that the password is known to be right
+        async with ADMIN_HASHING:
+            new_hash = await asyncio.to_thread(hash_pw, pw, ADMIN_SCRYPT_N)
+        db().q("UPDATE users SET pw = ? WHERE username = ?", (new_hash, user))
     tok = secrets.token_urlsafe(32)
     exp = time.time() + ADMIN_IDLE_HOURS * 3600
     prof = cookie_profile(request)
@@ -2390,6 +2427,17 @@ async def admin_login(request: Request):
     resp = JSONResponse({"ok": True, "admin": user})
     set_cookie(resp, "kino_admin", tok, SESSION_DAYS * 86400)
     return resp
+
+
+def warn_default_admins():
+    """Runs once at start: says in the log when an admin still has a default password (never which one). Signing in with it is refused in production"""
+    try:
+        for r in db().q("SELECT username, pw FROM users WHERE role = 'admin'"):
+            if any(check_pw(d, r["pw"]) for d in KNOWN_ADMIN_DEFAULTS):
+                log.warning("kino admin %s still has a default password%s. Change it: sudo -u kino /opt/kino/venv/bin/python /opt/kino/app.py passwd %s",
+                            logsafe(r["username"]), ", signing in with it is refused" if COOKIE_SECURE else "", logsafe(r["username"]))
+    except Exception as e:
+        log.warning("kino could not check the admin passwords: %s", type(e).__name__)
 
 
 @app.get("/api/admin/sessions")
@@ -2830,6 +2878,10 @@ def continue_list(summ, wm, pid=None):
                 addons = addon_rows()
             eps = series_eps(t, show, wm, stream_prog(pid, show, sp_cache) if show else {}, addons)
             i = next((n for n, e in enumerate(eps) if cur(e)), None)
+            if i is None or i + 1 >= len(eps):
+                # The episode isnt in the kept list, or nothing comes after it: the show gets asked again in the background, a new season
+                # might be out
+                refresh_series_soon(t, show)
             if i is None:
                 if not t:
                     continue  # Details for the show arent cached so theres no telling whats next, older stuff for it can still show
@@ -3114,42 +3166,40 @@ async def home(request: Request, p=Depends(current_profile)):
     visible = [s for s in summ if s["my_rating"] != -1]
     for s in visible:
         s["score"] = rec_score(s, weights, now) + interest_boost(s, ints)
-    by_score = sorted(visible, key=lambda s: s["score"], reverse=True)
-    recent = sorted(summ, key=lambda s: s["added"], reverse=True)
+    lib_score = sorted(visible, key=lambda s: s["score"], reverse=True)
 
-    hero_pool = [s for s in (by_score if has_signal else recent) if s["background"] and s["matched"] and not s["watched"]]
-    hero_rest = [s for s in recent if s["background"]] or recent
-
-    # Titles from addons that can actually play something get mixed into the main shelves with the library
+    # Everything but your own rows is made from the catalogs (Cinemeta first, in the order the addons list them), not from what is in the
+    # Library or on TorBox. A title the Library has too shows as the catalog's tile, its page sends you on to the Library one
     pool = addon_pool(p["id"], lib_by_meta_id(summ), summ)
     if p.get("kids"):
         pool = [s for s in pool if kids_ok(s["genres"], s["imdb"])]
     for s in pool:
         s["score"] = rec_score(s, weights, now) + interest_boost(s, ints)
-    by_score = sorted(visible + pool, key=lambda s: s["score"], reverse=True)
-    recent = sorted(summ + pool, key=lambda s: s["added"], reverse=True)
+    by_score = sorted(pool, key=lambda s: s["score"], reverse=True)
 
     cont = continue_list(summ, wm, p["id"])
     # The hero is only ever featured titles, never a big Continue Watching slide for whatever was watched last (Home looked like a different
-    # page every time). Things your part way through are left out of it too, they are in the Continue Watching row right below
-    busy = {c["id"] for c in cont if c.get("id")}
-    hero = ([s for s in hero_pool if s["id"] not in busy] or [s for s in hero_rest if s["id"] not in busy] or hero_pool or hero_rest)[:5]
+    # page every time). Things your part way through are left out of it too, they are in the Continue Watching row right below.
+    # What fits the profile best when theres something to go on, otherwise the top of the catalogs, films and shows taking turns
+    busy = {k for c in cont for k in (c.get("id"), c.get("imdb")) if k}
+    hero_pool = [s for s in (by_score if has_signal else mix_kinds(pool)) if s["background"] and not s["watched"] and s["imdb"] not in busy]
+    hero = hero_pool[:20]  # more than the 5 shown, the ones without a banner come out further down
     shelves = []
     mine, fresh = mylist_items(p, summ, wm)
     if fresh:
         shelves.append({"id": "fresh", "title": "New Episodes in My List", "style": "fresh", "items": fresh})
     # One row: what is part way through first (with its progress bar), then everything else played lately (finished films, shows to pick the next episode of)
     # Shows go by their library id and their imdb id, so one in Continue Watching isnt repeated further along under the other
-    recent = recent_list(summ, wm, {k for c in cont for k in (c.get("id"), c.get("imdb") if c.get("kind") == "series" else None) if k})
-    if cont or recent:
-        shelves.append({"id": "continue", "title": f"Continue Watching for {p['name']}", "style": "continue", "items": cont + [{**r, "recent": True} for r in recent]})
+    played = recent_list(summ, wm, {k for c in cont for k in (c.get("id"), c.get("imdb") if c.get("kind") == "series" else None) if k})
+    if cont or played:
+        shelves.append({"id": "continue", "title": f"Continue Watching for {p['name']}", "style": "continue", "items": cont + [{**r, "recent": True} for r in played]})
     if has_signal:
         picks = [s for s in by_score if not s["watched"]][:13]
         # Every few picks is something well rated from outside what they usually watch, so there's always room for
         # something new to become an interest
-        outside = [s for s in sorted(visible + pool, key=imdb_score, reverse=True)
-                   if not s["watched"] and s not in picks and imdb_score(s) >= 7 and not interest_boost(s, ints)
-                   and not set(s["genres"]) & {g for g, v in sorted(weights.items(), key=lambda x: -x[1])[:3]}]
+        top3 = {g for g, v in sorted(weights.items(), key=lambda x: -x[1])[:3]}
+        outside = [s for s in sorted(pool, key=imdb_score, reverse=True)
+                   if not s["watched"] and s not in picks and imdb_score(s) >= 7 and not interest_boost(s, ints) and not set(s["genres"]) & top3]
         random.Random(int(now // 86400) + p["id"]).shuffle(outside)
         for k, s in enumerate(outside[:3]):
             picks.insert(3 + k * 4, s)
@@ -3165,59 +3215,64 @@ async def home(request: Request, p=Depends(current_profile)):
         if len(items) >= 3:
             rows += 1
             shelves.append({"id": "int-" + norm(i["name"]).replace(" ", "-"), "title": f"Because You Like {i['name']}", "style": "poster", "items": items})
-    shelves.append({"id": "recent", "title": "Recently Added", "style": "wide", "items": recent})
 
-    # Because you watched, based on the last thing they finished or loved
+    # Because you watched, based on the last thing they finished or loved, filled from the catalogs
     anchors = sorted([s for s in summ if (s["watched_count"] or s["my_rating"] > 0) and s["genres"]],
                      key=lambda s: (s["my_rating"] == 2, s["last_activity"]), reverse=True)
     if anchors:
         a = anchors[0]
-        similar = [s for s in visible if s["id"] != a["id"] and not s["watched"] and set(s["genres"]) & set(a["genres"])]
+        similar = [s for s in pool if s["imdb"] != a.get("imdb") and not s["watched"] and set(s["genres"]) & set(a["genres"])]
         similar.sort(key=lambda s: (len(set(s["genres"]) & set(a["genres"])), s["score"]), reverse=True)
         if len(similar) >= 2:
             shelves.append({"id": "because", "title": f"Because You Watched {a['name']}", "style": "poster", "items": similar})
 
-    movies = [s for s in recent if s["kind"] == "movie"]
-    shows = [s for s in recent if s["kind"] == "series"]
-    if movies:
-        shelves.append({"id": "movies", "title": "Movies", "style": "poster", "items": movies, "more": "#/movies"})
-    if shows:
-        shelves.append({"id": "shows", "title": "TV Shows", "style": "poster", "items": shows, "more": "#/shows"})
+    # Movies and TV Shows are the same lists as there own pages (filled in below), so loading more carries on without repeats
+    shelves.append({"id": "movies", "title": "Movies", "style": "poster", "items": [], "more": "#/movies"})
+    shelves.append({"id": "shows", "title": "TV Shows", "style": "poster", "items": [], "more": "#/shows"})
     # The family's favourites sit under the Movies and TV Shows rows
     fam = family_liked(p, summ)
     if fam:
         shelves.append({"id": "family", "title": "Loved by the Family", "style": "poster", "items": fam})
+    # The Library's own row, what the sync brought in lately
+    recent = sorted(summ, key=lambda s: s["added"], reverse=True)
+    if recent:
+        shelves.append({"id": "recent", "title": "Recently Added", "style": "wide", "items": recent})
 
-    rated = sorted([s for s in visible + pool if imdb_score(s) >= 7.5 and s["rating"]], key=imdb_score, reverse=True)
+    rated = sorted([s for s in pool if imdb_score(s) >= 7.5 and s["rating"]], key=imdb_score, reverse=True)
     if len(rated) >= 3:
         shelves.append({"id": "acclaimed", "title": "Critically Acclaimed", "style": "poster", "items": rated})
 
-    # British TV and films a few rows down, after the library's own rows
+    # British TV and films a few rows down
     shelves += await uk_shelves(summ, kids=p.get("kids"))
     shelves += addon_shelves(summ, kids=p.get("kids"))
 
+    # Genre rows: the genres the profile watches most first, then the ones the catalogs have most of. The rest of a row loads as you scroll
     counts = {}
-    for s in visible:
+    for s in pool:
         for g in s["genres"]:
             counts[g] = counts.get(g, 0) + 1
     genres = sorted([g for g, n in counts.items() if n >= 3], key=lambda g: (weights.get(g, 0), counts[g]), reverse=True)
     for g in genres[:8]:
-        # Library first, then whatever the addon catalogs already have for that genre, the rest loads as you scroll
-        items = sorted([s for s in visible if g in s["genres"]], key=lambda s: s["score"], reverse=True)
-        ids = {s.get("imdb") for s in items}
-        items += [s for s in pool if g in (s.get("genres") or []) and s.get("imdb") not in ids]
-        GENRE_ROWS["g-" + norm(g)] = (g, len([s for s in visible if g in s["genres"]]))
-        shelves.append({"id": "g-" + norm(g), "title": g, "style": "poster", "items": items})
+        GENRE_ROWS["g-" + norm(g)] = (g, 0)
+        shelves.append({"id": "g-" + norm(g), "title": g, "style": "poster", "items": [s for s in by_score if g in s["genres"]]})
 
-    unwatched = [s for s in by_score if not s["watched_count"] and not s["last_activity"]]
+    unwatched = [s for s in lib_score if not s["watched_count"] and not s["last_activity"]]
     if summ and len(unwatched) >= 3 and len(unwatched) < len(summ):
         shelves.append({"id": "new-to-you", "title": "Not Watched Yet", "style": "poster", "items": unwatched})
 
-    # Each row starts with a first batch, the rest comes from /api/shelf as you move along it. Movies and TV Shows use
-    # the same order as there own pages so loading more carries on without repeats
     for sh in shelves:
         if sh["id"] in ("movies", "shows"):
             sh["items"] = (await browse_list(p, "movie" if sh["id"] == "movies" else "series", 0, SHELF_FIRST))["items"]
+    # No film or show without a banner in anything made from the catalogs (see keep_banners). Asked about all at once, before the rows are
+    # cut to their first batch so they stay full
+    own = {"fresh", "continue", "mylist", "family"}
+    await banner_check([t.get("background") for sh in shelves if sh["id"] not in own for t in sh["items"] if banner_item(t)]
+                       + [t.get("background") for t in hero if banner_item(t)])
+    for sh in shelves:
+        if sh["id"] not in own and sh["id"] not in ("movies", "shows"):
+            sh["items"] = await keep_banners(sh["items"], 0)
+    hero = (await keep_banners(hero, 0))[:5]
+    shelves = [sh for sh in shelves if sh["id"] in own or sh["items"] or sh.get("pending")]
     full = {}
     for sh in shelves:
         if sh["style"] not in ("poster", "wide") or sh["id"] == "continue":
@@ -3226,12 +3281,25 @@ async def home(request: Request, p=Depends(current_profile)):
         more = len(sh["items"]) > SHELF_FIRST or sh["id"] in ("movies", "shows") or sh["id"].startswith("addon-") or sh["id"].startswith("g-") or (sh["id"] in UK_ROWS and uk_more_left(sh["id"]))
         sh["items"] = sh["items"][:SHELF_FIRST]
         sh["next"] = len(sh["items"]) if more else None
+        if sh["id"].startswith("addon-") and sh["items"]:
+            # An addon row carries on in the catalog itself, from just after the last title shown (some were left out for having no banner)
+            sh["next"] = sh["items"][-1].get("cat_pos", len(sh["items"]) - 1) + 1
+    for sh in shelves:
+        for t in sh["items"]:
+            t.pop("cat_pos", None)
     HOME_FULL[p["id"]] = (time.time(), full)
     # Home is only empty when there is nothing at all: no files on the Storage Box and nothing from the addons either (streaming works without it)
     if not hero:
-        hero = [s for s in by_score if s.get("background")][:5]
+        hero = [s for s in lib_score if s.get("background") and s["matched"] and not s["watched"]][:5]
     return {"hero": hero, "shelves": shelves, "empty": not summ and not hero and not any(sh["items"] or sh.get("pending") for sh in shelves), "storage": storage_state() if admin_user(request) else None, "scanning": LIB["scanning"], "error": LIB["error"],
             "mounted": box_mounted()}
+
+
+def mix_kinds(items):
+    """Films and shows taking turns, each in the order they came"""
+    m = [s for s in items if s.get("kind") == "movie"]
+    sr = [s for s in items if s.get("kind") != "movie"]
+    return [x for pair in itertools.zip_longest(m, sr) for x in pair if x]
 
 
 SHELF_FIRST = 24
@@ -3277,22 +3345,34 @@ async def shelf_more(id: str, skip: int = 0, p=Depends(current_profile)):
         c = next((x for x in (a["m"].get("catalogs") or []) if x.get("type") == kind and x.get("id") == cid), None) if a else None
         if not c:
             return {"items": [], "next": None}
-        metas = await catalog_page(a, c, skip)
-        if metas is None:
-            # Didnt answer, the page asks again next time instead of thinking the row ended
-            return {"items": [], "next": skip, "retry": True}
         summ, _, _ = all_summaries(p["id"])
         have = lib_by_meta_id(summ)
-        items = drop_dupes(drop_empty([have.get(m["id"]) or ext_preview(m, c["type"]) for m in metas]))
-        if p.get("kids"):
-            items = [i for i in items if not i.get("external") or kids_ok(i["genres"], i["imdb"])]
-        return {"items": items, "next": skip + len(metas) if metas else None}
+        items, at = [], skip
+        # A page with most of its titles left out (no banner) asks for the next one too, a few pages at most, so the row keeps growing
+        for _ in range(4):
+            metas = await catalog_page(a, c, at)
+            if metas is None:
+                if items:
+                    break
+                # Didnt answer, the page asks again next time instead of thinking the row ended
+                return {"items": [], "next": skip, "retry": True}
+            if not metas:
+                at = None
+                break
+            at += len(metas)
+            got = drop_dupes([cat_tile(m, c["type"], have) for m in metas])
+            if p.get("kids"):
+                got = [i for i in got if not i.get("external") or kids_ok(i["genres"], i["imdb"])]
+            items += await keep_banners(got)
+            if len(items) >= 12:
+                break
+        return {"items": items, "next": at}
     if id in ("movies", "shows"):
         r = await browse_list(p, "movie" if id == "movies" else "series", skip, take)
         return {"items": r["items"], "next": r["next"]}
     if id in UK_ROWS:
         summ, _, _ = all_summaries(p["id"])
-        items = await uk_items(id, summ, p.get("kids"), skip, 12)
+        items = await keep_banners(await uk_items(id, summ, p.get("kids"), skip, 12))
         pool = UKPOOL[UK_ROWS[id][1]]
         return {"items": items, "next": skip + 12 if (uk_more_left(id) or skip + 12 < len(pool["ok"])) else None}
     hit = HOME_FULL.get(p["id"])
@@ -3372,8 +3452,9 @@ def drop_lib_dupes(out):
 
 
 async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, src="", sort="added", q=""):
-    """Movies or TV Shows: the library first, then titles from the addon catalogs, a page at a time with the filters
-    applied. Catalogs that can filter by genre are asked for that genre, so a genre keeps going past the first page"""
+    """Movies or TV Shows: the addon catalogs (Cinemeta first) in there own order, a page at a time with the filters applied. The Library used
+    to come first, now it is only listed when asked for (src=lib), a title the Library has shows in its place in the catalog. Catalogs that can
+    filter by genre are asked for that genre, so a genre keeps going past the first page. Titles with no banner are left out (keep_banners)"""
     yr = lambda t: int(str(t.get("releaseInfo") or t.get("year") or "")[:4]) if str(t.get("releaseInfo") or t.get("year") or "")[:4].isdigit() else 0
     rating = lambda t: float(t["rating"]) if str(t.get("rating") or "").replace(".", "", 1).isdigit() else 0.0
     qn = norm(q)
@@ -3397,7 +3478,7 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
     key = keys.get(sort, keys["added"])
     summ, _, _ = all_summaries(p["id"])
     have = lib_by_meta_id(summ)
-    lib = [s for s in summ if s["kind"] == kind and keep(s)] if src != "ext" else []
+    lib = [s for s in summ if s["kind"] == kind and keep(s)] if src == "lib" else []
     lib.sort(key=key)
     ext, done = [], True
     need = skip + limit - len(lib)
@@ -3407,18 +3488,17 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
             hits = await asyncio.wait_for(addon_search(kind, q), 9)
         except asyncio.TimeoutError:
             hits = []
-        seen_t = DupSet(s for s in summ if s["kind"] == kind)
-        seen = set(have) | {s.get("imdb") for s in lib} | empty_ids()
-        found = []
+        seen_t, seen, found = DupSet(), set(), []
         for a, c, m in hits:
             if not m.get("id") or m["id"] in seen:
                 continue
             seen.add(m["id"])
-            t = ext_preview(m, c["type"])
+            t = cat_tile(m, c["type"], have)
             if t["kind"] != kind or (p.get("kids") and not kids_ok(t["genres"], t["imdb"])) or not keep(t):
                 continue
             if seen_t.take(t):
                 found.append(t)
+        found = await keep_banners(found)
         # Best match first (the addons list their own results most popular first, that order is kept inside the same score)
         found.sort(key=(lambda t: -name_score(q, t["name"])) if sort == "added" else key)
         ext, done = found, True
@@ -3430,13 +3510,13 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
             cats = [(a, c) for a, c in cats if not catalog_genres(c) or g0 in catalog_genres(c)]
         offs = {i: 0 for i in range(len(cats))}
         live = set(offs)
-        seen = set(have) | {s.get("imdb") for s in lib} | empty_ids()
-        seen_t = DupSet(s for s in summ if s["kind"] == kind)  # also what the library already has, by name and year
+        seen, seen_t = set(), DupSet()
         rounds = 0
         while live and len(ext) < need and rounds < 40:
             rounds += 1
             idx = sorted(live)
             pages = await asyncio.gather(*(catalog_page(cats[i][0], cats[i][1], offs[i], g0) for i in idx))
+            batch = []
             for i, metas in zip(idx, pages):
                 # An addon that's down is left out of this page instead of holding the whole list up
                 if metas is None:
@@ -3450,20 +3530,22 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
                     if m["id"] in seen:
                         continue
                     seen.add(m["id"])
-                    t = ext_preview(m, cats[i][1]["type"])
+                    t = cat_tile(m, cats[i][1]["type"], have)
                     if t["kind"] != kind:
                         continue
                     if p.get("kids") and not kids_ok(t["genres"], t["imdb"]):
                         continue
                     if keep(t, g0) and seen_t.take(t):
-                        ext.append(t)
+                        batch.append(t)
+            # Left out before counting, so a page stays full of titles that have a banner
+            ext += await keep_banners(batch)
         done = not live
         if sort != "added":
             ext.sort(key=key)
     all_ = lib + ext
     items = all_[skip:skip + limit]
     more = len(all_) > skip + limit or not done
-    return {"items": items, "next": skip + len(items) if more and items else None, "library": len(lib)}
+    return {"items": items, "next": skip + len(items) if more and items else None, "library": len(lib) if src == "lib" else None}
 
 
 @app.get("/api/browse")
@@ -3527,18 +3609,18 @@ def family_liked(p, summ):
 
 
 def addon_pool(pid, have, lib=()):
-    """Catalog titles from addons that have streams, shaped like library titles. added is when Kino first saw them"""
+    """The titles in the Home catalogs (Cinemeta first, each in the catalog's own order) as tiles, whether or not the Library or TorBox has them.
+    added is when Kino first saw them"""
     out, ids = {}, []
-    empty = empty_ids()
-    dups = DupSet(lib)
+    dups = DupSet()
     for a, c in home_catalogs():
         if c.get("type") not in ("movie", "series"):
             continue
         for m in (cached_catalog(a, c) or [])[:60]:
             mid = isinstance(m, dict) and m.get("id")
-            if not mid or mid in have or mid in out or mid in empty:
+            if not mid or mid in out:
                 continue
-            t = ext_preview(m, c["type"])
+            t = cat_tile(m, c["type"], have)
             if not dups.take(t):
                 continue
             out[mid] = t
@@ -3561,7 +3643,7 @@ def addon_pool(pid, have, lib=()):
         done[sh] = done.get(sh, False) or bool(r["watched"])
     for mid, s in out.items():
         s["added"] = first.get(mid, now)
-        s["watched"] = done.get(mid, False)
+        s["watched"] = done.get(mid, False) or s.get("watched", False)
     return list(out.values())
 
 
@@ -3593,42 +3675,18 @@ def shelf_title(c, a, several):
     return f"{n} {word}".strip()
 
 
-# ---- British rows on Home: TV from TVmaze (free, no key), films from Wikidata (free, no key). Both only keep what can actually be played: a title
-# needs at least MIN_SOURCES direct sources from the installed addons, each with enough seeders when the addon says (a source with 0 to 4 seeders is
-# as good as none). That is asked of the addons in the background and kept for a few hours, Home never waits for it.
+# ---- British rows on Home: TV from TVmaze (free, no key), films from Wikidata (free, no key). Made in the background and kept for a few hours,
+# Home never waits for it. They used to only keep titles the stream addons had a few sources for, now like every other row they are just
+# the lists themselves (with a banner), what plays is asked when Play is pressed
 UKTV = {"t": 0.0, "busy": False}
 UKPOOL = {k: {"c": [], "pos": 0, "ok": [], "lock": None} for k in ("series", "movie")}  # candidates, how far they were checked, those that passed
 UKTV_TYPES = {"Scripted", "Documentary", "Reality", "Game Show", "Talk Show", "Panel Show", "Animation"}
-MIN_SOURCES, MIN_SEEDERS = 3, 5
 UK_SPARQL = """SELECT ?imdb (MAX(?sl) AS ?links) (MIN(?d) AS ?date) WHERE {
   ?film wdt:P31 wd:%(cls)s; wdt:P495 wd:Q145; wdt:P345 ?imdb; wikibase:sitelinks ?sl; wdt:%(dateprop)s ?d.
   FILTER NOT EXISTS { ?film wdt:P495 ?other. FILTER(?other != wd:Q145) }
   FILTER(?sl > 5 && ?d > "%(since)s-01-01T00:00:00Z"^^xsd:dateTime)
 } GROUP BY ?imdb ORDER BY DESC(?links) LIMIT 500"""
 UK_WIKIDATA = {"movie": {"cls": "Q11424", "dateprop": "P577", "since": "1995"}, "series": {"cls": "Q5398426", "dateprop": "P580", "since": "1985"}}
-
-
-async def source_count(kind, vid):
-    """How many sources the addons have for a title right now (direct links, with enough seeders where the addon gives them)"""
-    rows = [a for a in addon_rows() if supports(a["m"], "stream", kind, vid)]
-
-    async def one(a):
-        try:
-            j = await addon_call(a, "stream", kind, vid, ttl=3 * 3600, timeout=15)
-        except Exception:
-            return 0
-        n = 0
-        for st in (j.get("streams") or [])[:40]:
-            if not isinstance(st, dict) or st.get("infoHash") or st.get("ytId") or st.get("externalUrl"):
-                continue
-            url = st.get("url")
-            if not (isinstance(url, str) and url.startswith(("http://", "https://"))):
-                continue
-            seeders = torrent_stats(st)[0]
-            if seeders is None or seeders >= MIN_SEEDERS:
-                n += 1
-        return n
-    return sum(await asyncio.gather(*(one(a) for a in rows))) if rows else 0
 
 
 async def uk_tv_candidates():
@@ -3717,7 +3775,8 @@ def uk_order(rows, cutoff=""):
 
 
 async def uk_check(kind, c):
-    """One candidate (meta or None, imdb, video id to look at): its details if it is good enough and has the sources, else None"""
+    """One candidate (meta or None, imdb, video id): its details if it is good enough, else None. It used to also need a few sources from the
+    stream addons, whether something plays is only asked when Play is pressed now"""
     meta, imdb, vid = c
     if meta is None:
         meta = await meta_lookup(kind, imdb)
@@ -3728,7 +3787,7 @@ async def uk_check(kind, c):
         if not meta or not meta.get("name") or rating < 6.0:
             return None
         meta = {**meta, "id": imdb, "type": kind, "imdbRating": rating}
-    return meta if await source_count(kind, vid) >= MIN_SOURCES else None
+    return meta
 
 
 async def uk_fill(kind, want):
@@ -3770,7 +3829,7 @@ async def uk_rows_refresh():
         got = len(UKPOOL["series"]["ok"]) + len(UKPOOL["movie"]["ok"])
         # Nothing found (no source addon yet, or they were all down) is looked at again in half an hour, not six
         UKTV["t"] = time.time() if got else time.time() - 5.5 * 3600
-        log.info("british rows: %d shows, %d films with enough sources (%d and %d candidates)", len(UKPOOL["series"]["ok"]), len(UKPOOL["movie"]["ok"]),
+        log.info("british rows: %d shows, %d films (%d and %d candidates)", len(UKPOOL["series"]["ok"]), len(UKPOOL["movie"]["ok"]),
                  len(UKPOOL["series"]["c"]), len(UKPOOL["movie"]["c"]))
     except Exception as e:
         log.info("british rows: %s", e)
@@ -3793,7 +3852,7 @@ async def uk_items(rid, summ, kids, skip, take):
     _, kind, _ = UK_ROWS[rid]
     await uk_fill(kind, skip + take)
     have = lib_by_meta_id(summ)
-    items = [have.get(m["id"]) or ext_preview(m, kind) for m in UKPOOL[kind]["ok"][skip:skip + take]]
+    items = [cat_tile(m, kind, have) for m in UKPOOL[kind]["ok"][skip:skip + take]]
     if kids:
         items = [i for i in items if not i.get("external") or kids_ok(i["genres"], i["imdb"])]
     return items
@@ -4072,21 +4131,11 @@ def season_shelf(summ, kids=False):
         return []
     if (SEASON["key"] != key or time.time() - SEASON["t"] > 12 * 3600) and not SEASON["busy"]:
         asyncio.create_task(season_refresh(key))
-    order = {imdb: i for i, (imdb, _, _) in enumerate(SEASON_TITLES[key])}
-    rx, genres = SEASON_WORDS[key], SEASON_GENRES.get(key, set())
-    known = sorted([s for s in summ if s.get("imdb") in order], key=lambda s: order[s["imdb"]])
-    got = {s["id"] for s in known}
-    extra = [s for s in summ if s["id"] not in got and (rx.search(s["name"] or "") or (key == "christmas" and rx.search(s.get("description") or ""))
-                                                       or (genres and {str(g).lower() for g in s["genres"]} & genres))]
-    extra.sort(key=imdb_score, reverse=True)
-    lib = known + extra[:24]
+    # The list for the season in its own order (best known first), whether the Library has them or not
     have = lib_by_meta_id(summ)
-    mine = {s.get("imdb") for s in lib}
-    ext = [x for x in (SEASON["ext"] if SEASON["key"] == key else []) if x["imdb"] not in have and x["imdb"] not in mine]
-    ext = drop_empty(ext, empty_ids())
+    items = [{**x, "watched": bool((have.get(x["imdb"]) or {}).get("watched"))} for x in (SEASON["ext"] if SEASON["key"] == key else [])]
     if kids:
-        ext = [x for x in ext if kids_ok(x["genres"], x["imdb"])]
-    items = lib + ext
+        items = [x for x in items if kids_ok(x["genres"], x["imdb"])]
     return [{"id": "season-" + key, "title": SEASON_NAMES[key], "style": "poster", "items": items}] if len(items) >= 4 else []
 
 
@@ -4097,7 +4146,7 @@ async def uk_shelves(summ, kids=False):
     have = lib_by_meta_id(summ)
     out = []
     for rid, (title, kind, src) in UK_ROWS.items():
-        items = [have.get(m["id"]) or ext_preview(m, kind) for m in UKPOOL[kind]["ok"]]
+        items = [cat_tile(m, kind, have) for m in UKPOOL[kind]["ok"]]
         if kids:
             items = [i for i in items if not i.get("external") or kids_ok(i["genres"], i["imdb"])]
         if len(items) >= 6:
@@ -4107,7 +4156,6 @@ async def uk_shelves(summ, kids=False):
 
 def addon_shelves(summ, kids=False):
     have = lib_by_meta_id(summ)
-    empty = empty_ids()
     per_addon = {}
     cats = home_catalogs()
     count = {}
@@ -4124,7 +4172,9 @@ def addon_shelves(summ, kids=False):
             if catalog_url(a, c) not in CAT_ERR or "too long" in CAT_ERR.get(catalog_url(a, c), ""):
                 per_addon.setdefault(a["id"], []).append({**row, "items": [], "pending": True})
             continue
-        items = drop_dupes(drop_empty([have.get(m.get("id")) or ext_preview(m, c["type"]) for m in metas[:24] if isinstance(m, dict) and m.get("id")], empty))
+        # The whole first page, not just the first 24, so the row is still full once the titles without a banner are left out. cat_pos is where
+        # each was in the catalog, the row carries on from there
+        items = drop_dupes([{**cat_tile(m, c["type"], have), "cat_pos": n} for n, m in enumerate(metas) if isinstance(m, dict) and m.get("id")])
         if kids:
             items = [i for i in items if not i.get("external") or kids_ok(i["genres"], i["imdb"])]
         if len(items) >= 3:
@@ -4188,8 +4238,8 @@ async def search(q: str, p=Depends(current_profile)):
         if sc == 0 and len(q) > 3 and q in norm(s.get("description") or ""):
             sc = 5
         if sc:
-            # Things in the library get a small push over the same match from an addon, ratings break ties
-            scored.append((sc + 8 + imdb_score(s), s))
+            # Ratings break ties. The Library used to get a push over the same match from an addon, now neither comes first for being saved
+            scored.append((sc + imdb_score(s), s))
     scored.sort(key=lambda x: x[0], reverse=True)
     for sc, s in scored:
         s["score"] = round(sc, 2)
@@ -4620,7 +4670,6 @@ async def search_ideas(q: str, p=Depends(current_profile)):
     out = []
     best = hits[0][1]
     have = lib_by_meta_id(summ)
-    empty = empty_ids()
     ext = {}
     want_ext = [k for k, sc in hits if k.startswith("ext:") and sc >= SEM_MIN and sc >= best - SEM_BAND]
     if want_ext:
@@ -4635,8 +4684,8 @@ async def search_ideas(q: str, p=Depends(current_profile)):
             continue
         if key.startswith("ext:"):
             m = ext.get(key)
-            # A title from the addons, not shown when the library has it (its own entry is there) or when no addon has a source for it
-            if not m or m["id"] in have or m["id"] in empty:
+            # A title from the addons, not shown when the library has it (its own entry is there)
+            if not m or m["id"] in have:
                 continue
             item = ext_preview({**m, "id": m["id"]}, m["type"])
             # The addons list far more than the admin looks through, and a genre can't tell an adult cartoon from a kids one, so a kids profile only gets
@@ -4648,6 +4697,7 @@ async def search_ideas(q: str, p=Depends(current_profile)):
         s = by_tid.get(key_tid.get(key))
         if s:
             out.append({**s, "idea": round(sc, 3)})
+    out = await keep_banners(out)
     if ai and ai["kind"] != "any":
         # "a show for my kid" or "movies like": only that kind, unless that would leave hardly anything
         same = [x for x in out if x["kind"] == ("series" if ai["kind"] == "series" else "movie")]
@@ -4738,7 +4788,6 @@ async def search_addons(q: str, videos: int = 0, p=Depends(current_profile)):
     if q and addon_rows():
         summ, _, _ = all_summaries(p["id"])
         have = lib_by_meta_id(summ)
-        empty = empty_ids()
         # Two to four words that are a name might be an actor or director, asked at the same time as the addons
         ptask = asyncio.create_task(wikidata_person(q)) if not videos and 2 <= len(q.split()) <= 4 and not re.search(r"\d", q) else None
         try:
@@ -4754,7 +4803,7 @@ async def search_addons(q: str, videos: int = 0, p=Depends(current_profile)):
         seen, rank, seen_t = {}, {}, DupSet(summ)
         for a, c, m in hits:
             mid = m.get("id")
-            if not mid or mid in have or (mid in empty and not video_type(c.get("type"))):
+            if not mid or mid in have:
                 continue
             # Each addon already lists its results most popular first, so the position counts too
             pos = rank[(a["id"], c.get("id"), c.get("type"))] = rank.get((a["id"], c.get("id"), c.get("type")), -1) + 1
@@ -4793,7 +4842,7 @@ async def search_addons(q: str, videos: int = 0, p=Depends(current_profile)):
             known = {x.get("imdb") for x in external}
             mine = []
             for imdb, links, date, tv, label in ranked:
-                if imdb in have or imdb in known or imdb in empty:
+                if imdb in have or imdb in known:
                     continue
                 item = {**ext_preview({"id": imdb, "type": "series" if tv else "movie", "name": label, "releaseInfo": date[:4] or None}, "series" if tv else "movie"), "source": person["name"]}
                 if p.get("kids") and not kids_ok(item["genres"], imdb):
@@ -4803,6 +4852,8 @@ async def search_addons(q: str, videos: int = 0, p=Depends(current_profile)):
                 if len(mine) >= 40:
                     break
             external = mine + external
+        # Films and shows with no banner are left out like everywhere else (videos and channels always stay)
+        external = await keep_banners(external[:200])
     return {"external": external[:120], "person": person["name"] if person and not videos else None}
 
 
@@ -4835,6 +4886,22 @@ async def rank_by_popularity(items):
         i["rating"] = i.get("rating") or m.get("rating")
 
 
+def season_rows(have, videos):
+    """The season picker's list: [{season, episodes, date}] sorted by season. `have` is a set of (season, episode) that can be played now,
+    `videos` the episodes the details know about. A season with nothing out yet has 0 episodes and the day its first one comes out (or None)"""
+    count = collections.Counter(s for s, _ in have)
+    out = {s: {"season": s, "episodes": n, "date": None} for s, n in count.items()}
+    for v in videos:
+        s = v.get("season")
+        if not s or count.get(s):
+            continue
+        row = out.setdefault(s, {"season": s, "episodes": 0, "date": None})
+        day = str(v.get("released") or "")[:10]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and (not row["date"] or day < row["date"]):
+            row["date"] = day
+    return [out[s] for s in sorted(out)]
+
+
 @app.get("/api/title/{tid}")
 async def title(tid: str, request: Request, p=Depends(current_profile)):
     t = LIB["titles"].get(tid)
@@ -4842,6 +4909,13 @@ async def title(tid: str, request: Request, p=Depends(current_profile)):
         raise HTTPException(404, "That title isn't in the library anymore")
     meta = meta_for(t)
     title_allowed(p, t, meta)
+    if t["kind"] == "series" and series_stale(meta) and not OFFLINE_META:
+        # The episode list is older than SERIES_META_SECS: asked again from Cinemeta and the meta addons, a few seconds at most, a slow
+        # answer carries on in the background for next time
+        try:
+            meta = await asyncio.wait_for(asyncio.shield(refresh_lib_series(t)), 4) or meta
+        except Exception:
+            pass
     wm, rm = watch_map(p["id"]), rating_map(p["id"])
     eps = {(v["season"], v["episode"]): v for v in (meta or {}).get("videos", [])}
     files = []
@@ -4857,16 +4931,20 @@ async def title(tid: str, request: Request, p=Depends(current_profile)):
                       "progress": {"pos": w["pos"], "dur": w["dur"], "updated": w["updated"]} if w and not w["watched"] else None,
                       "watched": bool(w and w["watched"]), "last": w["updated"] if w else None, "hand": f["rel"] in hand_rels})  # last: when it was last played, finished or not, so the page knows which episode you are on
     out = title_summary(t, meta, wm, rm)
-    # Seasons that have aired but have no file here, they can still be played from the addons
+    # Seasons with no file here: every one any source knows, they can still be played from the addons. One that has nothing out yet is in
+    # upcoming_seasons as well (it used to be left out altogether, so a show could have a season less than in Stremio)
     have = {f["season"] for f in files}
     today = time.strftime("%Y-%m-%d")
-    more = sorted({v["season"] for v in (meta or {}).get("videos", []) if v.get("season") and v["season"] not in have and str(v.get("released") or "9999")[:10] <= today}) if t["kind"] == "series" else []
+    vids = (meta or {}).get("videos", []) if t["kind"] == "series" else []
+    more = sorted({v["season"] for v in vids if v.get("season") and v["season"] not in have})
+    upcoming = [s_ for s_ in more if not any(aired(v.get("released")) and v.get("released") for v in vids if v.get("season") == s_)]
     # Aired episodes of the seasons that do have files but not all of them (a season downloaded in part): they stay on the page and play from the addons
     got = {(f["season"], f["episode"]) for f in files}
     pd_ok = bool(meta and t["kind"] == "series" and any(supports(a["m"], "stream", "series", meta["id"] + ":1:1") for a in addon_rows()))
+    # Every aired episode that isn't in the Library, in any season: the page lists them in their place and Play finds a source for them
     missing = [{"season": v["season"], "episode": v["episode"], "video_id": ep_video_id(meta["id"], v), "ep_name": v.get("name"), "ep_overview": v.get("overview"), "thumbnail": v.get("thumbnail")}
                for v in sorted((meta or {}).get("videos", []), key=lambda v: (v.get("season") or 0, v.get("episode") or 0))
-               if pd_ok and v.get("season") in have and v.get("episode") and (v["season"], v["episode"]) not in got and str(v.get("released") or "9999")[:10] <= today]
+               if pd_ok and v.get("season") and v.get("episode") and (v["season"], v["episode"]) not in got and str(v.get("released") or "9999")[:10] <= today]
     # Every aired episode that isn't in the Library, whatever the season, so "what to play next" can carry on past what is saved
     future = [{"season": v["season"], "episode": v["episode"], "video_id": ep_video_id(meta["id"], v), "ep_name": v.get("name")}
               for v in sorted((meta or {}).get("videos", []), key=lambda v: (v.get("season") or 0, v.get("episode") or 0))
@@ -4881,7 +4959,10 @@ async def title(tid: str, request: Request, p=Depends(current_profile)):
                      progress={"pos": w["pos"], "dur": w["dur"], "updated": w["updated"]} if w and not w["watched"] else None)
     lk = list_key_for(t, meta)
     mylist_checked(p["id"], lk)
-    out.update(more_seasons=more, missing=missing, future=future, in_list=in_list(p["id"], lk), list_key=lk, kids_key=kid_key((meta or {}).get("id"), t["id"]),
+    # The season picker: one row per season with how many episodes it has, the Library's and the ones played from a source alike
+    keys = {(f["season"] or 0, f["episode"] if f["episode"] is not None else f["id"]) for f in files}
+    out["season_info"] = season_rows(keys | {(m_["season"], m_["episode"]) for m_ in missing}, vids if pd_ok else [])
+    out.update(more_seasons=more, upcoming_seasons=upcoming, missing=missing, future=future, in_list=in_list(p["id"], lk), list_key=lk, kids_key=kid_key((meta or {}).get("id"), t["id"]),
                kids_allowed=kids_ok((meta or {}).get("genres"), kid_key((meta or {}).get("id"), t["id"])), files=files, cast=(meta or {}).get("cast", []), director=(meta or {}).get("director"),
                guess_name=t["guess_name"], is_admin=bool(admin_user(request)),
                pd_streams=bool(meta and t["kind"] == "series" and any(supports(a["m"], "stream", "series", meta["id"] + ":1:1") for a in addon_rows())))
@@ -4904,12 +4985,12 @@ def set_watched(pid, fids, watched):
 async def watched(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     if b.get("title_id"):
-        t = LIB["titles"].get(b["title_id"])
+        t = LIB["titles"].get(str(b["title_id"]))  # str: a list or object as the id was a 500 (unhashable)
         if not t:
             raise HTTPException(404, "Unknown title")
         fids = t["files"]
     else:
-        fids = [x for x in [b.get("file_id")] if x in LIB["files"]]
+        fids = [x for x in [str(b.get("file_id"))] if x in LIB["files"]]
         if not fids:
             raise HTTPException(404, "Unknown file")
     set_watched(p["id"], fids, bool(b.get("watched")))
@@ -4935,7 +5016,7 @@ EXT_RATE_RX = re.compile(r"ext:(movie|series)/(tt\d{5,10})")
 async def rate(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     try:
-        tid, v = b.get("title_id"), int(b.get("value") or 0)
+        tid, v = str(b.get("title_id")), int(b.get("value") or 0)
     except (TypeError, ValueError):
         raise HTTPException(400, "The rating has to be a number")
     # A title in the library, or one from an addon (kept as ext:movie/tt1234567)
@@ -5065,9 +5146,14 @@ MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".m
         ".webm": "video/webm", ".avi": "video/x-msvideo", ".ts": "video/mp2t", ".wmv": "video/x-ms-wmv"}
 
 
-def range_response(path, request, download_name=None):
+async def range_response(path, request, download_name=None):
     t0 = time.time()
-    size = os.path.getsize(path)
+    # The size lookup goes to the Storage Box. Done here on the event loop, a slow or frozen sshfs stopped every other
+    # request in Kino until it answered, so it runs on the media threads and gives up after a while
+    try:
+        size = await asyncio.wait_for(asyncio.wrap_future(MEDIA_POOL.submit(os.path.getsize, path)), 30)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "The Storage Box isn't answering right now, try again in a minute")
     if time.time() - t0 > 1:
         # Just looking the file up took over a second, the Storage Box (sshfs) is struggling right now
         playlog("slow_storage", None, "library", ua_platform(request.headers.get("user-agent")), None, time.time() - t0, {"file": Path(path).name[:80]})
@@ -5162,7 +5248,7 @@ async def read_ahead(path, start, end):
 async def stream_direct(fid: str, request: Request, p=Depends(current_profile)):
     f = file_or_404(fid)
     kids_block_file(p, f)
-    return count_direct(range_response(f["path"], request))
+    return count_direct(await range_response(f["path"], request))
 
 
 def count_direct(r):
@@ -5180,7 +5266,7 @@ async def download(fid: str, u: str, exp: int, sig: str, request: Request):
     if not ip_allowed(client_ip(request)):
         raise HTTPException(403, "This network isn't on the allow list")
     f = file_or_404(fid)
-    return count_direct(range_response(f["path"], request, download_name=f["name"] if request.query_params.get("save") else None))
+    return count_direct(await range_response(f["path"], request, download_name=f["name"] if request.query_params.get("save") else None))
 
 
 @app.post("/api/play/{fid}")
@@ -5466,7 +5552,7 @@ async def subtitles(fid: str, sub_id: str, p=Depends(current_profile)):
         s = next((s for s in f["ext_subs"] if s["id"] == sub_id), None)
         if not s:
             raise HTTPException(404, "Subtitle not found")
-        raw = Path(s["path"]).read_bytes()
+        raw = await asyncio.wrap_future(MEDIA_POOL.submit(Path(s["path"]).read_bytes))  # off the event loop, it is on the Storage Box too
         txt = raw.decode("utf-8-sig", errors="ignore")
         if "�" in txt or not txt.strip():
             txt = raw.decode("latin-1")
@@ -5998,7 +6084,7 @@ def up_stats():
                      "wait": int(max(0, st.blocked_until - now)), "open": st.active, "peak": st.peak,
                      "last": [{"ago": int(now - t), "open": a, "recent": r_} for t, a, r_ in st.limited_at[-3:]]})
     rows.sort(key=lambda r_: -(r_["limited"] * 1000 + r_["list"] + r_["check"] + r_["play"]))
-    return {"hosts": rows[:30], "merged": UP_SAVED["merged"], "stale": UP_SAVED["stale"], "ips": OUTBOUND_IPS, "per_host": UPSTREAM_PER_HOST}
+    return {"hosts": rows[:30], "merged": UP_SAVED["merged"], "stale": UP_SAVED["stale"], "ips": OUTBOUND_IPS, "per_host": UPSTREAM_PER_HOST, "banners": banner_summary()}
 
 
 def ac(key="", **kw):
@@ -6223,6 +6309,32 @@ async def fetch_json_now(url, timeout, old):
     return j
 
 
+def addon_error_text(e):
+    """A short plain reason an addon request failed, for the admin. Never the address, it can hold the addon's key"""
+    if isinstance(e, HTTPException):
+        return str(e.detail)
+    if isinstance(e, httpx.TimeoutException):
+        return "It took too long to answer"
+    if isinstance(e, (httpx.ConnectError, socket.gaierror)):
+        return "Couldn't connect to it"
+    if isinstance(e, httpx.HTTPError):
+        return f"The connection failed ({type(e).__name__})"
+    return str(e) or type(e).__name__
+
+
+async def fetch_manifest(url):
+    """The addon's manifest, checked to be one. Network failures come back as a clear 502 and not a server error"""
+    try:
+        j = await fetch_json(url, ttl=0)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't get the addon: {addon_error_text(e)}")
+    if not isinstance(j, dict) or not j.get("id") or not isinstance(j.get("resources"), list):
+        raise HTTPException(400, "That link didn't return a Stremio addon manifest")
+    return j
+
+
 def addon_base(url):
     url = str(url or "").strip()
     if url.startswith("stremio://"):
@@ -6294,6 +6406,8 @@ def manifest_summary(a):
             "uses": {"catalogs": bool(cats), "meta": "meta" in res, "subtitles": "subtitles" in res,
                      "events": bool(res & {"player", "library"}), "streams": "stream" in res},
             "configurable": bool((m.get("behaviorHints") or {}).get("configurable")),
+            # Stremio's Configure button opens /configure next to the manifest, the page the addon gives a new link on
+            "configure_url": a["base"] + "/configure" if (m.get("behaviorHints") or {}).get("configurable") or (m.get("behaviorHints") or {}).get("configurationRequired") else None,
             "config_required": bool((m.get("behaviorHints") or {}).get("configurationRequired")), "catalogs": cats}
 
 
@@ -6388,111 +6502,224 @@ def cat_timeout(c):
 
 async def refresh_catalogs():
     if CAT_STATE["refreshing"]:
+        # An addon installed or changed while a run is going is not in that run's list, so one more run follows it
+        CAT_STATE["again"] = True
         return
     CAT_STATE["refreshing"] = True
     try:
-        # A few at a time, so one slow addon (youtubio can take a minute) doesnt hold every other row up
-        gate = asyncio.Semaphore(4)
-
-        async def one(a, c):
-            u = catalog_url(a, c)
-            async with gate:
-                try:
-                    j = await fetch_json(u, ttl=3600, timeout=cat_timeout(c))
-                    CAT_ERR.pop(u, None) if (j.get("metas") if isinstance(j, dict) else None) else CAT_ERR.__setitem__(u, "The addon sent an empty list")
-                except Exception as e:
-                    CAT_ERR[u] = "Took too long to answer" if isinstance(e, httpx.TimeoutException) else f"Failed: {str(e)[:80] or type(e).__name__}"
-                    log.info("catalog %s/%s failed: %s", a["m"].get("name"), c.get("id"), e)
-        await asyncio.gather(*(one(a, c) for a, c in home_catalogs()))
-        await asyncio.to_thread(purge_notices)
+        CAT_STATE["again"] = False
+        await refresh_catalogs_once()
+        while CAT_STATE.get("again"):
+            CAT_STATE["again"] = False
+            await refresh_catalogs_once()
     finally:
         CAT_STATE["refreshing"] = False
+
+
+async def refresh_catalogs_once():
+    # A few at a time, so one slow addon (youtubio can take a minute) doesnt hold every other row up
+    gate = asyncio.Semaphore(4)
+
+    async def one(a, c):
+        u = catalog_url(a, c)
+        async with gate:
+            try:
+                j = await fetch_json(u, ttl=3600, timeout=cat_timeout(c))
+                CAT_ERR.pop(u, None) if (j.get("metas") if isinstance(j, dict) else None) else CAT_ERR.__setitem__(u, "The addon sent an empty list")
+            except Exception as e:
+                CAT_ERR[u] = "Took too long to answer" if isinstance(e, httpx.TimeoutException) else f"Failed: {addon_error_text(e)[:80]}"
+                log.info("catalog %s/%s failed: %s", a["m"].get("name"), c.get("id"), e)
+    await asyncio.gather(*(one(a, c) for a, c in home_catalogs()))
+    await asyncio.to_thread(purge_notices)
 
 
 async def catalog_worker():
     while True:
         await refresh_catalogs()
         try:
-            await check_sources()
+            await warm_banners()
         except Exception as e:
-            log.info("source check failed: %s", e)
+            log.info("banner check failed: %s", e)
         await asyncio.sleep(1800)
 
 
-# ---------------------------------------------------------------- titles with nothing to play
-# Addon catalogs list loads of things none of your stream addons (or TorBox) have a copy of. Those get checked in
-# the background and hidden from Home, Movies, TV Shows and search. Only a clear answer hides anything: every stream
-# addon has to have answered and said nothing. A slow or broken addon means "dont know", which stays visible.
-# A show counts as empty only when its first two episodes both have nothing. Anything opened directly still works,
-# and a title found to have sources later comes straight back
-NOSRC_DAYS = 3
-
-
-def sources_known(mid):
-    r = db().q("SELECT has, checked FROM sources_seen WHERE id = ?", (mid,))
-    return dict(r[0]) if r else None
-
-
+# ---------------------------------------------------------------- what a title had to play
+# The streams page notes what each title turned out to have. It used to also hide catalog titles a background check found nothing
+# for from Home, Movies, TV Shows and search, thats gone: the lists are the catalogs as they are (Cinemeta first), whether something
+# plays is only asked when Play is pressed
 def note_sources(kind, mid, has):
     db().q("INSERT OR REPLACE INTO sources_seen VALUES (?,?,?,?)", (mid, kind, 1 if has else 0, time.time()))
 
 
-def empty_ids():
-    return {r["id"] for r in db().q("SELECT id FROM sources_seen WHERE has = 0 AND checked > ?", (time.time() - NOSRC_DAYS * 86400,))}
+# ---------------------------------------------------------------- banners
+# A film or show with no wide picture (the background the hero and the wide tiles use) is nearly always an obscure one nobody wants, so they
+# are kept out of every list made from the catalogs: Home rows, the hero, Movies, TV Shows, search, the picks and the explore row. Cinemeta
+# gives every title a background link (images.metahub.space/background/medium/tt.../img) even when there is no picture behind it, that
+# link just answers 404. So the link being there says nothing on its own, each one is asked once with a HEAD (nothing is downloaded) and
+# the answer is kept in the banners table: 10 days for one thats there, 3 days for a missing one so a new picture turns up. Your own rows
+# (Continue Watching, My List, the Library's rows, Loved by the Family) are never filtered, a poster alone isnt enough for the rest.
+# HIDE_NO_BANNER=0 in kino.env turns it off
+HIDE_NO_BANNER = env("HIDE_NO_BANNER", "1") != "0"
+BANNER_OK_SECS, BANNER_MISS_SECS = 10 * 86400, 3 * 86400
+BANNER_WAIT = 3.0       # how long a list waits for pictures it hasnt asked about yet, the rest carry on in the background
+BANNER_MIN_BYTES = 2000  # an "image" smaller than this is a placeholder, not a picture
+BANNER_STATS = {"dropped": 0, "pending": 0, "errors": 0, "checked": 0}  # since the server started, for the Server page
+BANNER_MEM = {}          # url -> (has a picture, when asked)
+BANNER_INFLIGHT = {}     # url -> the check on its way
+BANNER_GATE = {}         # event loop -> semaphore, 8 checks at a time
+BANNER_PENDING = object()
 
 
-def drop_empty(items, empty=None):
-    """Takes out addon titles known to have nothing to play, library titles and youtube style videos always stay"""
-    empty = empty_ids() if empty is None else empty
-    if not empty:
-        return items
-    return [i for i in items if not (i.get("external") and i.get("kind") in ("movie", "series") and i.get("imdb") in empty)]
+def banner_item(t):
+    """True for the tiles that need a banner: films and shows from the catalogs. Library tiles, videos and live channels are left alone"""
+    return bool(t.get("external")) and t.get("kind") in ("movie", "series")
 
 
-async def has_sources(kind, mid):
-    """True, False, or None when it cant be sure (an addon didnt answer, or theres nothing to ask)"""
-    vids = [mid] if kind == "movie" else [f"{mid}:1:1", f"{mid}:1:2"]
-    rows = [a for a in addon_rows() if supports(a["m"], "stream", kind, vids[0])]
-    if not rows:
-        return None
-    for vid in vids:
-        for a in rows:
-            try:
-                j = await addon_call(a, "stream", kind, vid, ttl=3 * 3600, timeout=30)
-            except Exception:
+def banner_known(url):
+    hit = BANNER_MEM.get(url)
+    if hit is None:
+        r = db().q("SELECT ok, checked FROM banners WHERE url = ?", (url,))
+        if r:
+            hit = BANNER_MEM[url] = (bool(r[0]["ok"]), r[0]["checked"])
+    if hit and time.time() - hit[1] < (BANNER_OK_SECS if hit[0] else BANNER_MISS_SECS):
+        return hit[0]
+    # The picture proxy fetched it already for somebody, thats as good as asking
+    seen = DATA_DIR / "img" / (hashlib.sha1(url.encode()).hexdigest() + ".json")
+    if seen.exists() and (read_json(str(seen)) or {}).get("type"):
+        return True
+    return None
+
+
+async def banner_probe(url):
+    """True when the link answers with a real picture, False when it clearly doesnt (404, gone, not an image, a tiny placeholder), None when
+    it cant be told (the host erroring, timing out or busy, that isnt the titles fault)"""
+    try:
+        for _ in range(4):
+            u = urlparse(url)
+            if not u.hostname or (u.scheme != "https" and not (u.scheme == "http" and ADDON_ALLOW_PRIVATE)):
+                return False  # the apps only show https pictures
+            async with ac(url, timeout=8, follow_redirects=False, headers={"User-Agent": "kino-dashboard"}) as c:
+                r = await c.send(await pinned_request(c, "HEAD", url))
+            if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                url = urljoin(url, r.headers["location"])  # metahub sends missing ones on to live.metahub.space, which says 404
+                continue
+            if r.status_code in (404, 410):
+                return False
+            if r.status_code != 200:
                 return None
-            for st in (j.get("streams") or []) if isinstance(j, dict) else []:
-                if isinstance(st, dict) and st.get("url") and not (st.get("infoHash") or st.get("ytId") or st.get("externalUrl")):
-                    return True
-    return False
+            if not r.headers.get("content-type", "").startswith("image/"):
+                return False
+            n = r.headers.get("content-length", "")
+            return not (n.isdigit() and int(n) < BANNER_MIN_BYTES)
+        return None
+    except HTTPException as e:
+        return False if e.status_code == 400 else None  # 400: a private address, never a picture the apps could show
+    except Exception:
+        return None
 
 
-async def check_sources(limit=300):
-    """Goes through the films and shows on the Home rows, a couple at a time so the stream addons arent hammered"""
-    todo, seen = [], set()
-    for a, c in home_catalogs():
-        if c.get("type") not in ("movie", "series"):
-            continue
-        for m in (cached_catalog(a, c) or [])[:40]:
-            mid = isinstance(m, dict) and m.get("id")
-            if not mid or mid in seen:
-                continue
-            seen.add(mid)
-            k = sources_known(mid)
-            if k and time.time() - k["checked"] < NOSRC_DAYS * 86400:
-                continue
-            todo.append((c["type"], mid))
-    gate = asyncio.Semaphore(2)
+async def banner_run(url):
+    loop = asyncio.get_running_loop()
+    gate = BANNER_GATE.get(loop)
+    if gate is None:
+        BANNER_GATE.clear()
+        gate = BANNER_GATE[loop] = asyncio.Semaphore(8)
+    async with gate:
+        ok = await banner_probe(url)
+    BANNER_STATS["checked"] += 1
+    if ok is None:
+        BANNER_STATS["errors"] += 1
+        return None
+    now = time.time()
+    if len(BANNER_MEM) > 50000:
+        BANNER_MEM.clear()
+    BANNER_MEM[url] = (ok, now)
+    db().q("INSERT OR REPLACE INTO banners VALUES (?,?,?)", (url, 1 if ok else 0, now))
+    return ok
 
-    async def one(kind, mid):
-        async with gate:
-            has = await has_sources(kind, mid)
-            if has is not None:
-                note_sources(kind, mid, has)
-            await asyncio.sleep(0.5)
-    await asyncio.gather(*(one(k, m) for k, m in todo[:limit]))
+
+def banner_task(url):
+    f = BANNER_INFLIGHT.get(url)
+    if f is None or f.get_loop() is not asyncio.get_running_loop():
+        f = asyncio.ensure_future(banner_run(url))
+        BANNER_INFLIGHT[url] = f
+        f.add_done_callback(lambda _, u=url: BANNER_INFLIGHT.pop(u, None) if BANNER_INFLIGHT.get(u) is _ else None)
+    return f
+
+
+async def banner_check(urls, wait=BANNER_WAIT):
+    """url -> True, False, None (couldnt be told) or BANNER_PENDING (still being asked when `wait` ran out, it carries on in the background).
+    wait=None waits for all of them"""
+    out, todo = {}, []
+    for u in {u for u in urls if u}:
+        k = banner_known(u)
+        if k is None:
+            todo.append(u)
+        else:
+            out[u] = k
     if todo:
-        log.info("checked %d addon titles for sources", min(len(todo), limit))
+        tasks = [banner_task(u) for u in todo]
+        if wait is None or wait > 0:
+            await asyncio.wait([asyncio.shield(t) for t in tasks], timeout=wait)
+        for u, t in zip(todo, tasks):
+            out[u] = t.result() if t.done() and not t.cancelled() else BANNER_PENDING
+    return out
+
+
+async def keep_banners(items, wait=BANNER_WAIT):
+    """items without the catalog films and shows that have no wide picture (see above), in the same order. Library titles, videos and
+    channels always stay. One still being checked when the wait runs out is left out of this answer, one whose picture host is having
+    trouble stays"""
+    if not HIDE_NO_BANNER:
+        return items
+    res = await banner_check([t.get("background") for t in items if banner_item(t)], wait)
+    out = []
+    for t in items:
+        if not banner_item(t):
+            out.append(t)
+            continue
+        ok = res.get(t.get("background")) if t.get("background") else False
+        if ok is True or ok is None:
+            out.append(t)
+        elif ok is BANNER_PENDING:
+            BANNER_STATS["pending"] += 1
+        else:
+            BANNER_STATS["dropped"] += 1
+    return out
+
+
+def banner_summary():
+    r = db().q("SELECT SUM(ok = 1) AS yes, SUM(ok = 0) AS no FROM banners")[0]
+    return {"on": HIDE_NO_BANNER, "dropped": BANNER_STATS["dropped"], "pending": BANNER_STATS["pending"], "errors": BANNER_STATS["errors"],
+            "checked": BANNER_STATS["checked"], "with": r["yes"] or 0, "missing": r["no"] or 0}
+
+
+async def warm_banners():
+    """Asks about the pictures of everything the Home catalogs list, after each catalog refresh, so Home hardly ever waits for it"""
+    if not HIDE_NO_BANNER:
+        return
+    urls = []
+    for a, c in home_catalogs():
+        if c.get("type") not in ("movie", "series", "anime"):
+            continue
+        for m in cached_catalog(a, c) or []:
+            if isinstance(m, dict) and m.get("id"):
+                t = ext_preview(m, c["type"])
+                if banner_item(t) and t.get("background"):
+                    urls.append(t["background"])
+    got = await banner_check(urls, None)
+    if got:
+        log.info("banners: %d asked about, %d without a picture", len(got), sum(1 for v in got.values() if v is False))
+
+
+def cat_tile(m, kind, have=None):
+    """A catalog item as a tile (an addon tile even when the Library has it too, its page sends you on to the Library one). Watched comes
+    from the Library copy when there is one"""
+    t = ext_preview(m, kind)
+    s = (have or {}).get(t.get("imdb"))
+    if s:
+        t["watched"] = bool(s.get("watched"))
+    return t
 
 
 def cached_catalog(a, c):
@@ -6500,14 +6727,19 @@ def cached_catalog(a, c):
     return hit[1].get("metas") or [] if hit and isinstance(hit[1], dict) else None
 
 
-async def meta_lookup(kind, mid):
-    """Full details for any id, cinemeta for imdb ids and the installed meta addons for the rest"""
+async def meta_lookup(kind, mid, full=False):
+    """Full details for any id, cinemeta for imdb ids and the installed meta addons for the rest. full=True for a show's own page: the episode
+    list is put together from Cinemeta and every meta addon (merged_series_meta) and asked again once its older than SERIES_META_SECS.
+    Lists of titles (search ranking, the British and seasonal rows) dont need that and keep using what is kept, up to 3 days"""
     key = f"ext:{kind}:{mid}"
     m, fetched = cached_meta(key)
     if m is not None and time.time() - fetched < 3 * 86400:
-        return m if m.get("id") else None
+        if not (full and kind == "series" and m.get("id") and time.time() - (m.get("merged_at") or 0) >= SERIES_META_SECS):
+            return m if m.get("id") else None
     got = None
-    if str(mid).startswith("tt") and not OFFLINE_META:
+    if full and kind == "series" and not OFFLINE_META:
+        got = await merged_series_meta(mid)
+    if not got and str(mid).startswith("tt") and not OFFLINE_META:
         async with httpx.AsyncClient(headers={"User-Agent": "kino-dashboard"}) as client:
             try:
                 got = await cinemeta_meta(client, kind, mid)
@@ -6515,8 +6747,137 @@ async def meta_lookup(kind, mid):
                 got = None
     if not got:
         got = await addon_meta(kind, mid)
+    if not got and m and m.get("id"):
+        return m  # nobody answered just now, what was kept beats nothing
+    if got and m and m.get("id") == got.get("id") and kind == "series":
+        # A season once known never goes away because one answer left it out
+        got["videos"] = merge_videos([got.get("videos"), m.get("videos")])
+        got.setdefault("merged_at", m.get("merged_at"))
     meta_put(key, got)
     return got
+
+
+# ---------------------------------------------------------------- a show's seasons and episodes from every source
+# Cinemeta is often late with a new season (or lists it before it has dates), while the meta addons people use in Stremio (TMDB, TVDB based and
+# the like) have it already. Kino only ever read Cinemeta for an imdb id, and the details were kept for days (a week for Library shows), and a
+# Library show's page left out every season with no aired episode. So a show could have a season less than in Stremio. Now a show's episode
+# list is every episode any source knows (by season and episode number), the most complete entry for each, kept 6 hours (SERIES_META_HOURS),
+# asked again when the show's page opens after that or when Continue Watching points past the end of what is known. Unaired episodes stay,
+# marked upcoming, and no source can take away a season another one has
+SERIES_META_SECS = hours_env("SERIES_META_HOURS", 6, 1, 72) * 3600
+SERIES_REFRESH_AT = {}  # show id -> when it was last asked again from Continue Watching
+EP_FIELDS = ("name", "overview", "thumbnail", "released")
+
+
+def merge_videos(lists):
+    """One episode list out of several (the first list wins ties, so Cinemeta's ids stay): every (season, episode) any of them has, once, from
+    the entry with the most filled in, with the gaps filled from the others. Specials (season 0) stay, entries with no season or number dont"""
+    by = {}
+    for vids in lists:
+        for v in vids or []:
+            if not isinstance(v, dict):
+                continue
+            try:
+                se = (int(v.get("season")), int(v.get("episode") if v.get("episode") is not None else v.get("number")))
+            except (TypeError, ValueError):
+                continue
+            cur = by.get(se)
+            if cur is None:
+                by[se] = {**v, "season": se[0], "episode": se[1]}
+                continue
+            rich = lambda x: sum(1 for f in EP_FIELDS if x.get(f))
+            base, other = (v, cur) if rich(v) > rich(cur) else (cur, v)
+            out = {**base, "season": se[0], "episode": se[1], "id": cur.get("id") or v.get("id")}
+            for f in EP_FIELDS:
+                if not out.get(f) and other.get(f):
+                    out[f] = other[f]
+            by[se] = out
+    return [by[k] for k in sorted(by)]
+
+
+async def series_meta_sources(mid):
+    """Cinemeta and every installed addon with details for this show, asked at the same time: [(name, details or None)], Cinemeta first then
+    the addons in the order they were added. The Cinemeta addon itself is skipped, Cinemeta is asked directly"""
+    jobs = []
+    if str(mid).startswith("tt"):
+        async def cm():
+            async with httpx.AsyncClient(headers={"User-Agent": "kino-dashboard"}) as client:
+                return await cinemeta_meta(client, "series", mid)
+        jobs.append(("Cinemeta", cm()))
+    for a in addon_rows():
+        if "cinemeta" in str(a["url"]).lower() or not supports(a["m"], "meta", "series", mid):
+            continue
+
+        async def one(a=a):
+            j = await addon_call(a, "meta", "series", mid, ttl=SERIES_META_SECS, timeout=12)
+            return slim_meta(j["meta"], "series") if isinstance(j, dict) and isinstance(j.get("meta"), dict) else None
+        jobs.append((a["m"].get("name") or "addon", one()))
+    res = await asyncio.gather(*(asyncio.wait_for(j, 15) for _, j in jobs), return_exceptions=True)
+    out = []
+    for (name, _), r in zip(jobs, res):
+        if isinstance(r, BaseException):
+            log.info("series details from %s for %s failed: %s", name, mid, str(r)[:100])
+            r = None
+        out.append((name, r if isinstance(r, dict) else None))
+    return out
+
+
+async def merged_series_meta(mid):
+    """A show's details from the first source that has them, with the episodes of all of them merged (merge_videos). An addon whose show has
+    a different name is left out, some list the wrong show under an id. None when nobody had anything"""
+    got = [(n, m) for n, m in await series_meta_sources(mid) if m]
+    if not got:
+        return None
+    base = {**got[0][1], "id": mid}
+    same = [m for _, m in got if same_title(base.get("name") or "", m.get("name") or "")]
+    base["videos"] = merge_videos([m.get("videos") for m in same])
+    for f in ("poster", "background", "logo", "description"):
+        if not base.get(f):
+            base[f] = next((m.get(f) for m in same if m.get(f)), None)
+    base["merged_at"] = time.time()
+    base["sources"] = [n for n, m in got if m in same]
+    return base
+
+
+async def refresh_lib_series(t):
+    """A Library show's episode list put together again from every source (merged_series_meta), keeping whatever it knew already. Returns the
+    details (the old ones when nobody answered)"""
+    m, _ = cached_meta(t["key"])
+    if not m or not m.get("id") or OFFLINE_META:
+        return m
+    got = await merged_series_meta(m["id"])
+    if not got:
+        return m
+    new = {**m, "videos": merge_videos([m.get("videos"), got.get("videos")]), "merged_at": got["merged_at"]}
+    meta_put(t["key"], new)
+    return new
+
+
+def series_stale(m):
+    return bool(m and m.get("id")) and time.time() - (m.get("merged_at") or 0) >= SERIES_META_SECS
+
+
+def refresh_series_soon(t, show):
+    """Continue Watching found an episode the kept list doesnt have, or nothing after it: the show is asked again in the background (once per
+    SERIES_META_SECS a show), so the next Home has the new season"""
+    k = (t or {}).get("id") or show
+    if not k or OFFLINE_META or time.time() - SERIES_REFRESH_AT.get(k, 0) < SERIES_META_SECS:
+        return
+    SERIES_REFRESH_AT[k] = time.time()
+
+    async def go():
+        if t:
+            await refresh_lib_series(t)
+        elif show:
+            m, _ = cached_meta(f"ext:series:{show}")
+            if m and m.get("id"):
+                m["merged_at"] = 0
+                meta_put(f"ext:series:{show}", m)
+            await meta_lookup("series", show, full=True)
+    try:
+        asyncio.get_running_loop().create_task(go())
+    except RuntimeError:
+        pass
 
 
 def same_title(a, b):
@@ -6672,9 +7033,9 @@ async def addons_list(admin=Depends(require_admin)):
 async def addons_add(request: Request, admin=Depends(require_admin)):
     b = await json_obj(request)
     url, base = addon_base(b.get("url"))
-    j = await fetch_json(url, ttl=0)
-    if not isinstance(j, dict) or not j.get("id") or not isinstance(j.get("resources"), list):
-        raise HTTPException(400, "That link didn't return a Stremio addon manifest")
+    if db().q("SELECT 1 FROM addons WHERE url = ?", (url,)):
+        raise HTTPException(400, "That addon is already installed")
+    j = await fetch_manifest(url)
     if db().q("SELECT 1 FROM addons WHERE url = ?", (url,)):
         raise HTTPException(400, "That addon is already installed")
     db().q("INSERT INTO addons (url, manifest, enabled, hidden, added, updated) VALUES (?,?,?,?,?,?)",
@@ -6704,7 +7065,7 @@ async def addons_edit(aid: int, request: Request, admin=Depends(require_admin)):
     if "hidden" in b and isinstance(b["hidden"], list):
         db().q("UPDATE addons SET hidden = ? WHERE id = ?", (json.dumps([str(x)[:120] for x in b["hidden"]][:100]), aid))
     if b.get("refresh"):
-        j = await fetch_json(row[0]["url"], ttl=0)
+        j = await fetch_manifest(row[0]["url"])  # a broken answer keeps the manifest it had, it used to be saved over it
         db().q("UPDATE addons SET manifest = ?, updated = ? WHERE id = ?", (json.dumps(j), time.time(), aid))
     asyncio.create_task(refresh_catalogs())
     return {"ok": True}
@@ -6786,7 +7147,7 @@ async def external_title(kind: str, mid: str, stay: int = 0, name: str = "", p=D
         m = meta_for(t)
         if m and m.get("id") == mid:
             return {"library_id": t["id"]}
-    m = await meta_lookup(kind, mid)
+    m = await meta_lookup(kind, mid, full=True)
     if m and name and not same_title(name, m.get("name")):
         # Some addons list a title under the wrong imdb id (red dwarf usa came up as a twisted sister concert), so
         # when cinemeta's name has nothing in common with the tile that was clicked the addons own details win
@@ -6805,10 +7166,12 @@ async def external_title(kind: str, mid: str, stay: int = 0, name: str = "", p=D
             if not v.get("season"):
                 continue
             vid = ep_video_id(mid, v)
-            videos.append({**v, "id": vid, "progress": prog.get(vid)})
+            # Episodes still to come are listed too (like Stremio does), marked so the page can say so
+            videos.append({**v, "id": vid, "progress": prog.get(vid), "upcoming": not aired(v.get("released"))})
         videos.sort(key=lambda v: (v["season"], v["episode"] or 0))
     return {"in_list": in_list(p["id"], mid), "list_key": mid, "rate_key": f"ext:{kind}/{mid}" if EXT_RATE_RX.fullmatch(f"ext:{kind}/{mid}") else None,
-            "my_rating": rating_map(p["id"]).get(f"ext:{kind}/{mid}", 0), "videos": videos, "season_list": seasons,**ext_preview({**m, "id": mid, "imdbRating": m.get("rating")}, kind), "poster": m.get("poster") or ext_poster({"id": mid}),
+            "my_rating": rating_map(p["id"]).get(f"ext:{kind}/{mid}", 0), "videos": videos, "season_list": seasons,
+            "season_info": season_rows({(v["season"], v["episode"]) for v in videos if not v["upcoming"]}, videos), **ext_preview({**m, "id": mid, "imdbRating": m.get("rating")}, kind), "poster": m.get("poster") or ext_poster({"id": mid}),
             "background": m.get("background"), "logo": m.get("logo"), "runtime": m.get("runtime"), "cast": m.get("cast") or [],
             "director": m.get("director"), "seasons": len(seasons), "episodes": len(m.get("videos") or [])}
 
@@ -6907,7 +7270,13 @@ def stream_row(sid):
     rows = db().q("SELECT * FROM streams WHERE id = ?", (sid,))
     if not rows:
         raise HTTPException(404, "That stream isn't known anymore, open the title again")
-    return dict(rows[0])
+    r = dict(rows[0])
+    if r.get("headers") and r["url"] not in SRC_HEADERS:
+        try:
+            set_src_headers(r["url"], json.loads(r["headers"]))
+        except ValueError:
+            pass
+    return r
 
 
 async def soon(aw, secs, default):
@@ -6990,7 +7359,7 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
             return a, [], "took too long to answer"
         except Exception as e:
             log.info("streams from %s failed: %s", a["m"].get("name"), e)
-            return a, [], "couldn't be reached" if isinstance(e, (httpx.ConnectError, socket.gaierror)) else "gave an error"
+            return a, [], "couldn't be reached" if isinstance(e, (httpx.ConnectError, socket.gaierror)) else f"gave an error ({addon_error_text(e)[:80]})"
 
     out, dropped, report = [], 0, []
     # Sources are the ones the addons send. TorBox copies are not a source of their own (what TorBox holds comes to the Storage Box through the
@@ -7020,6 +7389,13 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
                 rep_["other"].append("not a video file") if "not a video file" not in rep_["other"] else None
                 dropped += 1
                 continue
+            if urlparse(url).scheme not in ("http", "https") or not urlparse(url).hostname:
+                # A magnet, a relative path or some other scheme: the server can't open it, it used to fail later with a server error
+                dropped += 1
+                what = "magnet" if url.startswith("magnet:") else "not a web address"
+                if what not in rep_["other"]:
+                    rep_["other"].append(what)
+                continue
             if PLACEHOLDER_RE.search(urlparse(url).path):
                 rep_["error"] = rep_["error"] or str(st.get("title") or st.get("description") or "the addon sent an error")[:100]
                 continue  # an addon's own error (bad key and the like) comes as a stream with a video of a message
@@ -7034,9 +7410,11 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
             rep_["kept"] += 1
             sid = "s" + short_id(f"{kind}:{vid}:{url}")[:15]
             label = " ".join(str(x).strip() for x in (st.get("name"), st.get("title") or st.get("description")) if x)
-            db().q("INSERT OR REPLACE INTO streams VALUES (?,?,?,?,?,?,?,?,?,?)",
+            hdrs = proxy_headers(st)
+            set_src_headers(url, hdrs)
+            db().q("INSERT OR REPLACE INTO streams (id, url, kind, video_id, name, label, addon, poster, year, added, headers) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                    (sid, url, kind, vid, meta.get("name") or vid, label[:200], a["m"].get("name"), meta.get("poster"),
-                    str(meta.get("releaseInfo") or "")[:4], time.time()))
+                    str(meta.get("releaseInfo") or "")[:4], time.time(), json.dumps(hdrs) if hdrs else None))
             w = watch_row(p["id"], sid, "pos, dur, watched")
             out.append({"id": sid, **stream_facts(st, url, label), "addon": a["m"].get("name"),
                         "progress": dict(w[0]) if w else None, "_url": url, "_hash": find_hash(st, url)})
@@ -7409,9 +7787,43 @@ RESOLVED = {}  # source address -> (when, the address it led to)
 RESOLVED_SECS = 600
 
 
+# Headers an addon says its source needs (Stremio's behaviorHints.proxyHeaders.request, like a Referer or a User-Agent), by source address. The
+# server sends them whenever it opens that source. Kept in the streams table too, so they are back after a restart (stream_row puts them here)
+SRC_HEADERS = {}
+NO_PROXY_HDR = {"host", "range", "content-length", "connection", "transfer-encoding", "accept-encoding", "te", "upgrade", "proxy-authorization",
+                "proxy-connection", "keep-alive", "trailer"}
+
+
+def proxy_headers(st):
+    """The request headers a Stremio stream asks for, cleaned: only plain text names and values, no headers that control the connection itself"""
+    bh = st.get("behaviorHints") if isinstance(st.get("behaviorHints"), dict) else {}
+    ph = bh.get("proxyHeaders") if isinstance(bh.get("proxyHeaders"), dict) else {}
+    req = ph.get("request") if isinstance(ph.get("request"), dict) else {}
+    out = {}
+    for k, v in list(req.items())[:20]:
+        if not isinstance(k, str) or not isinstance(v, (str, int, float)) or isinstance(v, bool):
+            continue
+        v = str(v)
+        if k.lower() in NO_PROXY_HDR or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", k) or len(v) > 1024 or re.search(r"[\r\n\x00]", v):
+            continue
+        out[k] = v
+    return out
+
+
+def set_src_headers(url, hdrs):
+    if hdrs:
+        if len(SRC_HEADERS) > 5000:
+            SRC_HEADERS.clear()
+        SRC_HEADERS[url] = hdrs
+    else:
+        SRC_HEADERS.pop(url, None)
+
+
 async def pd_open(url, headers, kind="play", _again=True):
     """Opens a public domain video, following redirects but only ever to public domain hosts"""
     first_url = url
+    if SRC_HEADERS.get(first_url):
+        headers = {**SRC_HEADERS[first_url], **(headers or {})}  # the addon's headers, then Range and the like from the player
     cached = RESOLVED.get(first_url) if kind in ("play", "check") else None
     from_cache = bool(cached and time.time() - cached[0] < RESOLVED_SECS)
     if from_cache:
@@ -7711,6 +8123,8 @@ async def direct_link(r):
     led to. Nothing when it answers with the video itself, then it goes through the server as usual"""
     if not any(a["direct"] and a["m"].get("name") == r["addon"] for a in addon_rows()):
         return None
+    if r.get("headers") or SRC_HEADERS.get(r["url"]):
+        return None  # a browser can't send the headers the addon asked for, so this source always goes through the server
     hit = DIRECT_CACHE.get(r["id"])
     if hit and time.time() - hit[0] < 300:
         return hit[1]
@@ -8130,7 +8544,7 @@ async def alerts_dismiss(request: Request, p=Depends(current_profile)):
 async def mylist_add(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     if b.get("title_id"):
-        t = LIB["titles"].get(b["title_id"])
+        t = LIB["titles"].get(str(b["title_id"]))
         if not t:
             raise HTTPException(404, "Unknown title")
         m = meta_for(t) or {}
@@ -8414,7 +8828,8 @@ async def ext_play(fid: str, name: str, request: Request):
         raise HTTPException(403, "This link ran out or was made for another device, open it from Kino again")
     if fid.startswith("s"):
         return await stream_proxy(stream_row(fid), request)
-    return range_response(file_or_404(fid)["path"], request)
+    # Counted like a direct play, or the sync and the background jobs would not make way for a film playing in VLC
+    return count_direct(await range_response(file_or_404(fid)["path"], request))
 
 
 GATE_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8422,31 +8837,37 @@ GATE_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta 
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml"><link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png"><link rel="apple-touch-icon" href="/static/icon-180.png">
 <link rel="stylesheet" href="/static/app.css?v=__V__"></head><body class="gate-body"><main class="gate" id="gate">
 <div class="gate-card glass-card"><div class="gate-mark">__WORDMARK__</div>
-<div class="gate-tabs" role="tablist"><button type="button" role="tab" id="tabIn" aria-selected="true">Sign In</button><button type="button" role="tab" id="tabUp" aria-selected="false">Create Account</button></div>
-<section id="paneIn"><p class="secondary">Use the email and password you chose when you signed up.</p>
-<form id="signForm" class="gate-form"><input id="gateEmail" type="email" autocomplete="username" maxlength="200" placeholder="Email" required>
-<input id="gatePw" type="password" autocomplete="current-password" maxlength="200" placeholder="Password" required>
+<section id="paneDev" aria-labelledby="devTitle"><h1 id="devTitle">New Device</h1>
+<p class="secondary" id="devLead">The admin allows each device once. After that, Kino opens here on any network.</p>
+<div class="gate-code" id="gateCode" role="text" aria-label="This device's code">···-···</div>
+<form id="gateForm" class="gate-form"><label class="sr" for="gateName">Device name</label>
+<input id="gateName" maxlength="40" autocomplete="off" placeholder="Device name, like Mum's iPad">
+<button class="btn primary" id="askBtn" type="submit">Ask for Access</button></form>
+<p class="note" id="gateMsg" role="status" aria-live="polite"></p>
+<button class="btn secondary gate-alt" id="showSign" type="button">Sign In with Email</button></section>
+<section id="paneIn" hidden aria-labelledby="inTitle"><h1 id="inTitle">Sign In with Email</h1>
+<p class="secondary">For people with a Kino account.</p>
+<form id="signForm" class="gate-form"><label class="sr" for="gateEmail">Email</label><input id="gateEmail" type="email" autocomplete="username" maxlength="200" placeholder="Email" required>
+<label class="sr" for="gatePw">Password</label><input id="gatePw" type="password" autocomplete="current-password" maxlength="200" placeholder="Password" required>
 <button class="btn primary" type="submit">Sign In</button></form>
-<p class="note" id="signMsg"></p><button class="link-btn" id="forgotBtn" type="button">Forgot your password?</button></section>
-<section id="paneUp" hidden><div id="upForm"><p class="secondary">Ask to join. You confirm your email with a code, then somebody approves you.</p>
-<form id="upFormEl" class="gate-form" autocomplete="on"><input id="upName" maxlength="40" autocomplete="name" placeholder="Your name" required>
-<input id="upEmail" type="email" maxlength="200" autocomplete="email" placeholder="Email" required>
-<input id="upPw" type="password" maxlength="200" autocomplete="new-password" placeholder="Password (10 characters or more)" required>
-<input id="upPw2" type="password" maxlength="200" autocomplete="new-password" placeholder="Same password again" required>
+<p class="note" id="signMsg" role="status" aria-live="polite"></p><button class="link-btn" id="forgotBtn" type="button">Forgot your password?</button>
+<button class="link-btn" id="showUp" type="button" hidden>Create an Account</button>
+<button class="btn secondary gate-alt" id="backDev" type="button">Use a Device Code Instead</button></section>
+<section id="paneUp" hidden aria-labelledby="upTitle"><div id="upForm"><h1 id="upTitle">Create an Account</h1><p class="secondary">You confirm your email with a code, then somebody approves you.</p>
+<form id="upFormEl" class="gate-form" autocomplete="on"><label class="sr" for="upName">Your name</label><input id="upName" maxlength="40" autocomplete="name" placeholder="Your name" required>
+<label class="sr" for="upEmail">Email</label><input id="upEmail" type="email" maxlength="200" autocomplete="email" placeholder="Email" required>
+<label class="sr" for="upPw">Password</label><input id="upPw" type="password" maxlength="200" autocomplete="new-password" placeholder="Password (10 characters or more)" required>
+<label class="sr" for="upPw2">Same password again</label><input id="upPw2" type="password" maxlength="200" autocomplete="new-password" placeholder="Same password again" required>
 <input id="upWebsite" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;height:0;width:0;opacity:0">
 <div class="pw-meter" id="pwMeter" aria-live="polite"></div>
-<button class="btn primary" type="submit">Send Me a Code</button></form><p class="note" id="upMsg"></p></div>
+<button class="btn primary" type="submit">Send Me a Code</button></form><p class="note" id="upMsg" role="status" aria-live="polite"></p></div>
 <div id="upCode" hidden><p class="secondary">We sent a 6 digit code to <b id="upTo"></b>. Type it here.</p>
-<form id="codeForm" class="gate-form"><input id="upCodeIn" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 digit code" required style="text-align:center;letter-spacing:0.4em;font-size:22px">
-<button class="btn primary" type="submit">Confirm</button></form><p class="note" id="codeMsg"></p>
+<form id="codeForm" class="gate-form"><label class="sr" for="upCodeIn">6 digit code</label><input id="upCodeIn" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 digit code" required style="text-align:center;letter-spacing:0.4em;font-size:22px">
+<button class="btn primary" type="submit">Confirm</button></form><p class="note" id="codeMsg" role="status" aria-live="polite"></p>
 <button class="link-btn" id="resendBtn" type="button">Send a new code</button></div>
-<div id="upWait" hidden><h1>You're on the list</h1><p class="secondary">Your email is confirmed. Somebody has been asked to approve you, and you'll get an email as soon as they do. You can close this page.</p></div></section>
-<details class="gate-old"><summary>Ask for access with a device code instead</summary>
-<p class="secondary">Kino also opens on devices the admin has approved. Give the admin this code.</p>
-<div class="gate-code" id="gateCode">···-···</div>
-<form id="gateForm" class="gate-form"><input id="gateName" maxlength="40" placeholder="Name this device, like Mum's iPad" required>
-<button class="btn secondary" type="submit">Ask for Access</button></form>
-<p class="note" id="gateMsg"></p></details></div></main><script src="/static/gate.js?v=__V__"></script></body></html>"""
+<div id="upWait" hidden><h1>You're on the List</h1><p class="secondary">Your email is confirmed. Somebody has been asked to approve you, and you'll get an email as soon as they do. You can close this page.</p></div>
+<button class="btn secondary gate-alt" id="upBack" type="button">Back</button></section>
+</div></main><script src="/static/gate.js?v=__V__"></script></body></html>"""
 GATE_WORDMARK = (Path(__file__).with_name("static") / "wordmark.svg").read_text()
 
 # ---- the install page for tvs
@@ -8473,14 +8894,31 @@ async def gate_page():
     return Response(GATE_HTML.replace("__V__", STATIC_VERSION["v"]).replace("__WORDMARK__", GATE_WORDMARK), media_type="text/html", headers={"Cache-Control": "no-store"})
 
 
+def device_hint(ua):
+    """A name for a new device from its user agent, so nobody has to type one with a TV remote. The admin can rename it"""
+    ua = str(ua or "")
+    for rx, name in ((r"KinoTV", "Android TV"), (r"KinoAndroid", "Android app"), (r"iPhone", "iPhone"), (r"iPad", "iPad"),
+                     (r"Android", "Android phone"), (r"Electron|KinoDesktop", "Mac app"), (r"Macintosh", "Mac"), (r"Windows", "Windows PC"),
+                     (r"CrOS", "Chromebook"), (r"Linux", "Computer")):
+        if re.search(rx, ua):
+            return name
+    return "New device"
+
+
+GATE_PENDING_PER_IP = 3   # waiting devices one address can have, so one visitor can't fill the whole list
+GATE_PENDING_MAX = 30     # and in total
+
+
 @app.get("/api/gate/status")
 async def gate_status(request: Request):
+    # signup: the Create Account form only works when Kino can send email, otherwise the code never arrives
+    extra = {"name_hint": device_hint(request.headers.get("user-agent")), "signup": signup_open() and mail_ready()}
     t = device_token(request)
     if not t:
-        return {"code": None, "status": "none", "allowed": access_ok(request)}
+        return {"code": None, "status": "none", "allowed": access_ok(request), **extra}
     row = db().q("SELECT status, name FROM devices WHERE id = ?", (device_key(t),))
     return {"code": device_code(t), "status": row[0]["status"] if row else "none", "name": row[0]["name"] if row else None,
-            "allowed": access_ok(request)}
+            "allowed": access_ok(request), **extra}
 
 
 @app.post("/api/gate/request")
@@ -8489,16 +8927,23 @@ async def gate_request(request: Request):
     if not t:
         raise HTTPException(400, "Reload the page and try again")
     b = await json_obj(request)
-    name = re.sub(r"\s+", " ", str(b.get("name") or "")).strip()[:40] or "Unnamed device"
+    name = re.sub(r"\s+", " ", str(b.get("name") or "")).strip()[:40] or device_hint(request.headers.get("user-agent"))
+    ip = client_ip(request)
     db().q("DELETE FROM devices WHERE status = 'pending' AND created < ?", (time.time() - 7 * 86400,))
-    if db().q("SELECT COUNT(*) AS n FROM devices WHERE status = 'pending'")[0]["n"] >= 30:
-        raise HTTPException(429, "Too many devices are waiting, ask the admin to clear them")
     row = db().q("SELECT status FROM devices WHERE id = ?", (device_key(t),))
     if row and row[0]["status"] in ("allowed", "denied"):
         return {"ok": True, "status": row[0]["status"]}
-    db().q("INSERT OR REPLACE INTO devices VALUES (?,?,?,?,?,?,?,?)", (device_key(t), device_code(t), name,
-           request.headers.get("user-agent", "")[:200], client_ip(request), "pending", time.time(), time.time()))
-    log.info("kino device %s asked for access as %s from %s", device_code(t), name, client_ip(request))
+    if row:
+        # Already waiting: asking again only changes the name, it doesn't count again
+        db().q("UPDATE devices SET name = ?, ua = ?, ip = ?, last_seen = ? WHERE id = ?", (name, request.headers.get("user-agent", "")[:200], ip, time.time(), device_key(t)))
+        return {"ok": True, "status": "pending"}
+    if db().q("SELECT COUNT(*) AS n FROM devices WHERE status = 'pending' AND ip = ?", (ip,))[0]["n"] >= GATE_PENDING_PER_IP:
+        raise HTTPException(429, "A few devices on this network are already waiting. Ask the admin to allow or remove those first")
+    if db().q("SELECT COUNT(*) AS n FROM devices WHERE status = 'pending'")[0]["n"] >= GATE_PENDING_MAX:
+        raise HTTPException(429, "Too many devices are waiting, ask the admin to clear them")
+    db().q("INSERT INTO devices VALUES (?,?,?,?,?,?,?,?)", (device_key(t), device_code(t), name,
+           request.headers.get("user-agent", "")[:200], ip, "pending", time.time(), time.time()))
+    log.info("kino device %s asked for access as %s from %s", device_code(t), logsafe(name), ip)
     return {"ok": True, "status": "pending"}
 
 
@@ -8528,11 +8973,10 @@ async def devices_approve(request: Request, admin=Depends(require_admin)):
         db().q("INSERT OR REPLACE INTO devices VALUES (?,?,?,?,?,?,?,?)", (device_key(t), device_code(t), name or "This device",
                request.headers.get("user-agent", "")[:200], client_ip(request), "allowed", time.time(), time.time()))
         return {"ok": True}
-    code = re.sub(r"[^A-Z0-9]", "", str(b.get("code") or "").upper())
-    code = f"{code[:3]}-{code[3:6]}"
+    code = norm_device_code(b.get("code"))
     row = db().q("SELECT id FROM devices WHERE code = ?", (code,))
     if not row:
-        raise HTTPException(404, "No device with that code has asked for access yet. Open Kino on it and tap Ask for Access first")
+        raise HTTPException(404, "No device with that code has asked yet. Open Kino on it and press Ask for Access first")
     db().q("UPDATE devices SET status = 'allowed', name = COALESCE(NULLIF(?, ''), name) WHERE id = ?", (name, row[0]["id"]))
     log.info("kino device %s allowed by %s", code, admin)
     return {"ok": True}
@@ -8576,7 +9020,7 @@ def resolve_saved(p, rows, summ):
 async def search_recent_add(request: Request, p=Depends(current_profile)):
     b = await json_obj(request)
     if b.get("title_id"):
-        t = LIB["titles"].get(b["title_id"])
+        t = LIB["titles"].get(str(b["title_id"]))
         if not t:
             raise HTTPException(404, "Unknown title")
         m = meta_for(t) or {}
@@ -8608,11 +9052,12 @@ async def search_start(p=Depends(current_profile)):
     pool = addon_pool(p["id"], lib_by_meta_id(summ), summ)
     if p.get("kids"):
         pool = [s for s in pool if kids_ok(s["genres"], s["imdb"])]
-    explore = [s for s in summ if s["my_rating"] != -1] + pool
+    # Ideas to explore come from the catalogs, not the Library first, and only ones with a banner
+    explore = pool
     # Changes a few times a day so it feels fresh without jumping around while someone is looking
     rng = random.Random(f"{p['id']}:{int(time.time() // 21600)}")
     rng.shuffle(explore)
-    return {"recent": recent, "explore": explore[:18]}
+    return {"recent": recent, "explore": (await keep_banners(explore[:60]))[:18]}
 
 
 
@@ -8815,7 +9260,7 @@ async def match_episode_undo(fid: str, admin=Depends(require_admin)):
 @app.post("/api/admin/match")
 async def match_set(request: Request, admin=Depends(require_admin)):
     b = await json_obj(request)
-    t = LIB["titles"].get(b.get("title_id"))
+    t = LIB["titles"].get(str(b.get("title_id")))
     kind, imdb = b.get("kind"), str(b.get("imdb_id") or "")
     if not t or kind not in ("movie", "series") or not re.fullmatch(r"[A-Za-z0-9:_.-]{2,80}", imdb):
         raise HTTPException(400, "Pick a title from the search results")
@@ -8889,7 +9334,7 @@ async def delete_title(tid: str, admin=Depends(require_admin)):
 @app.post("/api/admin/intro")
 async def intro_set(request: Request, admin=Depends(require_admin)):
     b = await json_obj(request)
-    t = LIB["titles"].get(b.get("title_id"))
+    t = LIB["titles"].get(str(b.get("title_id")))
     start, end = float(b.get("start") or 0), float(b.get("end") or 0)
     if not t or b.get("season") is None or not 0 <= start < end or end - start > 300:
         raise HTTPException(400, "The intro has to be under 5 minutes and end after it starts")
@@ -9954,7 +10399,7 @@ async def offline_file(jid: str, request: Request, p=Depends(current_profile)):
     f = OFFLINE_DIR / f"{jid}.mp4"
     if r["state"] != "done" or not f.exists():
         raise HTTPException(409, "That copy isn't ready yet")
-    return range_response(str(f), request)
+    return await range_response(str(f), request)
 
 
 @app.get("/api/offline/sub/{jid}/{n}")
@@ -10006,6 +10451,15 @@ async def offline_make(r):
     OFFLINE_RUN[r["id"]] = proc
     dur = float(pr.get("duration") or 0) or 1
     t0, last = time.time(), 0.0
+
+    async def err_tail():
+        # Read while it runs, keeping the end. Read only after the progress was done, a damaged file's errors filled the pipe
+        # and ffmpeg sat waiting for them to be read, so the copy stood still for ever
+        buf = b""
+        while chunk := await proc.stderr.read(65536):
+            buf = (buf + chunk)[-2000:]
+        return buf
+    errt = asyncio.create_task(err_tail())
     try:
         async for line in proc.stdout:
             line = line.decode("utf-8", "ignore").strip()
@@ -10018,9 +10472,10 @@ async def offline_make(r):
                     last = time.time()
                     el = last - t0
                     db().q("UPDATE offline_jobs SET progress = ?, eta = ?, updated = ? WHERE id = ?", (done, int(el / done - el) if done > 0.02 else None, last, r["id"]))
-        err = (await proc.stderr.read()).decode("utf-8", "ignore")[-300:]
+        err = (await errt).decode("utf-8", "ignore")[-300:]
         await proc.wait()
     finally:
+        errt.cancel()
         OFFLINE_RUN.pop(r["id"], None)
     if proc.returncode != 0:
         part.unlink(missing_ok=True)
@@ -10600,6 +11055,9 @@ async def signup_start(request: Request):
     b = await json_obj(request)
     if not signup_open():
         raise HTTPException(403, "Sign up is closed, ask for an invite")
+    if not mail_ready():
+        # Without a mail server the code would never arrive, so the person would wait for nothing
+        raise HTTPException(503, "Kino can't send email right now, so accounts can't be made. Use the device code instead")
     if str(b.get("website") or ""):
         return {"ok": True, "step": "code"}  # a hidden field only a program fills in
     name = re.sub(r"\s+", " ", str(b.get("name") or "")).strip()
@@ -12001,7 +12459,10 @@ async def rec_start(r):
 async def rec_worker():
     # Anything that was recording when Kino stopped keeps what it got
     for r in db().q("SELECT * FROM recordings WHERE state = 'recording'"):
-        size = Path(r["path"]).stat().st_size if r["path"] and Path(r["path"]).exists() else 0
+        try:
+            size = Path(r["path"]).stat().st_size if r["path"] and Path(r["path"]).exists() else 0
+        except OSError:
+            size = 0  # the Storage Box is down (or the path is odd), this used to end the whole worker so nothing recorded again
         db().q("UPDATE recordings SET state = ?, size = ?, error = ? WHERE id = ?", ("stopped" if size else "failed", size, "Kino restarted while this was recording", r["id"]))
     while True:
         try:
@@ -12119,7 +12580,7 @@ async def rec_file(rid: int, request: Request, p=Depends(current_profile)):
     r = db().q("SELECT * FROM recordings WHERE id = ?", (rid,))
     if not r or not r[0]["path"] or not Path(r[0]["path"]).exists() or p.get("kids"):
         raise HTTPException(404, "That recording isn't there anymore")
-    return range_response(r[0]["path"], request, download_name=Path(r[0]["path"]).name if request.query_params.get("save") else None)
+    return await range_response(r[0]["path"], request, download_name=Path(r[0]["path"]).name if request.query_params.get("save") else None)
 
 
 @app.post("/api/live/{cid}/bad")
@@ -12486,18 +12947,56 @@ async def live_admin_remove(lid: int, admin=Depends(require_admin)):
 
 # ---------------------------------------------------------------- cli for admin accounts
 
+def norm_device_code(code):
+    c = re.sub(r"[^A-Z0-9]", "", str(code or "").upper())
+    return f"{c[:3]}-{c[3:6]}"
+
+
+def cli_devices(args):
+    """Device recovery on the server: list them, allow one by its code, or remove one. Works while Kino is running"""
+    d = db()
+    if args.cmd == "devices":
+        for r in d.q("SELECT code, name, status, ip, last_seen FROM devices ORDER BY status, last_seen DESC"):
+            seen = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["last_seen"])) if r["last_seen"] else "-"
+            print(f"{r['code']:8} {r['status']:8} {seen:16} {r['ip'] or '-':40} {r['name'] or ''}")
+        return
+    code = norm_device_code(args.code)
+    row = d.q("SELECT id, status FROM devices WHERE code = ?", (code,))
+    if not row:
+        sys.exit(f"No device with code {code}. Open Kino on it and press Ask for Access first")
+    if args.cmd == "allow-device":
+        d.q("UPDATE devices SET status = 'allowed', name = COALESCE(NULLIF(?, ''), name) WHERE id = ?", (str(args.name).strip()[:40], row[0]["id"]))
+        log.info("kino device %s allowed on the server", code)
+        print(f"Allowed {code}")
+    else:
+        d.q("DELETE FROM devices WHERE id = ?", (row[0]["id"],))
+        log.info("kino device %s removed on the server", code)
+        print(f"Removed {code}")
+
+
 def cli():
     ap = argparse.ArgumentParser(description="kino admin accounts")
     sp = ap.add_subparsers(dest="cmd", required=True)
     a = sp.add_parser("adduser")
     a.add_argument("name")
     a.add_argument("--role", choices=["admin"], default="admin")
-    sp.add_parser("passwd").add_argument("name")
+    a.add_argument("--password-stdin", action="store_true", help="read the password from the first line of stdin instead of asking")
+    pw_ = sp.add_parser("passwd")
+    pw_.add_argument("name")
+    pw_.add_argument("--password-stdin", action="store_true", help="read the password from the first line of stdin instead of asking")
     sp.add_parser("deluser").add_argument("name")
     sp.add_parser("users")
     sp.add_parser("backup")
     sp.add_parser("restore").add_argument("file")
+    # Recovery when no signed in device can reach Settings (see docs/auth.md)
+    sp.add_parser("devices", help="list devices and their codes")
+    ad = sp.add_parser("allow-device", help="allow a device by the code on its screen")
+    ad.add_argument("code")
+    ad.add_argument("--name", default="")
+    sp.add_parser("remove-device", help="take a device's access away").add_argument("code")
     args = ap.parse_args()
+    if args.cmd in ("devices", "allow-device", "remove-device"):
+        return cli_devices(args)
     if args.cmd == "restore":
         # Kino has to be stopped first, otherwise it would keep writing to the old database
         if subprocess.run(["systemctl", "is-active", "--quiet", "kino"], stderr=subprocess.DEVNULL).returncode == 0:
@@ -12508,11 +13007,25 @@ def cli():
     d = db()
     name = getattr(args, "name", "").strip().lower()
 
+    def admin_pw_problem(pw):
+        if len(pw) < 12:
+            return "Too short, use at least 12 characters"
+        if COOKIE_SECURE and pw.lower() in KNOWN_ADMIN_DEFAULTS:
+            return "That's a default password, pick your own"
+        return pw_weak(pw, "", name)
+
     def ask():
+        if getattr(args, "password_stdin", False):
+            pw = sys.stdin.readline().rstrip("\r\n")
+            why = admin_pw_problem(pw)
+            if why:
+                sys.exit(why)
+            return pw
         while True:
             pw = getpass.getpass("Password (12+ characters): ")
-            if len(pw) < 12:
-                print("Too short, use at least 12 characters")
+            why = admin_pw_problem(pw)
+            if why:
+                print(why)
                 continue
             if pw != getpass.getpass("Same again: "):
                 print("They didn't match, try again")
@@ -12522,12 +13035,12 @@ def cli():
     if args.cmd == "adduser":
         if d.q("SELECT 1 FROM users WHERE username = ?", (name,)):
             sys.exit("That user already exists, use passwd to change the password")
-        d.q("INSERT INTO users VALUES (?,?,?,?)", (name, hash_pw(ask()), "admin", time.time()))
+        d.q("INSERT INTO users VALUES (?,?,?,?)", (name, hash_pw(ask(), ADMIN_SCRYPT_N), "admin", time.time()))
         print(f"Added {name} as admin")
     elif args.cmd == "passwd":
         if not d.q("SELECT 1 FROM users WHERE username = ?", (name,)):
             sys.exit("No user with that name")
-        d.q("UPDATE users SET pw = ? WHERE username = ?", (hash_pw(ask()), name))
+        d.q("UPDATE users SET pw = ? WHERE username = ?", (hash_pw(ask(), ADMIN_SCRYPT_N), name))
         d.q("DELETE FROM sessions WHERE username = ?", (name,))
         print(f"Password changed, {name} is signed out everywhere")
     elif args.cmd == "deluser":
