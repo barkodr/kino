@@ -14,6 +14,7 @@ LOVE, LIKE, DISLIKE, MYLIST = 2.0, 1.0, -2.0, 0.5
 REWATCH = 0.5              # each extra day a film or episode was watched again
 GENRE_MIN_TITLES = 2       # a genre needs this many different titles to become an interest
 PERSON_MIN_TITLES = 2      # an actor or director too
+PERSON_FACTOR = 0.6        # a person counts a bit less than a genre per title (a show's cast is in every one of its episodes)
 MAX_GENRES, MAX_PEOPLE, MAX_AUTO = 5, 3, 8
 COOL_SHARE = 0.45          # a genre with more than this share of all the watching is cooled down
 COOL_FACTOR = 0.7          # by this much, so one binge does not drown everything else
@@ -64,7 +65,7 @@ def rank_interests(titles):
             gs[g] = gs.get(g, 0.0) + w * share
             gn[g] = gn.get(g, 0) + (w > 0)
         for p in dict.fromkeys(t.get("people") or []):
-            ps[p] = ps.get(p, 0.0) + w
+            ps[p] = ps.get(p, 0.0) + w * PERSON_FACTOR
             pn[p] = pn.get(p, 0) + (w > 0)
     total = sum(v for v in gs.values() if v > 0)
     if total:
