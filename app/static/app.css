@@ -231,6 +231,9 @@ svg.i { width: 1em; height: 1em; fill: currentColor; flex: none; }
 .grid { display: grid; gap: 28px 18px; grid-template-columns: repeat(auto-fill, minmax(clamp(132px, 13.5vw, 190px), 1fr)); }
 
 .tile { scroll-snap-align: start; display: block; text-align: left; width: 100%; }
+/* A Continue Watching card being taken out: it fades and shrinks a little, then the cards after it slide over (cwRemove in app.js) */
+.tile-out { opacity: 0 !important; transform: scale(0.92) !important; transition: opacity 0.18s ease, transform 0.18s ease !important; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .tile-out { transition: none !important; } }
 .tile .art {
   position: relative; border-radius: var(--r-tile); overflow: hidden; background: var(--bg-2);
   transition: transform 0.35s var(--ease), box-shadow 0.35s var(--ease);

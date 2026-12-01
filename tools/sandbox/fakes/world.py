@@ -1,5 +1,6 @@
 """The fake world the sandbox serves: films, shows, episodes and sources. Everything is fixed (no randomness), so every run and every
 machine sees the same catalogs, ids, hashes and file names. Ids are made up (tt99...) so they never clash with real titles."""
+import datetime
 import hashlib
 
 # A real Cinemeta poster and background live on these hosts. The fake keeps the same addresses, Kino's image proxy is pointed at the
@@ -116,17 +117,36 @@ def yt_id(mid):
     return "sbx" + mid[-8:]
 
 
+# The shows of the "New Episodes in My List" row: (season, the episodes that aired in the last few days). Their earlier episodes in that season aired
+# three weeks ago, the later ones are not out yet (a week apart from tomorrow). Times are worked out when asked, so they stay recent on any day
+NEW_EPS = {"tt9900108": (2, [1, 2, 3]), "tt9900109": (2, [1, 2]), "tt9900110": (3, [3, 4])}
+
+
+def released(sid, year, sn, ep):
+    new = NEW_EPS.get(sid)
+    if new and sn == new[0]:
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        if ep in new[1]:
+            at = now - datetime.timedelta(days=len(new[1]) - new[1].index(ep), hours=2)
+        elif ep < new[1][0]:
+            at = now - datetime.timedelta(days=21 - ep)
+        else:
+            at = now + datetime.timedelta(days=1 + 7 * (ep - new[1][-1]))
+        return at.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    # One year per season from the show's first year, all in the past
+    return f"{min(year + sn - 1, 2025)}-{1 + (ep - 1) % 12:02d}-{1 + ((ep - 1) // 12) * 14:02d}T20:00:00.000Z"
+
+
 def episodes(s, seasons):
-    """The videos list for a show, with every episode aired well before today"""
+    """The videos list for a show. Every episode aired well before today, except in the New Episodes shows (NEW_EPS)"""
     sid, name, year = s[0], s[1], s[2]
     per = s[9]
     vids = []
     for sn in range(1, seasons + 1):
         for ep in range(1, per + 1):
-            # One year per season from the show's first year, all in the past
             vids.append({"id": f"{sid}:{sn}:{ep}", "season": sn, "episode": ep, "number": ep,
                          "name": EP_NAMES[(sn * 7 + ep) % len(EP_NAMES)], "title": EP_NAMES[(sn * 7 + ep) % len(EP_NAMES)],
-                         "released": f"{min(year + sn - 1, 2025)}-{1 + (ep - 1) % 12:02d}-{1 + ((ep - 1) // 12) * 14:02d}T20:00:00.000Z",
+                         "released": released(sid, year, sn, ep),
                          "thumbnail": THUMB.format(id=sid, s=sn, e=ep),
                          "overview": f"Season {sn}, episode {ep} of {name}."})
     return vids
