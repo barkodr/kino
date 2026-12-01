@@ -285,6 +285,30 @@ def test_back_from_player_keeps_the_card(fresh_sandbox, br, record):
         assert s.focused()["vis"]["fully_visible"]
 
 
+def test_page_loaded_again_behind_the_player_keeps_the_card(sandbox, br, record):
+    """The real app (emulator, 1 Dec): the native player covers the page, the app loads the page again behind it, and Back came to a fresh Home
+    with the remote on the hero's Play button. Here: the page goes out of sight on a Continue Watching card, is loaded again, and the remote
+    has to be back on that card with the row in view"""
+    with open_screen(sandbox.url, "tv", br=br, name="g-reload-behind-player", weak=True) as s:
+        home(s)
+        to_first_shelf(s)
+        s.remote.press("Down")
+        s.remote.press("Right")
+        st = s.js(STATE)
+        assert st["shelf"].startswith("Continue Watching") and st["card"] == 1, st
+        # What Android does when another activity covers the WebView: the page becomes hidden
+        s.js("() => { Object.defineProperty(document, 'hidden', {configurable: true, get: () => true}); document.dispatchEvent(new Event('visibilitychange')) }")
+        s.page.reload()
+        s.install_if_gone()
+        s.page.wait_for_selector(".shelf .tile", timeout=30000)
+        time.sleep(4)
+        s.settle()
+        back = s.js(STATE)
+        record["after_reload"] = {"shelf": back["shelf"], "card": back["card"], "cls": back["cls"], "in_hero": back["in_hero"]}
+        assert back["shelf"] == st["shelf"] and back["card"] == st["card"], f"focus after the page loaded again: {record['after_reload']}"
+        assert s.focused()["vis"]["fully_visible"], s.focused()["vis"]
+
+
 SIZES = r"""() => {
   const card = (sel) => { const c = document.querySelector(sel); if (!c) return null; const a = c.querySelector('.art') || c; const r = c.getBoundingClientRect();
     const side = document.getElementById('side'), sr = side ? side.getBoundingClientRect().right : 0;

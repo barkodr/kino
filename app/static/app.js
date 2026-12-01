@@ -7085,11 +7085,15 @@
   let BACK_UNTIL = 0;
   const wasHere = () => { try { return !!(history.state && history.state.kino) || Date.now() < BACK_UNTIL; } catch (_) { return false; } };
   const SCROLLS = (() => { try { return JSON.parse(sessionStorage.getItem("kino-scroll") || "{}"); } catch (_) { return {}; } })();
+  // On a TV the app's own player covers the page, and the app can load the page again behind it (seen on the emulator: Back from the player
+  // came to a fresh Home with the remote on the hero's Play button). So where the remote was is saved as the page goes out of sight, and the
+  // page drawn again puts it back on that card
+  document.addEventListener("visibilitychange", () => { if (TV && document.hidden && ME.profile && pl.el.hidden) saveScroll((location.hash || "#/home").split("?")[0]); });
   function saveScroll(hash) {
     if (!hash || !app.firstElementChild || $(".sk", app)) return;  // not while it is still only the placeholder shapes
-    const k = focusKey(document.activeElement);
+    const k = focusKey(document.activeElement) || (TV && LAST_FOCUS && LAST_FOCUS.isConnected ? focusKey(LAST_FOCUS) : null);
     SCROLLS[hash] = { y: Math.round(scrollY), rows: $$(".row", app).map((r) => Math.round(r.scrollLeft)), at: Date.now(),
-                      key: k ? { tag: k.tag, text: k.text.slice(0, 80), sel: k.sel || null, sec: k.sec || null, idx: k.idx ?? -1 } : null };
+                      key: k ? { tag: k.tag, text: k.text.slice(0, 80), sel: k.sel || null, sec: k.sec || null, idx: k.idx ?? -1, tid: k.tid || null } : null };
     const keep = Object.entries(SCROLLS).sort((a, b) => b[1].at - a[1].at).slice(0, 12);
     Object.keys(SCROLLS).forEach((h) => delete SCROLLS[h]);
     keep.forEach(([h, v]) => (SCROLLS[h] = v));

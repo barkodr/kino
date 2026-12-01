@@ -89,6 +89,7 @@ with Sandbox() as sb, open_screen(sb.url, "tv", weak=True) as s:   # tv | tv1080
 
 - Keys: the same events a Google TV remote gives the WebView. DPAD 19-22 arrive as ArrowUp/Down/Left/Right, DPAD_CENTER 23 and ENTER 66 as Enter.
   MainActivity only takes media keys and SEARCH. BACK never reaches the page as a key: `press("Back")` does what `onBackPressed` does (`window.kinoBack()`, then history back).
+- `s.home()` marks the monthly Kino Wrapped box as seen first (it comes up on Home in the first days of a month and takes the focus).
 - Presses are 0.45 s apart: app.js treats the same arrow within 350 ms as a held button.
 - `screen="tv"` is 960x540 with `KinoAndroid/5.2 KinoTV` in the user agent. The emulator's WebView really is 960x540 at dpr 2.
 - `trailers=True` (default) answers YouTube with a fake player, so cards grow on focus like on a TV with internet. `weak=True` reports 4 cores and 2 GB, then app.js turns card trailers off (a Chromecast with Google TV is like that).
@@ -178,6 +179,29 @@ Artifacts of these runs are local only (gitignored). Times are from the press of
 `test_e_emulator.py` (`KINO_SANDBOX_EMULATOR=1`), 1 Dec: 1 passed (Down on the real app), 1 xfailed (slow 20 s), 2 xpassed.
 
 What this means for the fixes: the TV bug in (b) shows on the native player path when TorBox is slow (about 20 s), not in the web player, which waits and plays. The browser harness is still the quick check for the page part. (a) does not show with this Home, neither from New Episodes nor from Continue Watching, in the browser or on the emulator; it may need the real Home's rows, real long names, or a state like coming Back from the player. Try more variants with `s.walk` before changing nav(). The New Episodes cards are measurably big at 960x540 (48% of the screen height), (e) gives the numbers to shrink against.
+
+## (g) TV Home rows (`test_g_tv_rows.py`, branch kino-tv-rows)
+
+What was tried to get the double Down, 960x540 unless said (browser harness, `walk` with a focus and scroll recorder):
+
+| Variant | Result before the fix |
+|---|---|
+| weak stick, presses 0.45 s apart | one Down per row, fully visible |
+| CPU 6x slower (CDP `Emulation.setCPUThrottlingRate`), also with 200 ms network latency | same |
+| pictures 0.8 s slow | same |
+| held Down, key repeat every 40 ms | every other repeat dropped by design (`now - NAV_T < 80`), one row per move, ends fully visible |
+| two presses 200 ms apart, a press while the smooth scroll is still running | one row each, ends fully visible |
+| card trailers on (fake YouTube), New Episodes and Continue Watching | one Down, but from a GROWN card it lands one card too far right (Continue Watching card 1 grown to 357 px: Down went to Top Picks card 3, the card under it is card 2) |
+| 1920x1080 | same as 960x540 |
+| **Back from the player after playing a New Episodes card** | **reproduced**: focus is lost (on the page body). The first Down goes UP to the hero's Play button (the page slides and New Episodes is cut off at the bottom), the second comes back to New Episodes, a third reaches Continue Watching |
+| first days of a month | the Kino Wrapped box comes up 4.5 s after Home opens, mid walk, and takes the focus: the next Down goes into the box |
+
+Causes found and fixed (app.js): focus after the player (softRoute fell back to nothing, the redrawn New Episodes card has a new `data-play`, so `refocus` found nothing; now `LAST_FOCUS`, the card's title id and on a TV the same place in the row; `nav` also carries on from the last focused card when the focus is on nothing); the grown card (it shrinks at once before Down measures); Wrapped waits for 3 s without a press.
+Rules now: Up and Down land on the card in the next row whose middle is nearest to the middle of the card you were on, at its resting size, among the cards in view, with row memory (the card last used in that row wins when it is in view and at most half a card further), and the row is glided so its title sits at 5% of the screen height (the TV safe area), worked out again every frame so nothing can stop it half way.
+
+New Episodes and Continue Watching on a TV use one card (`tvCard`): the wide 16:9 card of the other rows, the name written on it over a dark shade, then `S2 E4 · Episode title` (or `Movie · 18:20 left`). 259x146 at 960x540 (was 520x260 for New Episodes, 259x201 with the caption under it for Continue Watching), 330x186 CSS px at 1920x1080. Name fallback: title, name (an id like `tt123:2:4` does not count), a name made from the file name, `Untitled`; the server swaps an id for the cached details' name too (`stream_name`).
+
+Scenarios: Down and Up through every row (tv weak, tv trailers, tv weak CPU 6x, 1080 weak, 1080 trailers), held Down and Up with CPU 4x, the grown card, Back from the player, sizes, names with empty, missing, id, very long, file-name-only, no picture and white picture cards (contrast measured against the brightest pixel behind the name).
 
 ## Troubleshooting
 
