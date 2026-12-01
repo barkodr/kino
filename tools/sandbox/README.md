@@ -34,9 +34,12 @@ Kino flags 27 to 33 s and 100 to 140 s files, and anything under 35% of the runt
 
 ### Seeded data (`seed.py`, `fakes/world.py`)
 
-Profile **Sam** (id 1, plus a Kid profile), the three addons installed, an interest (Drama), My List, three thumbs, a small Storage Box (Glass Orchard, Little Foxes S1E1-3, Ridge Patrol S2E1-2, Mercy Bay S3E1-4).
+Profile **Sam** (id 1, plus a Kid profile), the three addons installed, an interest (Drama), My List, three thumbs, a small Storage Box (Glass Orchard, Little Foxes S2E1-3, Ridge Patrol S2E1-2, Mercy Bay S3E1-4).
 
-Home starts (after the hero) with **New Episodes in My List**: Little Foxes (3 new), Ridge Patrol (2 new), Mercy Bay (4 new). They are Storage Box shows put in My List "a week ago" (`Sandbox.make_new_episodes`), so their files count as new.
+Home starts (after the hero) with **New Episodes in My List**: Mercy Bay (S3E3, 2 new), Ridge Patrol (new season, S2E1-2), Little Foxes (new season, S2E1-3).
+They are Storage Box shows put in My List "a week ago" (`Sandbox.make_new_episodes`). The rules in `docs/new-episodes.md` need them caught up: their
+earlier episodes are watched (seed.py `CAUGHT_UP`, a month ago) and the new ones aired in the last few days (fakes/world.py `NEW_EPS`, worked out
+from today, later episodes of that season are not out yet). They also have an alert each.
 Banners (backgrounds) and episode stills have NO title in the picture, like most real art. Posters and logos do.
 
 Continue Watching, in order:
