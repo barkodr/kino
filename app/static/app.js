@@ -3937,18 +3937,20 @@
     if (!box) return;
     let r;
     try { r = await api("/api/admin/devices"); } catch (e) { box.innerHTML = `<div class="err-note">${esc(e.message)}</div>`; return; }
-    const kind = (ua) => /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /CrKey|TV|Tizen|Web0S/.test(ua) ? "TV" : "Browser";
-    const pending = r.devices.filter((d) => d.status === "pending"), allowed = r.devices.filter((d) => d.status === "allowed");
+    const kind = (ua) => /KinoTV/.test(ua) ? "TV app" : /KinoAndroid/.test(ua) ? "Android app" : /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /CrKey|TV|Tizen|Web0S/.test(ua) ? "TV" : "Browser";
+    const pending = r.devices.filter((d) => d.status === "pending"), allowed = r.devices.filter((d) => d.status === "allowed"), denied = r.devices.filter((d) => d.status === "denied");
+    const rm = (d) => `<button class="round-btn sm" data-dev-rm="${d.id}" aria-label="Remove ${esc(d.name)}" title="Remove">${ic("trash")}</button>`;
     const row = (d) => `<div class="li dev"><span class="dev-code mono">${esc(d.code)}</span>
-      <span class="grow"><b>${esc(d.name || "Unnamed device")}</b>${d.this ? ` <span class="badge">This Device</span>` : ""}<span class="secondary">${esc(kind(d.ua || ""))} · ${d.status === "pending" ? `asked ${ago(d.created)}` : `last used ${ago(d.last_seen)}`}${d.ip ? ` · ${esc(d.ip)}` : ""}</span></span>
+      <span class="grow"><b>${esc(d.name || "Unnamed device")}</b>${d.this ? ` <span class="badge">This Device</span>` : ""}<span class="secondary">${esc(kind(d.ua || ""))} · ${d.status === "allowed" ? `last used ${ago(d.last_seen)}` : `asked ${ago(d.created)}`}${d.ip ? ` · ${esc(d.ip)}` : ""}</span></span>
       ${d.status === "pending" ? `<button class="btn primary small" data-dev-ok="${d.id}">Allow</button><button class="btn secondary small" data-dev-no="${d.id}">Deny</button>`
-        : `<button class="round-btn sm" data-dev-rm="${d.id}" aria-label="Remove ${esc(d.name)}" title="Remove">${ic("trash")}</button>`}</div>`;
+        : d.status === "denied" ? `<button class="btn secondary small" data-dev-ok="${d.id}">Allow</button>${rm(d)}` : rm(d)}</div>`;
     const badge = $("#devBadge");
     if (badge) { badge.textContent = pending.length ? `${pending.length} waiting` : ""; badge.hidden = !pending.length; }
     box.innerHTML = `
-      <p class="secondary set-hint">A device on this list can open Kino from any network, like a phone on mobile data or a laptop on holiday. Open Kino on the device, tap Ask for Access, then allow it here or type the code it shows.</p>
+      <p class="secondary set-hint">A device on this list can open Kino from any network, like a phone on mobile data or a laptop on holiday. Open Kino on the device, press Ask for Access, then allow it here or type the code it shows.</p>
       ${pending.length ? `<h3 class="sr-sub">Waiting for You</h3><div class="list">${pending.map(row).join("")}</div>` : ""}
       ${allowed.length ? listFold("devList", `Allowed Devices (${allowed.length})`, `<div class="list">${allowed.map(row).join("")}</div>`) : `<p class="secondary sr-empty">No devices yet, networks are the only way in right now.</p>`}
+      ${denied.length ? listFold("devDenied", `Turned Down (${denied.length})`, `<div class="list">${denied.map(row).join("")}</div>`) : ""}
       <form class="ip-form" id="devForm">
         <input id="devCode" placeholder="Code, like K7F-29Q" maxlength="8" required spellcheck="false" autocapitalize="characters" class="mono">
         <input id="devName" placeholder="Name, like Mum's iPad" maxlength="40">
@@ -4103,13 +4105,13 @@
           <select class="plain" data-aprio="${a.id}" aria-label="Source priority for ${esc(a.name)}">${[["0", "Normal"], ["1", "First"], ["2", "Second"], ["3", "Third"], ["4", "Fourth"]].map(([v, l]) => `<option value="${v}" ${Number(a.prio || 0) === Number(v) ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
         ${a.uses.streams ? `<label class="set-row"><span><b>Play Directly</b><span class="secondary">Browsers fetch this addon's videos themselves instead of through the server. Takes the load off the server and the addon sees each viewer's own address, but it doesn't work if the addon ties links to one address, and the app on TVs and phones still goes through the server</span></span>
           <input type="checkbox" class="switch" data-adir="${a.id}" ${a.direct ? "checked" : ""} aria-label="Play ${esc(a.name)} directly"></label>` : ""}
-        ${a.config_required ? `<div class="note">This addon has to be set up on its own website first. Paste the link it gives you after setting it up.</div>` : ""}
+        ${a.config_required ? `<div class="note">This addon has to be set up on its own website first. Press Configure, set it up, then install the new link it gives you and remove this one.</div>` : ""}
         ${onlySearch(a) ? `<div class="note">${ic("info")} This addon only has search catalogs, so its videos show up in Search but it has nothing to put on Home. In the addon's own settings add your cookies, a playlist or a channel as a catalog, then install the new link it gives you.</div>` : ""}
         <div class="addon-foot">
         ${a.catalogs.filter((c) => c.home).length ? `<details class="addon-cats"><summary>Home Shelves</summary>${a.catalogs.filter((c) => c.home).map((c) => `
           <label class="set-row"><span><b>${esc(c.name)}</b><span class="secondary">${c.type === "series" ? "TV Shows" : c.type === "movie" ? "Movies" : esc(c.type)}${c.problem ? ` · <span class="warn-text">${esc(c.problem)}, so it's not on Home</span>` : ""}</span></span>
           <input type="checkbox" class="switch" data-cat="${a.id}" data-key="${esc(c.key)}" ${c.shown ? "checked" : ""}></label>`).join("")}</details>` : "<span></span>"}
-        <div class="actions end"><button class="btn secondary small" data-aref="${a.id}">${ic("refresh")} Refresh</button>
+        <div class="actions end">${a.configure_url && /^https?:\/\//.test(a.configure_url) ? `<a class="btn secondary small" href="${esc(a.configure_url)}" target="_blank" rel="noopener noreferrer">Configure</a>` : ""}<button class="btn secondary small" data-aref="${a.id}">${ic("refresh")} Refresh</button>
           <button class="btn danger small" data-arm="${a.id}">${ic("trash")} Remove</button></div></div>
       </div>`).join("") || `<div class="secondary" style="padding:8px 0">No addons installed yet.</div>`}</div>
       <form class="ip-form addon-form" id="addonForm">

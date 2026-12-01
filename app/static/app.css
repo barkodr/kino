@@ -1123,6 +1123,10 @@ body.with-side .hero-dots { left: auto; }
   .gate-form { gap: 10px; } .gate-form input { height: 40px; } .gate-form .btn { height: 40px; }
 }
 body.tv .gate-form .btn:focus-visible, body.tv .gate-form input:focus-visible { outline: 3px solid var(--label); outline-offset: 2px; }
+/* the second way in (email sign in, back to the device code) sits under the main one, full width so a remote lands on it easily */
+.gate-card .gate-alt { width: 100%; margin: 14px 0 0; }
+body.tv .gate-card .gate-alt { height: 44px; font-size: 17px; margin-top: 8px; }
+body.tv .gate-card .gate-alt:focus-visible { outline: 3px solid var(--label); outline-offset: 2px; }
 
 /* ---- tablets: same rail, a touch tighter */
 @media (max-width: 1100px) and (min-width: 761px) {
