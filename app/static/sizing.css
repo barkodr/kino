@@ -5,7 +5,7 @@
 
 /* ================================================================ touch */
 @media (hover: none) and (pointer: coarse) {
-  body:not(.tv) .btn.small, body:not(.tv) .chip, body:not(.tv) .int-chip, body:not(.tv) select.plain, body:not(.tv) .live-tabs a,
+  body:not(.tv) .btn.small, body:not(.tv) .chip, body:not(.tv) .int-chip, body:not(.tv) .int-keep, body:not(.tv) select.plain, body:not(.tv) .live-tabs a,
   body:not(.tv) .ip-form input, body:not(.tv) .int-add input, body:not(.tv) .tab { min-height: 44px; }
   body:not(.tv) .round-btn.sm, body:not(.tv) .ep-mark, body:not(.tv) .ch-opt, body:not(.tv) .fav-btn, body:not(.tv) .hist-act .btn, body:not(.tv) .hist-act .round-btn { min-width: 44px; min-height: 44px; }
   /* Small round things keep their look and get a bigger area to hit around them */

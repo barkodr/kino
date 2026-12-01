@@ -2933,23 +2933,43 @@
   }
 
   // ---------------------------------------------------------- interests
-  // Things this profile is into. Recommendations lean towards them but still mix in other well rated titles, and
-  // Kino adds ones it notices from what's been watched lately (marked Picked Up)
+  // Things this profile is into, strongest first. Kino picks them up from everything watched (the Library and the addons, marked Picked Up),
+  // a person can add, keep or remove them. A line says when they were worked out and from how much, or why there are none yet.
+  // Personalised Rows sets how much of Home comes from them (see docs/interests.md)
+  function interestStatus(s) {
+    if (!s) return "";
+    if (s.error) return s.error;
+    if (s.code === "ok") return `Updated ${ago(s.at).replace(/^Just now$/, "just now")} from ${s.titles} ${s.titles === 1 ? "thing" : "things"} you watched${s.source === "claude" ? ", with help from Claude" : ""}.`;
+    if (s.code === "waiting") return `Waiting for details of ${s.waiting} ${s.waiting === 1 ? "title" : "titles"}. Kino looks them up in the background.`;
+    if (s.code === "few") return `Not enough watched yet (${s.titles} of ${s.need}). Kino picks some up once you've watched ${s.need} things.`;
+    return "";
+  }
+
   async function drawInterests() {
     const box = $("#intCard");
     if (!box) return;
     let r;
     try { r = await api("/api/interests"); } catch (e) { box.innerHTML = `<h2 class="set-title">Your Interests</h2><div class="err-note">${esc(e.message)}</div>`; return; }
     const kindName = { genre: "Genre", person: "Person", word: "Topic" };
+    const s = r.status || {};
+    const line = interestStatus(s);
+    const none = s.code === "empty" || s.code === "new" || !s.code;
+    const strength = (w) => `<span class="int-meter" aria-hidden="true"><i style="width:${Math.round(Math.max(0.08, Math.min(1, w || 0)) * 100)}%"></i></span>`;
     box.innerHTML = `<h2 class="set-title">Your Interests</h2>
-      <p class="secondary set-hint">Tell Kino what you're into, like a genre, an actor or director, or a topic like Heists or Space. Recommendations lean towards these but still show other things you might like. Kino adds some itself from what you've been watching.</p>
-      <div class="int-list">${r.interests.length ? r.interests.map((i) => `<button class="int-chip ${i.auto ? "auto" : ""}" data-int="${esc(i.name)}" aria-label="Remove ${esc(i.name)}" title="Remove">
-          <span>${esc(i.name)}</span><span class="int-kind">${i.auto ? "Picked Up" : kindName[i.kind] || ""}</span>${ic("close")}</button>`).join("")
-        : `<span class="secondary">No interests yet. Add some below, or watch a few things and Kino will pick some up.</span>`}</div>
+      <p class="secondary set-hint">Tell Kino what you're into, like a genre, an actor or director, or a topic like Heists or Space. Recommendations lean towards these but still show other things you might like. Kino adds some itself from what you've been watching, strongest first.</p>
+      ${line ? `<p class="int-status" id="intStatus">${esc(line)}</p>` : ""}
+      ${s.ai_text && !none ? `<p class="secondary int-ai">${esc(s.ai_text)}</p>` : ""}
+      <div class="int-list">${r.interests.length ? r.interests.map((i) => `<span class="int-item"><button class="int-chip ${i.auto ? "auto" : ""}" data-int="${esc(i.name)}" aria-label="Remove ${esc(i.name)}" title="Remove">
+          <span>${esc(i.name)}</span><span class="int-kind">${i.auto ? "Picked Up" : i.pinned ? "Kept" : kindName[i.kind] || ""}</span>${strength(i.weight)}${ic("close")}</button>${i.auto ? `<button class="int-keep" data-pin="${esc(i.name)}" aria-label="Keep ${esc(i.name)}" title="Keep">${ic("check")}<span>Keep</span></button>` : ""}</span>`).join("")
+        : none ? `<span class="secondary">No interests yet. Add some below, or watch a few things and Kino will pick some up.</span>` : ""}</div>
       <form class="int-add" id="intForm"><input id="intIn" placeholder="Add an interest" maxlength="40" autocomplete="off" enterkeyhint="done"><button class="btn primary small" type="submit">${ic("plus")} Add</button></form>
       <div class="form-err" id="intErr" role="alert"></div>
       ${r.suggestions.length ? `<div class="menu-label" style="padding-left:0">Ideas</div><div class="int-list">${r.suggestions.map((x) => `<button class="int-chip sugg" data-add="${esc(x.name)}" data-kind="${x.kind}">${ic("plus")}<span>${esc(x.name)}</span></button>`).join("")}</div>` : ""}
-      <div class="set-row" style="margin-top:10px"><span><b>Start Over</b><span class="secondary">Forgets your interests and what you've watched so far for recommendations. Your history and ratings stay.</span></span>
+      <div class="set-row"><span><b>Refresh Now</b><span class="secondary">Looks at what you've watched again straight away. Kino also does this once a day.</span></span>
+        <button class="btn secondary small" id="intRefresh" ${r.busy ? "disabled" : ""}>${r.busy ? "Working..." : "Refresh Now"}</button></div>
+      <label class="set-row"><span><b>Personalised Rows</b><span class="secondary">How much of Home comes from your interests. Normal is about a quarter of the rows, the rest is new and popular.</span></span>
+        <select class="plain" id="intMode" aria-label="Personalised Rows">${[["normal", "Normal"], ["fewer", "Fewer"], ["off", "Off"]].map(([v, t]) => `<option value="${v}" ${r.mode === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <div class="set-row"><span><b>Start Over</b><span class="secondary">Forgets your interests and what you've watched so far for recommendations. Your history and ratings stay.</span></span>
         <button class="btn secondary small" id="intReset">Reset Recommendations</button></div>`;
     const add = async (name, kind) => {
       try { await api("/api/interests", { name, kind }); toast(`Added ${name}`); drawInterests(); }
@@ -2962,6 +2982,22 @@
       toast(`Removed ${b.dataset.int}`);
       drawInterests();
     }));
+    $$("[data-pin]", box).forEach((b) => (b.onclick = async () => {
+      try { await api("/api/interests/pin", { name: b.dataset.pin }); toast(`Kept ${b.dataset.pin}`); drawInterests(); }
+      catch (e) { $("#intErr").textContent = e.message; }
+    }));
+    $("#intRefresh").onclick = async () => {
+      const b = $("#intRefresh");
+      b.disabled = true;
+      b.textContent = "Working...";
+      try { await api("/api/interests/refresh", {}); toast("Interests updated"); }
+      catch (e) { $("#intErr").textContent = e.message; }
+      drawInterests();
+    };
+    $("#intMode").onchange = async (e) => {
+      try { await api("/api/interests/mode", { mode: e.target.value }); toast("Saved"); }
+      catch (err) { $("#intErr").textContent = err.message; }
+    };
     $("#intReset").onclick = async () => {
       if (!(await confirmSheet("Reset your recommendations?", "Your interests are cleared and what you've watched and rated so far stops counting towards Top Picks. Your history and ratings are kept.", "Reset", true))) return;
       await api("/api/interests/reset", {});
