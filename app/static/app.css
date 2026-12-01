@@ -1320,6 +1320,38 @@ body.tv .gate-old summary { padding: 6px 0; }
 /* settings tabs: every card names its tab, only the open tab's cards show */
 .page.settings [data-tab] { display: none; }
 .page.settings[data-active="you"] [data-tab="you"], .page.settings[data-active="playback"] [data-tab="playback"], .page.settings[data-active="access"] [data-tab="access"], .page.settings[data-active="addons"] [data-tab="addons"] { display: block; }
+
+/* ---- one page width for the admin and account pages (Dec 2026)
+   Library Health, Activity, Alerts and History were "page narrow", which capped every child at 900px, while Sync and Server used the whole
+   width. They all use admin-page now: the same full width and padding as Sync and Server. Long text is limited per line, not the page */
+.page.admin-page { max-width: none; margin: 0; }
+.page.admin-page > * { max-width: none; margin-left: 0; margin-right: 0; }
+.page.admin-page .set-hint, .page.admin-page .hl-prose { max-width: 75ch; }
+/* Playback settings: one card per group, each with a line about it and its own Saved note */
+.pb-card .set-card-head, .hl-card .set-card-head { margin-bottom: 14px; }
+.pb-card .set-hint + .set-row { border-top: 0; }
+.pb-saved { margin-left: auto; font-size: 13px; color: var(--green, #30d158); }
+.pb-saved:empty { display: none; }
+/* Library Health rows: the name, one line about it, the details fold open underneath */
+.hl-intro { margin: -8px 0 18px; }
+.hl-intro p { margin: 0 0 6px; font-size: 15px; }
+.hl-row { align-items: flex-start; }
+.hl-row > .btn { flex: none; }
+.hl-det { min-width: 0; }
+.list .li .grow.hl-det, .list .li .grow.hl-text { display: block; white-space: normal; overflow: visible; -webkit-line-clamp: unset; }
+.hl-det > summary { display: flex; flex-direction: column; gap: 2px; cursor: pointer; list-style: none; border-radius: 10px; padding: 2px 6px; margin: -2px -6px; }
+.hl-det > summary::-webkit-details-marker { display: none; }
+.hl-det > summary:hover { background: var(--hover); }
+.hl-name { font-weight: 600; }
+.hl-sum, .hl-more > div, .hl-text > span { font-size: 14px; }
+.hl-more { display: flex; flex-direction: column; gap: 4px; padding: 8px 0 2px; }
+.hl-kept { margin-top: 4px; }
+.hl-text { display: flex; flex-direction: column; gap: 3px; }
+.hl-text > span { display: block; }
+.hl-file { font-size: 13px; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .list .li.hl-row:has(> .hl-text) { flex-wrap: wrap; } .list .li.hl-row > .hl-text { flex: 1 1 100%; } .list .li.hl-row > .btn { margin-left: auto; } }
+.hl-text .hl-file { display: block; }
+body.tv .hl-det > summary:focus-visible { outline: none; background: var(--hover); box-shadow: inset 0 0 0 2px var(--label); }
 /* people: the invite form and the rows line up on a phone too */
 .invite-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 10px; align-items: center; margin-top: 14px; }
 /* text boxes with the plain class (the invite forms, the invite link box) had no style and showed as the browser's own boxes, one with a hard border and the focused one
