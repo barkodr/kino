@@ -3330,7 +3330,11 @@ async def home(request: Request, p=Depends(current_profile)):
     for sh in shelves:
         if sh["id"] not in own and sh["id"] not in ("movies", "shows"):
             sh["items"] = await keep_banners(sh["items"], 0)
-    hero = (await keep_banners(hero, 0))[:5]
+    hero = await keep_banners(hero, 0)
+    # The hero is the biggest picture on Home: only titles whose banner was checked and is there. One that couldnt be told (the picture host
+    # having trouble) only when there is nothing else
+    sure = [t for t in hero if not banner_item(t) or banner_known(t.get("background")) is True]
+    hero = (sure or hero)[:5]
     shelves = [sh for sh in shelves if sh["id"] in own or sh["items"] or sh.get("pending")]
     full = {}
     for sh in shelves:
@@ -3349,7 +3353,11 @@ async def home(request: Request, p=Depends(current_profile)):
     HOME_FULL[p["id"]] = (time.time(), full)
     # Home is only empty when there is nothing at all: no files on the Storage Box and nothing from the addons either (streaming works without it)
     if not hero:
-        hero = [s for s in lib_score if s.get("background") and s["matched"] and not s["watched"]][:5]
+        hero = [s for s in lib_score if s.get("background") and s["matched"] and not s["watched"] and banner_known(s["background"]) is not False][:5]
+    for sh in shelves:
+        if sh["id"] in own or sh["id"] == "recent":
+            with_art(sh["items"])
+    with_art(hero)
     return {"hero": hero, "shelves": shelves, "empty": not summ and not hero and not any(sh["items"] or sh.get("pending") for sh in shelves), "storage": storage_state() if admin_user(request) else None, "scanning": LIB["scanning"], "error": LIB["error"],
             "mounted": box_mounted()}
 
@@ -5966,6 +5974,15 @@ def trim_png(data):
 
 
 IMG_WIDTHS = {240, 342, 480, 640, 960, 1280}
+# A picture the host said it doesnt have (404, not an image) is remembered for this long, then asked again. It used to be for ever, so a
+# title asked about before its art existed (a new film like The Odyssey) never got its banner or poster. Host trouble isnt remembered at all
+IMG_MISS_SECS = max(60, int(env("IMG_MISS_SECS", "3600")))
+NO_STORE = {"Cache-Control": "no-store"}  # a missing picture must not stick in the browser either
+
+
+def img_miss_fresh(meta):
+    at = meta.get("at")
+    return isinstance(at, (int, float)) and 0 <= time.time() - at < IMG_MISS_SECS
 
 
 def shrink_image(data, w):
@@ -6011,12 +6028,15 @@ async def img(u: str, trim: int = 0, w: int = 0):
     cache = DATA_DIR / "img" / (hashlib.sha1(u.encode()).hexdigest() + ("-t" if trim else ""))
     if cache.exists():
         meta = read_json(str(cache) + ".json") or {}
-        if meta.get("missing"):
-            raise HTTPException(404, "No image")
-        return FileResponse(cache, media_type=meta.get("type", "image/jpeg"),
-                            headers={"Cache-Control": "private, max-age=604800"})
+        if not meta.get("missing"):
+            return FileResponse(cache, media_type=meta.get("type", "image/jpeg"),
+                                headers={"Cache-Control": "private, max-age=604800"})
+        if img_miss_fresh(meta):
+            raise HTTPException(404, "No image", headers=NO_STORE)
+        # An older "no picture" note is asked again: art often turns up after a title is first listed (a new film), and notes from before
+        # IMG_MISS_SECS existed have no time on them, they were kept for ever
     if OFFLINE_META:
-        raise HTTPException(404, "No image")
+        raise HTTPException(404, "No image", headers=NO_STORE)
     status, body, ctype = 200, b"", ""
     try:
         if host in IMG_HOSTS:
@@ -6029,13 +6049,21 @@ async def img(u: str, trim: int = 0, w: int = 0):
     except HTTPException as e:
         if e.status_code == 400:
             raise
-        status = 502
+        # safe_fetch says what the host answered in its message, "(404)". Anything else (busy, too big, a redirect loop) is not a clear no
+        got = re.search(r"\((\d{3})\)", str(e.detail or ""))
+        status = int(got.group(1)) if got else (429 if e.status_code == 429 else 502)
     except Exception:
-        raise HTTPException(502, "Image host didn't answer")
-    if status != 200 or not ctype.startswith("image/") or len(body) > 10 * 1024**2:
+        raise HTTPException(502, "Image host didn't answer", headers=NO_STORE)
+    if status in (404, 410) or (status == 200 and (not ctype.startswith("image/") or len(body) > 10 * 1024**2)):
+        # A clear no: kept for IMG_MISS_SECS (an hour), then asked again
         cache.write_bytes(b"")
-        Path(str(cache) + ".json").write_text(json.dumps({"missing": True}))
-        raise HTTPException(404, "No image")
+        Path(str(cache) + ".json").write_text(json.dumps({"missing": True, "at": time.time()}))
+        raise HTTPException(404, "No image", headers=NO_STORE)
+    if status != 200:
+        # The host erroring or busy (5xx, 429) is not the picture missing, nothing is written down and the next view asks again
+        raise HTTPException(502, "Image host is having trouble", headers=NO_STORE)
+    if not trim:
+        banner_seen(u)
     data = body
     if trim:
         data, t2 = await asyncio.to_thread(trim_png, data)
@@ -6634,13 +6662,14 @@ def banner_item(t):
     return bool(t.get("external")) and t.get("kind") in ("movie", "series")
 
 
-def banner_known(url):
+def banner_known(url, miss_secs=None):
+    """True or False when asked lately, None when it has to be asked. miss_secs: how old a "missing" may be (your own rows use an hour)"""
     hit = BANNER_MEM.get(url)
     if hit is None:
         r = db().q("SELECT ok, checked FROM banners WHERE url = ?", (url,))
         if r:
             hit = BANNER_MEM[url] = (bool(r[0]["ok"]), r[0]["checked"])
-    if hit and time.time() - hit[1] < (BANNER_OK_SECS if hit[0] else BANNER_MISS_SECS):
+    if hit and time.time() - hit[1] < (BANNER_OK_SECS if hit[0] else (BANNER_MISS_SECS if miss_secs is None else miss_secs)):
         return hit[0]
     # The picture proxy fetched it already for somebody, thats as good as asking
     seen = DATA_DIR / "img" / (hashlib.sha1(url.encode()).hexdigest() + ".json")
@@ -6706,12 +6735,12 @@ def banner_task(url):
     return f
 
 
-async def banner_check(urls, wait=BANNER_WAIT):
+async def banner_check(urls, wait=BANNER_WAIT, miss_secs=None):
     """url -> True, False, None (couldnt be told) or BANNER_PENDING (still being asked when `wait` ran out, it carries on in the background).
     wait=None waits for all of them"""
     out, todo = {}, []
     for u in {u for u in urls if u}:
-        k = banner_known(u)
+        k = banner_known(u, miss_secs)
         if k is None:
             todo.append(u)
         else:
@@ -6745,6 +6774,67 @@ async def keep_banners(items, wait=BANNER_WAIT):
         else:
             BANNER_STATS["dropped"] += 1
     return out
+
+
+def banner_seen(url):
+    """The picture proxy just got this picture: a "missing" the banner check wrote down earlier is wrong now (the art came later)"""
+    hit = BANNER_MEM.get(url)
+    if hit and hit[0]:
+        return
+    try:
+        if hit or db().q("SELECT 1 FROM banners WHERE url = ? AND ok = 0", (url,)):
+            BANNER_MEM[url] = (True, time.time())
+            db().q("INSERT OR REPLACE INTO banners VALUES (?,?,?)", (url, 1, time.time()))
+    except Exception:
+        log.exception("banner_seen")
+
+
+# Your own rows (Continue Watching, New Episodes, My List, Recently Added, Loved by the Family) and the hero are never filtered, so their cards
+# get a list of wide pictures to try in turn (`banners`, best first), and the apps fall back to the poster blurred behind the name when none
+# loads. A "missing" for these is trusted for an hour only, and an older one is asked again in the background while the card is shown
+PERSONAL_MISS_SECS = 3600
+MH_BG = re.compile(r"^https://images\.metahub\.space/background/(medium|large)/(tt\d+)/img$")
+
+
+def art_list(t):
+    """The wide pictures for a card, best first: the background (unless it was found missing in the last hour), an addon's banner or fanart,
+    the episode's still, metahub's other size of the background, and last the background even when it was missing (it may be back)"""
+    bg = https_url(t.get("background")) if t.get("background") else None
+    known = banner_known(bg, PERSONAL_MISS_SECS) if bg else None
+    out = [bg] if bg and known is not False else []
+    for k in ("banner", "fanart", "thumbnail"):
+        v = t.get(k)
+        out.append(https_url(v) if isinstance(v, str) else None)
+    m = MH_BG.match(bg or "")
+    imdb = m.group(2) if m else next((x for x in (t.get("imdb"), t.get("id")) if isinstance(x, str) and re.fullmatch(r"tt\d+", x)), None)
+    if m:
+        out.append(bg.replace(f"/{m.group(1)}/", "/large/" if m.group(1) == "medium" else "/medium/"))
+    elif imdb:
+        out += [f"https://images.metahub.space/background/medium/{imdb}/img", f"https://images.metahub.space/background/large/{imdb}/img"]
+    if bg and known is False:
+        out.append(bg)
+    seen, res = set(), []
+    for u in out:
+        if u and u not in seen:
+            seen.add(u)
+            res.append(u)
+    return res[:5]
+
+
+def with_art(items):
+    """Adds `banners` to each card of a personal row and asks again (in the background, nothing waits) about backgrounds whose "missing"
+    is over an hour old, so a title that got its art turns up on the next Home. Informational only, nothing is left out"""
+    for t in items:
+        if isinstance(t, dict):
+            t["banners"] = art_list(t)
+    urls = [t.get("background") for t in items if isinstance(t, dict) and t.get("background")]
+    if urls and HIDE_NO_BANNER:
+        try:
+            for u in {u for u in urls if banner_known(u, PERSONAL_MISS_SECS) is None}:
+                banner_task(u)
+        except RuntimeError:
+            pass  # no event loop (a thread), the next Home asks
+    return items
 
 
 def banner_summary():
@@ -10054,18 +10144,23 @@ def wrap_events(pid, start, end):
 
 
 def wrap_title_info(e):
-    """(key, genres, poster) of what an event was"""
+    """(key, genres, art) of what an event was. art is {poster, background}, either can be None. When the details were never looked up
+    (a stream saved with no poster) the metahub pictures are made from the imdb id, like the rest of Kino does"""
     t = LIB["titles"].get(e["tid"]) if e["tid"] else None
     if t:
         m = meta_light(t) or {}
-        return f"lib:{t['id']}", m.get("genres") or m.get("genre") or [], poster_for(m) if m.get("id") else m.get("poster")
+        art = {"poster": poster_for(m) if m.get("id") else m.get("poster"), "background": m.get("background")}
+        return f"lib:{t['id']}", m.get("genres") or m.get("genre") or [], art
     if e["ref"].startswith("s"):
         r = db().q("SELECT kind, video_id, poster FROM streams WHERE id = ?", (e["ref"],))
         if r and r[0]["video_id"]:
             sid = show_of(r[0]["video_id"])
             m = meta_lite(f"ext:{r[0]['kind']}:{sid}") or {}
-            return f"ext:{sid}", m.get("genres") or m.get("genre") or [], poster_for(m) if m.get("id") else r[0]["poster"]
-    return "name:" + norm(e["name"]), [], None
+            tt = sid if re.fullmatch(r"tt\d+", sid or "") else None
+            art = {"poster": poster_for(m) if m.get("id") else (https_url(r[0]["poster"]) or (poster_for({"id": tt}) if tt else None)),
+                   "background": https_url(m.get("background")) or (f"https://images.metahub.space/background/medium/{tt}/img" if tt else None)}
+            return f"ext:{sid}", m.get("genres") or m.get("genre") or [], art
+    return "name:" + norm(e["name"]), [], {"poster": None, "background": None}
 
 
 def wrap_words(secs):
@@ -10082,13 +10177,14 @@ def wrap_compute(pid, period, prof):
     ev.sort(key=lambda e: e["ts"])
     titles, gen = {}, {}
     for e in ev:
-        key, genres, poster = wrap_title_info(e)
+        key, genres, art = wrap_title_info(e)
         e["key"] = key
         shows = bool(e["sub"]) or e["kind"] == "episode"
-        t = titles.setdefault(key, {"name": e["name"], "kind": "show" if shows else "movie" if e["kind"] in ("movie", "stream") else "other", "secs": 0.0, "poster": poster,
-                                    "days": set()})
+        t = titles.setdefault(key, {"name": e["name"], "kind": "show" if shows else "movie" if e["kind"] in ("movie", "stream") else "other", "secs": 0.0,
+                                    "poster": art["poster"], "background": art["background"], "days": set()})
         t["secs"] += e["secs"]
-        t["poster"] = t["poster"] or poster
+        t["poster"] = t["poster"] or art["poster"]
+        t["background"] = t["background"] or art["background"]
         t["days"].add(datetime.datetime.fromtimestamp(e["ts"], WRAP_TZ).date())
         for g in genres[:4]:
             gen[g] = gen.get(g, 0) + e["secs"]
@@ -10149,7 +10245,8 @@ def wrap_compute(pid, period, prof):
     st = {"period": period, "label": wrap_label(period), "month": WRAP_MONTHS[int(period[5:7]) - 1], "year": int(period[:4]), "name": prof["name"], "kids": bool(prof.get("kids")),
           "secs": int(total), "hours": round(hours, 1), "words": wrap_words(total), "titles": len(titles), "episodes": eps, "movies": mov, "active_days": len(days),
           "prev": prev, "mix": {"movie": mpct, "show": 100 - mpct},
-          "top": [{"name": t["name"], "kind": t["kind"], "secs": int(t["secs"]), "words": wrap_words(t["secs"]), "days": len(t["days"]), "poster": t["poster"]} for t in top],
+          "top": [{"name": t["name"], "kind": t["kind"], "secs": int(t["secs"]), "words": wrap_words(t["secs"]), "days": len(t["days"]), "poster": t["poster"],
+                  "background": t["background"]} for t in top],
           "genres": genres, "weekdays": [{"day": WRAP_DAYS[i], "secs": int(wd[i])} for i in range(7)], "busiest_day": WRAP_DAYS[busiest],
           "parts": {k: round(100 * v / total) for k, v in part.items()},
           "big_day": {"date": big[0].strftime("%A %-d %B"), "secs": int(big[1]), "words": wrap_words(big[1])},
@@ -10247,6 +10344,17 @@ async def wrap_get(pid, period, prof):
         if row:
             d = json.loads(row[0]["data"])
             d["name"], d["kids"] = prof["name"], bool(prof.get("kids"))
+            if any("background" not in t for t in d.get("top") or []):
+                # Kept before the top titles had a background (and before a missing poster was made from the imdb id): the pictures are
+                # filled in from the month again, the numbers and the words stay as they were
+                fresh = await asyncio.to_thread(wrap_compute, pid, period, prof)
+                art = {t["name"]: t for t in (fresh or {}).get("top") or []}
+                for t in d.get("top") or []:
+                    f = art.get(t["name"]) or {}
+                    t["poster"] = t.get("poster") or f.get("poster")
+                    t["background"] = f.get("background")
+                db().q("UPDATE wrapped_cache SET data = ? WHERE profile_id = ? AND period = ?",
+                       (json.dumps({k: v for k, v in d.items() if k not in ("name", "kids")}), pid, period))
             return d
     lock = WRAP_LOCKS.setdefault((pid, period), asyncio.Lock())
     async with lock:
@@ -10351,7 +10459,7 @@ def wrap_public(d, hide_name):
     """What a shared link shows: the numbers and titles of the month, no profile id, and no poster addresses (they go through the share's own picture route)"""
     o = {k: v for k, v in d.items() if k not in ("generated", "kids")}
     o["name"] = None if hide_name else d.get("name")
-    o["top"] = [{**t, "poster": bool(t.get("poster"))} for t in d["top"]]
+    o["top"] = [{**t, "poster": bool(t.get("poster")), "background": bool(t.get("background"))} for t in d["top"]]
     return o
 
 
@@ -10469,11 +10577,21 @@ async def wrapped_public_json(code):
 
 @app.get("/w/{code}/img/{i}")
 async def wrapped_public_img(code: str, i: int):
+    return await wrapped_public_pic(code, i, "poster", 342)
+
+
+@app.get("/w/{code}/bg/{i}")
+async def wrapped_public_bg(code: str, i: int):
+    """The title's background, what the shared page shows when the poster doesn't load"""
+    return await wrapped_public_pic(code, i, "background", 640)
+
+
+async def wrapped_public_pic(code, i, field, w):
     r = wrap_lookup(code)
     d = json.loads(r["data"]) if r else None
-    if not d or not 0 <= i < len(d["top"]) or not d["top"][i].get("poster"):
-        raise HTTPException(404, "No picture")
-    return await img(d["top"][i]["poster"], 0, 342)
+    if not d or not 0 <= i < len(d["top"]) or not d["top"][i].get(field):
+        raise HTTPException(404, "No picture", headers=NO_STORE)
+    return await img(d["top"][i][field], 0, w)
 
 
 # ---------------------------------------------------------------- Offline downloads

@@ -314,7 +314,10 @@
   document.addEventListener("error", (e) => {
     const el = e.target;
     if (el.tagName !== "IMG") return;
+    // A card's next picture (cardArt): each one is tried once, in order. Nothing is remembered, the next visit starts with the best one again
+    if (el.dataset.alts) { const l = el.dataset.alts.split("|"); el.src = l.shift(); if (l.length) el.dataset.alts = l.join("|"); else delete el.dataset.alts; return; }
     if (el.dataset.alt && !el.dataset.altTried) { el.dataset.altTried = "1"; el.src = img(el.dataset.alt); return; }
+    if (el.classList.contains("art-img")) artFallback(el.closest(".art, .fresh-bg, .hero-bg"));
     if (el.dataset.fallback === "text") {
       const s = document.createElement("h1");
       s.className = el.dataset.cls || "hero-name";
@@ -411,6 +414,9 @@
   // somewhere by itself, or Back restores it), never while the key is held down. The focus sound is off by default (SFX.focus in sfx-core.js)
   let ARROW_AT = -1e9, ARROW_REP = false;
   addEventListener("keydown", (e) => { if (/^Arrow/.test(e.key)) { ARROW_AT = performance.now(); ARROW_REP = e.repeat; } }, true);
+  // When the remote was last pressed (any key), the Wrapped box waits for a pause (wrappedOffer)
+  let KEY_AT = 0;
+  addEventListener("keydown", () => { KEY_AT = performance.now(); }, true);
   document.addEventListener("focusin", (e) => {
     if (performance.now() - ARROW_AT > 150) return;
     ARROW_AT = -1e9;
@@ -1110,12 +1116,36 @@
     const href = t.external ? extHref(t) : `#/title/${t.id}`;
     return `<a class="tile poster ${t.external ? "ext" : ""} ${t.watched ? "is-watched" : ""}" href="${href}" ${trailerAttrs(t)} ${t.external && t.poster ? `data-poster="${esc(t.poster)}"` : ""}><div class="art">${art}${mark}</div><div class="cap">${esc(t.name)}</div><div class="sub">${esc(sub)}</div></a>`;
   }
+  // ---- The wide picture of a card, never an empty box or a broken picture: a tile in the title's colour (with the name when asked) sits under
+  // the picture, the picture tries each address in turn (the server's `banners`, best first: background, an addon's banner, the episode
+  // still, metahub's other size), and when none loads the poster is shown blurred on that tile. A slow picture shows the tile until it comes
+  const artPics = (t, thumbFirst) => {
+    const l = [], add = (u) => { if (u && typeof u === "string" && !l.includes(u)) l.push(u); };
+    if (thumbFirst) add(t.thumbnail);
+    if (Array.isArray(t.banners) && t.banners.length) t.banners.forEach(add); else add(t.background);
+    return l;
+  };
+  function cardArt(t, o = {}) {
+    const pics = artPics(t, o.thumbFirst), name = o.name || "";
+    const blur = t.poster ? img(t.poster, 0, 342) : "";
+    // With no wide picture at all the poster goes on the tile at once, otherwise only once every picture has failed (a blurred layer under
+    // every card costs a weak TV)
+    const under = `<div class="ph ph-art" style="--h:${hue(name || t.name || "")}" ${blur ? `data-poster="${esc(blur)}"` : ""}>${blur && !pics.length ? `<i class="ph-blur" style="background-image:url(&quot;${esc(blur)}&quot;)"></i>` : ""}${name ? `<span>${esc(name)}</span>` : ""}</div>`;
+    if (!pics.length) return under;
+    const w = o.w || WW(), alts = pics.slice(1).map((u) => img(u, 0, w)).join("|");
+    return under + `<img class="art-img" ${o.lazy === false ? "" : 'loading="lazy"'} decoding="async" src="${img(pics[0], 0, w)}" ${alts ? `data-alts="${esc(alts)}"` : ""} alt="" data-fallback="hide">`;
+  }
+  function artFallback(box) {
+    const ph = box && box.querySelector(".ph-art[data-poster]");
+    if (!ph || ph.querySelector(".ph-blur")) return;
+    const i = document.createElement("i");
+    i.className = "ph-blur"; i.style.backgroundImage = `url("${ph.dataset.poster}")`;
+    ph.prepend(i);
+  }
   function wideTile(t, opts = {}) {
     // Continue Watching on a TV: the name is written on the card itself (tvCard), not under it
     if (TV && opts.tvc != null) return tvCard(t, { ...opts, sub: opts.tvc });
-    const bg = t.background
-      ? `<img loading="lazy" decoding="async" src="${img(t.background, 0, WW())}" alt="${esc(t.name)}" data-fallback="ph">`
-      : `<div class="ph" style="--h:${hue(t.name)}">${esc(t.name)}</div>`;
+    const bg = cardArt(t, { name: t.name });
     const logo = t.logo && t.background && opts.progress == null ? `<img class="logo-over" loading="lazy" decoding="async" src="${img(t.logo, 1, LITE ? 240 : 480)}" alt="" data-fallback="hide">` : "";
     const bar = opts.progress != null && opts.progress > 0 ? `<div class="bar"><i style="width:${Math.min(100, opts.progress * 100)}%"></i></div>` : "";
     const href = opts.href || (t.external ? extHref(t) : `#/title/${t.id}`);
@@ -1139,9 +1169,8 @@
   // No card trailer on these: a wide card has no room to grow on a TV, and the growing card is what threw Down off before
   function tvCard(t, o = {}) {
     const name = cardName(t), sub = o.sub || "";
-    const pic = t.thumbnail || t.background;
-    // A coloured block sits under the picture, so a missing or broken one still leaves a card (the name is written on it anyway)
-    const art = `<div class="ph" style="--h:${hue(name)}"></div>${pic ? `<img loading="lazy" decoding="async" src="${img(pic, 0, WW())}" alt="" data-fallback="hide">` : ""}`;
+    // A coloured tile sits under the picture, so a missing or broken one still leaves a card (the name is written on it anyway), see cardArt
+    const art = cardArt({ ...t, name }, { thumbFirst: true });
     const bar = o.progress != null && o.progress > 0 ? `<div class="bar"><i style="width:${Math.min(100, o.progress * 100)}%"></i></div>` : "";
     const href = o.href || (t.external ? extHref(t) : `#/title/${t.id}`);
     const label = [name, o.pill, sub].filter(Boolean).join(", ");
@@ -1641,7 +1670,12 @@
     const wide = t.background ? (LITE ? t.background : t.background.replace("/medium/", "/large/")) : null;
     const tall = t.poster || null;
     if (!wide && !tall) return "";
-    return `<picture>${tall && wide ? `<source media="(max-width: 760px) and (orientation: portrait)" srcset="${img(tall, 0, 640)}">` : ""}<img ${lazy ? 'loading="lazy"' : ""} decoding="async" src="${img(wide || tall, 0, HW())}" data-alt="${esc(t.background || "")}" alt="" data-fallback="hide" ${!wide ? 'class="tall"' : ""}></picture>`;
+    // After the big background: the normal size, the server's other wide pictures, then the poster. Under it all the poster blurred, put in
+    // only once every picture failed (see cardArt)
+    const alts = [t.background, ...(t.banners || [])].filter((u, i, a) => u && u !== wide && a.indexOf(u) === i).map((u) => img(u, 0, HW()));
+    if (wide && tall) alts.push(img(tall, 0, 640));
+    const under = tall ? `<div class="ph ph-art hero-ph" style="--h:${hue(t.name || "")}" data-poster="${esc(img(tall, 0, 342))}"></div>` : "";
+    return `${under}<picture>${tall && wide ? `<source media="(max-width: 760px) and (orientation: portrait)" srcset="${img(tall, 0, 640)}">` : ""}<img ${lazy ? 'loading="lazy"' : ""} decoding="async" src="${img(wide || tall, 0, HW())}" ${alts.length ? `data-alts="${esc(alts.join("|"))}"` : ""} alt="" data-fallback="hide" class="art-img${!wide ? " tall" : ""}"></picture>`;
   }
 
   // One slide of the home hero, always a featured title. What you are part way through lives in the Continue Watching row, not up here
@@ -1670,7 +1704,7 @@
         sub: [t.season != null || t.episode != null ? tvEp(t) : "", t.ep_name ? nice(t.ep_name) : ""].filter(Boolean).join(" · ") })).join("")}</div></section>`;
     return `<section class="shelf fresh" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}</h2>
       <div class="row fresh-row">${s.items.map((t) => `<a class="fresh-card" href="#/title/${t.id}" data-play="${t.file_id}" data-tid="${t.id}">
-        <div class="fresh-bg">${t.thumbnail || t.background ? `<img loading="lazy" decoding="async" src="${img(t.thumbnail || t.background, 0, 640)}" alt="" data-fallback="hide">` : ""}</div>
+        <div class="fresh-bg">${cardArt(t, { thumbFirst: true, w: 640 })}</div>
         <div class="fresh-body">
           <span class="fresh-pill">${t.new_count} New Episode${t.new_count === 1 ? "" : "s"}</span>
           ${t.logo ? `<img class="fresh-logo" src="${img(t.logo, 1, LW())}" alt="${esc(t.name)}" data-fallback="text" data-cls="fresh-name">` : `<div class="fresh-name">${esc(t.name)}</div>`}
@@ -7291,14 +7325,14 @@
     };
     const sendCard = async (hide) => {
       try {
-        const blob = await Promise.race([KinoWrapped.card({ ...d, name: hide ? null : d.name }, { avatar: hide ? null : avatarFor(ME.profile), img: (t) => img(t.poster, 0, 342) }), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 8000))]);
+        const blob = await Promise.race([KinoWrapped.card({ ...d, name: hide ? null : d.name }, { avatar: hide ? null : avatarFor(ME.profile), img: (t) => img(t.poster, 0, 342), bg: (t) => img(t.background, 0, 640) }), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 8000))]);
         await fetch(`/api/wrapped/${per}/card`, { method: "POST", headers: { "X-Kino": "1", "Content-Type": "image/jpeg" }, body: blob, credentials: "same-origin" });
       } catch (_) {}
     };
     const share = { can: d.can_share, state: d.share, create: async (hide) => { const r = await api(`/api/wrapped/${per}/share`, { hide_name: !!hide }); await sendCard(hide); return { ...r, views: (share.state || {}).views || 0 }; },
                     remove: () => api(`/api/wrapped/${per}/share`, null, "DELETE") };
     if (d.share) setTimeout(() => sendCard(d.share.hide_name), 1500);  // a link made before the banner existed gets its picture the next time it is opened here
-    WRAPPED = KinoWrapped.mount(host, d, { tv: TV, img: (t) => img(t.poster, 0, 342), periods: idx.periods, share,
+    WRAPPED = KinoWrapped.mount(host, d, { tv: TV, img: (t) => img(t.poster, 0, 342), bg: (t) => img(t.background, 0, 640), periods: idx.periods, share,
       onPeriod: (p) => { location.replace("#/wrapped/" + p); },
       onClose: () => { history.length > 1 ? history.back() : (location.hash = "#/home"); } });
   }
