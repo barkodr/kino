@@ -838,6 +838,8 @@ body.tv .tvc .bar ~ .tvc-cap { padding-bottom: 22px; }
 body.tv .tvc .tvc-name { margin: 0; font-size: max(15px, 1.3vw); font-weight: 700; line-height: 1.2; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.tv .tvc .tvc-sub { margin-top: 1px; font-size: max(14px, 1.05vw); font-weight: 500; line-height: 1.25; color: #e6e6e6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.tv .tvc .bar { z-index: 3; }
+/* A 1080p screen draws everything 1.2 times bigger (html zoom), so these two rows take a narrower column there: 4 cards in view, 3 at 960x540 */
+@media (min-width: 1800px) { body.tv .tvc-row { grid-auto-columns: 330px; } }
 
 .banner.warn { display: flex; gap: 8px; align-items: center; background: rgba(255, 159, 10, 0.14); color: #ffb340; text-decoration: none; }
 .banner.warn svg { width: 16px; height: 16px; flex: none; }

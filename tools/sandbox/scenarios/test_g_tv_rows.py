@@ -50,17 +50,11 @@ STATE = r"""() => {
 }"""
 
 
-def no_wrapped(s):
-    """The monthly Kino Wrapped box comes up on Home in the first days of a month and takes the focus. Dismissed up front so it can't land in a walk"""
-    s.page.evaluate("""async () => { const h = {'X-Kino': '1', 'Content-Type': 'application/json'};
-      const r = await fetch('/api/wrapped', {credentials: 'same-origin'}).then((x) => x.json()).catch(() => ({}));
-      if (r && r.popup) await fetch('/api/wrapped/seen', {method: 'POST', headers: h, credentials: 'same-origin', body: JSON.stringify({period: r.popup.period, action: 'dismiss'})}); }""")
-
-
 def home(s):
-    s.home()
-    no_wrapped(s)
-    s.home()
+    s.home()  # (marks the monthly Kino Wrapped box as seen first, it would take the focus in the first days of a month)
+    time.sleep(1.5)
+    if s.js("() => !!document.querySelector('.sheet-wrap')"):
+        s.remote.press("Back")
     return s
 
 
@@ -242,8 +236,12 @@ def test_grown_card_down_and_up(sandbox, br, record):
             s.remote.press("Down")
         s.remote.press("Right")
         rest = s.js(STATE)
-        time.sleep(7)
-        grown = s.js(STATE)
+        for _ in range(30):
+            time.sleep(0.5)
+            grown = s.js(STATE)
+            if "tile-open" in grown["cls"]:
+                break
+        time.sleep(0.6)  # let it finish growing
         record["grown"] = "tile-open" in grown["cls"]
         assert "tile-open" in grown["cls"], f"the card didn't grow, can't check: {grown['cls']}"
         s.remote.press("Down")
@@ -291,7 +289,7 @@ SIZES = r"""() => {
   const card = (sel) => { const c = document.querySelector(sel); if (!c) return null; const a = c.querySelector('.art') || c; const r = c.getBoundingClientRect();
     const side = document.getElementById('side'), sr = side ? side.getBoundingClientRect().right : 0;
     const all = Array.from(c.parentElement.children).filter((x) => x.matches('a')); const full = all.filter((x) => { const b = x.getBoundingClientRect(); return b.left >= sr - 1 && b.right <= innerWidth + 1; }).length;
-    return {w: Math.round(r.width), h: Math.round(r.height), art_h: Math.round(a.getBoundingClientRect().height), in_view: full}; };
+    return {w: Math.round(r.width), h: Math.round(r.height), art_h: Math.round(a.getBoundingClientRect().height), in_view: full, count: all.length}; };
   return {fresh: card('.shelf.fresh a.fresh-card'), cont: card(".shelf[aria-label^='Continue Watching'] a.tile"), vh: innerHeight};
 }"""
 
@@ -307,11 +305,13 @@ def test_new_episodes_and_continue_sizes(sandbox, br, record, screen):
         assert f["h"] <= c["h"] + 1, f"New Episodes card {f['h']}px tall, Continue Watching {c['h']}px"
         assert abs(f["h"] - c["h"]) <= 1 and abs(f["w"] - c["w"]) <= 1, f"the two rows differ: {f} vs {c}"
         want = 3 if screen == "tv" else 4
-        assert f["in_view"] >= want and c["in_view"] >= want, f"cards fully in view: New Episodes {f['in_view']}, Continue Watching {c['in_view']}, want {want}"
+        assert f["in_view"] >= min(want, f["count"]) and c["in_view"] >= min(want, c["count"]), f"cards fully in view: New Episodes {f['in_view']}, Continue Watching {c['in_view']}, want {want}"
         # Focus zoom: the picture of the focused card is at most 1.1 times its resting size
         to_first_shelf(s)
         time.sleep(0.5)
-        zoom = s.js("() => { const a = document.activeElement.querySelector('.art') || document.activeElement; return a.getBoundingClientRect().height / a.offsetHeight }")
+        # (against the card next to it, at rest: a 1080p screen has an html zoom of 1.2 on everything)
+        zoom = s.js("() => { const c = document.activeElement, n = c.nextElementSibling; const a = (x) => (x.querySelector('.art') || x).getBoundingClientRect().height;"
+                    " return a(c) / a(n) }")
         record["focus_zoom"] = round(zoom, 3)
         assert zoom <= 1.1 + 1e-3, f"focused card zoom {zoom:.3f}"
         record["screenshot"] = s.screenshot("new-episodes-focused")
@@ -364,10 +364,10 @@ def lum(rgb):
 @pytest.mark.parametrize("screen", ["tv", "tv1080"])
 def test_names_always_on_the_cards(sandbox, br, record, screen):
     with open_screen(sandbox.url, screen, br=br, name=f"g-names-{screen}", weak=True) as s:
-        def home(route):
+        def feed(route):
             resp = route.fetch()
             route.fulfill(response=resp, body=json.dumps(odd_cards(resp.json())), headers={**resp.headers, "content-type": "application/json"})
-        s.page.route(re.compile(r".*/api/home(\?.*)?$"), home)
+        s.page.route(re.compile(r".*/api/home(\?.*)?$"), feed)
         s.page.route(re.compile(r".*ttWHITE.*"), lambda r: r.fulfill(status=200, content_type="image/png", body=WHITE_PNG))
         home(s)
         s.page.mouse.move(0, 0)

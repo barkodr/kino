@@ -1477,7 +1477,7 @@
       </section>
       <main class="page under-hero" style="padding-top:8px">
         ${h.shelves.map((s) => s.style === "fresh" ? freshShelf(s) : `<section class="shelf" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}${s.source ? ` <span class="from">${esc(s.source)}</span>` : ""}${TV && s.style === "continue" ? ` <span class="from">Hold OK to remove</span>` : ""}${s.more ? ` <a href="${esc(s.more)}">See All</a>` : ""}</h2>
-          <div class="row ${s.style === "poster" ? "posters" : "wide"}" ${s.next != null ? `data-shelf="${esc(s.id)}" data-next="${esc(s.next)}" data-style="${esc(s.style)}"` : ""} ${s.pending ? "data-pending" : ""}>${s.pending ? Array.from({ length: 8 }, () => `<div class="sk ${s.style === "poster" ? "sk-poster" : "sk-wide"}"></div>`).join("") : ""}${s.items.map((t) => s.style === "poster" ? posterTile(t)
+          <div class="row ${s.style === "poster" ? "posters" : "wide"}${TV && s.style === "continue" ? " tvc-row" : ""}" ${s.next != null ? `data-shelf="${esc(s.id)}" data-next="${esc(s.next)}" data-style="${esc(s.style)}"` : ""} ${s.pending ? "data-pending" : ""}>${s.pending ? Array.from({ length: 8 }, () => `<div class="sk ${s.style === "poster" ? "sk-poster" : "sk-wide"}"></div>`).join("") : ""}${s.items.map((t) => s.style === "poster" ? posterTile(t)
             : s.style === "continue" && t.recent ? wideTile(t, { href: t.stream ? extHref(t) : undefined, sub: [t.kind === "series" && t.season != null ? epLabel(t.season, t.episode) : "", ago(t.last)].filter(Boolean).join(" · "),
                 tvc: [tvEp(t), ago(t.last)].filter(Boolean).join(" · ") })
             : s.style === "continue" ? wideTile(t, { progress: t.dur ? t.pos / t.dur : 0, hide: t.file_id, href: t.stream ? extHref(t) : undefined, cont: t.play_vid || t.play,
@@ -1624,7 +1624,7 @@
   function freshShelf(s) {
     // On a TV the same cards as Continue Watching, the show's name written on the card and "S2 E4 · Episode title" under it
     if (TV) return `<section class="shelf fresh" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}</h2>
-      <div class="row wide fresh-row">${s.items.map((t) => tvCard(t, { cls: "fresh-card", fresh: true, play: t.file_id, pill: `${t.new_count} New`,
+      <div class="row wide fresh-row tvc-row">${s.items.map((t) => tvCard(t, { cls: "fresh-card", fresh: true, play: t.file_id, pill: `${t.new_count} New`,
         sub: [t.season != null || t.episode != null ? tvEp(t) : "", t.ep_name ? nice(t.ep_name) : ""].filter(Boolean).join(" · ") })).join("")}</div></section>`;
     return `<section class="shelf fresh" aria-label="${esc(s.title)}"><h2 class="section-title">${esc(s.title)}</h2>
       <div class="row fresh-row">${s.items.map((t) => `<a class="fresh-card" href="#/title/${t.id}" data-play="${t.file_id}" data-tid="${t.id}">
@@ -4628,6 +4628,7 @@
       const same = $$(k.tag, sec);
       k.idx = same.indexOf(el);
     }
+    if (el.dataset.tid) k.tid = el.dataset.tid;
     return k;
   }
   function findFocus(k) {
@@ -4636,6 +4637,9 @@
     let el = k.sel ? $(k.sel, scope) : null;
     if (!el && scope !== app && k.idx >= 0) { const c = $$(k.tag, scope)[k.idx]; if (c && c.textContent.trim() === k.text) el = c; }
     if (!el) el = $$(k.tag, scope).find((x) => x.textContent.trim() === k.text);
+    // A card whose words changed (New Episodes moves on to the next episode once one is played): the same title, or on a TV the card in the same place
+    if (!el && k.tid) el = $(`[data-tid="${CSS.escape(k.tid)}"]`, scope);
+    if (!el && TV && scope !== app && k.idx >= 0) { const all = $$(k.tag, scope); el = all[Math.min(k.idx, all.length - 1)] || null; }
     return el || null;
   }
   function refocus(k) {
@@ -6292,7 +6296,9 @@
   // Puts a row of cards fully in view after Up or Down: its title just inside the TV's safe area at the top (5% of the height, a TV may crop the
   // edge), the cards and their names below it, the same place every time. One movement, worked out from where things are in the page, so a
   // scroll still running from the last press doesn't throw it off. A row taller than the screen keeps the card itself in view instead.
-  // When something moves the row while it scrolls (a picture loading, a card shrinking back), one check after the scroll has stopped puts it right
+  // The glide is done here frame by frame toward a target worked out again every frame, so something that moves the row while it scrolls (a
+  // picture loading, a card shrinking back, a row getting more cards) can't stop it half way or need a second jump. The browser's own smooth
+  // scroll got cut short like that, then the row stayed cut off at the bottom of the screen. A check once it has stopped catches anything later
   let REVEAL_N = 0;
   function revealShelf(el, smooth) {
     const where = () => {
@@ -6311,19 +6317,17 @@
       if (b.left < rb.left + pl) row.scrollLeft -= rb.left + pl - b.left;
       else if (b.right > rb.right - pr) row.scrollLeft += b.right - (rb.right - pr);
     }
-    const n = ++REVEAL_N, y = where();
-    if (Math.abs(y - scrollY) > 1) window.scrollTo({ top: y, behavior: smooth ? "smooth" : "auto" });
-    let checked = false;
-    const check = () => {
-      if (checked || n !== REVEAL_N) return;
-      checked = true;
-      removeEventListener("scrollend", check);
-      if (document.activeElement !== el) return;
-      const y2 = where();
-      if (Math.abs(y2 - scrollY) > 3) window.scrollTo({ top: y2, behavior: "auto" });
+    const n = ++REVEAL_N, from = scrollY, t0 = performance.now(), ms = 260;
+    const jump = (y) => window.scrollTo({ top: y, behavior: "instant" });
+    const check = () => { if (n === REVEAL_N && document.activeElement === el) { const y = where(); if (Math.abs(y - scrollY) > 3) jump(y); } };
+    if (!smooth) { jump(where()); setTimeout(check, 300); return; }
+    const step = (now) => {
+      if (n !== REVEAL_N) return;  // a newer press took over, it carries on from wherever this got to
+      const p = Math.max(0, Math.min(1, (now - t0) / ms)), ease = 1 - Math.pow(1 - p, 3), to = where();
+      jump(Math.round(from + (to - from) * ease));
+      if (p < 1) requestAnimationFrame(step); else setTimeout(check, 500);
     };
-    if (smooth && "onscrollend" in window) addEventListener("scrollend", check);
-    setTimeout(check, smooth ? 1200 : 250);
+    requestAnimationFrame(step);
   }
   function nav(e) {
     const dirs = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
@@ -6402,7 +6406,18 @@
     // thats why down from the star hit the tile and then down again jumped back up to the star
     // A card that has grown to play its trailer shrinks back first, so Up and Down measure from the card where it really sits (the grown card's
     // middle was further right, and Down landed on the second card of the next row)
-    if (d[1] && HV.tile && HV.tile === cur && cur.classList.contains("tile-open")) closeTile();
+    // The shrink is instant (no transition), or the card would still be measured wide half way through it
+    if (d[1] && HV.tile && HV.tile === cur && cur.classList.contains("tile-open")) {
+      const moving = cur.parentElement ? [...cur.parentElement.children, ...$$(".art", cur)] : [cur];
+      moving.forEach((k) => (k.style.transition = "none"));
+      closeTile();
+      // Its held height goes now too (closeTile lets go of it a moment later, and the row below jumped then: by 84px on a 1080p screen)
+      const art = $(".art", cur);
+      cur.style.height = "";
+      if (art) art.style.height = art.style.aspectRatio = "";
+      void cur.offsetWidth;
+      requestAnimationFrame(() => moving.forEach((k) => (k.style.transition = "")));
+    }
     const a = (fc || cur).getBoundingClientRect();
     const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
     // The sidebar is its own column: up and down stay inside it, and things tucked behind it aren't targets
@@ -7009,6 +7024,9 @@
   }
   async function wrappedOffer() {
     if (WRAP_OFFER || !ME.profile || !pl.el.hidden || document.querySelector(".kw")) return;
+    // On a TV the box takes the remote's focus, so it waits for a pause in the presses. It came up in the middle of moving down the rows and the
+    // next Down went into the box instead of the row below
+    if (TV && performance.now() - KEY_AT < 3000) { const n = ROUTE_N; setTimeout(() => { if (n === ROUTE_N) wrappedOffer(); }, 3000); return; }
     WRAP_OFFER = true;
     let idx;
     try { idx = await api("/api/wrapped"); } catch (_) { return; }
@@ -7115,12 +7133,13 @@
   }
   let SOFT = false;
   async function softRoute() {
-    const y = scrollY, k = focusKey(document.activeElement), h = app.offsetHeight;
+    // Back from the player the focus is nowhere (the player's buttons were hidden), so on a TV the card that started it gets it back
+    const y = scrollY, k = focusKey(document.activeElement) || (TV && LAST_FOCUS && LAST_FOCUS.isConnected ? focusKey(LAST_FOCUS) : null), h = app.offsetHeight;
     SOFT = true;
     app.style.minHeight = h + "px";
     try { await route(); } finally { SOFT = false; }
     window.scrollTo(0, y);
-    requestAnimationFrame(() => { app.style.minHeight = ""; refocus(k); if (LITE) recycle(); });
+    requestAnimationFrame(() => { app.style.minHeight = ""; const a = document.activeElement; if (TV && a && pl.el.contains(a)) a.blur(); refocus(k); if (LITE) recycle(); });
   }
 
   async function route(ev) {
