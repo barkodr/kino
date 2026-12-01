@@ -866,21 +866,25 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         h.removeCallbacks(noPicture);
         plog("no_picture", why);
         if (!vtTried && canConvert()) {
-            if (!(eng instanceof ExoEngine)) {
-                // The Android player can't play the converted stream, the Kino player takes over for it
-                double at = pos();
-                eng.release(); video.removeAllViews();
-                eng = makeEngine("exo");
-                video.addView(eng.view(), match());
-                relaunchLoading(SWITCHING);
-                startHls(at, true);
-                return;
-            }
+            double at = pos();
             if (started) relaunchLoading(SWITCHING); else { loading = true; loadLayer.setVisibility(View.VISIBLE); loadLayer.setAlpha(1f); startStep(SWITCHING, null); }
-            startHls(pos(), true);
+            hlsInExo(at, true);
         } else if (sourceCanMoveOn()) sourceFailed("no picture this TV can show");
         else if (!started) startFailed("this TV can't show the picture of this file: " + why);
         else showError("This TV can't show the picture of this file (" + why + ")");
+    }
+
+    /** The converted stream from at. Only the Kino player (exoplayer) plays it, so the Android player hands over to it first */
+    private void hlsInExo(double at, boolean vt) {
+        if (!(eng instanceof ExoEngine)) {
+            gotFrame = false;
+            h.removeCallbacks(noPicture);
+            eng.release(); video.removeAllViews();
+            eng = makeEngine("exo");
+            video.addView(eng.view(), match());
+            audioPicked = false;
+        }
+        startHls(at, vt);
     }
 
     private void startEngine(String which, double at) {
@@ -1654,6 +1658,19 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     private void checkStall(double p) {
         long now = System.currentTimeMillis();
         if (!loading && p > 5 && playedAt == 0) playedAt = now;
+        // A file with no other source (the Library, a TorBox copy) that has been stuck loading for 40 s: it never sat there for good without a
+        // word. Try Again opens it again from here, the converted stream is offered when the server can make one, Back closes
+        if (!loading && card == null && !errorShown && !live && !sourceCanMoveOn() && bufStart > 0 && now - bufStart > 40000 && now - stallAskedAt > 180000) {
+            stallAskedAt = now;
+            plog("stall_long", "stuck loading for 40 s");
+            LinearLayout c = dialog("This keeps loading", "Nothing has come in for 40 seconds. The source or the line may be slow right now.");
+            TextView again = pill("Try Again", true), conv = pill("Convert It", false), back = pill("Back", false);
+            again.setOnClickListener(v -> { closeDialog(); double at = pos(); relaunchLoading("Reconnecting"); if (hls) startHls(at); else startEngine(eng.name(), at); });
+            conv.setOnClickListener(v -> { closeDialog(); double at = pos(); relaunchLoading("Kino is converting it for this TV"); hlsInExo(at, false); });
+            back.setOnClickListener(v -> { closeDialog(); done(); });
+            if (!hls && canConvert()) buttons(c, again, conv, back); else buttons(c, again, back);
+            return;
+        }
         if (loading || card != null || errorShown || !sourceCanMoveOn() || playedAt == 0) return;
         if (now - stallAskedAt < 180000 || now - lastSeekAt < 10000) return;
         while (!stalls.isEmpty() && now - stalls.peekFirst()[0] > 90000) stalls.pollFirst();

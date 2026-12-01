@@ -4593,7 +4593,7 @@
   }
 
   // When and why videos stopped to load, from the players and the server, so a "it keeps buffering" can be looked up
-  const PLOG_NAMES = { handoff: "Next episode", start: "Slow start", stall: "Stopped to load", seek_wait: "Wait after skipping", slow_piece: "Slow piece", hls_error: "Player error", hls_restart: "Stream restarted", error: "Error", hls_start: "Converting started", ffmpeg_died: "Converting stopped", slow_storage: "Storage Box slow" };
+  const PLOG_NAMES = { handoff: "Next episode", start: "Slow start", stall: "Stopped to load", seek_wait: "Wait after skipping", slow_piece: "Slow piece", hls_error: "Player error", hls_restart: "Stream restarted", error: "Error", hls_start: "Converting started", ffmpeg_died: "Converting stopped", slow_storage: "Storage Box slow", play_info: "Played", no_picture: "No picture" };
   async function drawPlayLog() {
     const r = await api("/api/admin/playlog").catch(() => null);
     const box = $("#playLog");
@@ -4603,9 +4603,17 @@
     const sumLine = Object.entries(sum).map(([k, v]) => `${esc(k)}: ${v.n} ${v.n === 1 ? "stop" : "stops"}, ${Math.round(v.s)} s`).join("<br>");
     // Starts are logged every time, only slow ones (over 5 seconds) are worth showing
     // Moving on to the next episode logs every step, only the ones where something went wrong show here
-    const items = r.items.filter((x) => !((x.kind === "start" || x.kind === "hls_start") && (x.secs || 0) < 5)
+    // A play that went well (direct, first picture quickly, nothing dropped) isn't a problem: Played shows only when it was converted, slow or rough
+    const fine = (x) => { const d = x.data || {}; return x.kind === "play_info" && d.mode === "direct" && (d.first_frame == null || d.first_frame < 8) && !(d.dropped > 30) && !d.retries; };
+    const items = r.items.filter((x) => !((x.kind === "start" || x.kind === "hls_start") && (x.secs || 0) < 5) && !fine(x)
       && !(x.kind === "handoff" && ["chain_start", "lookup_ok", "native_open"].includes((x.data || {}).stage))).slice(0, 25);
-    const detail = (x) => { const d = x.data || {}; return [x.platform, x.profile, d.mode === "hls" ? "converted" : d.mode === "direct" ? "direct play" : "", d.ahead != null ? `${d.ahead} s ready` : "", d.pos != null ? `at ${clock(d.pos)}` : "", d.details, d.code ? `answer ${d.code}` : "", d.error, d.mb ? `${d.mb} MB` : "", d.stage, d.why, d.app ? `app ${d.app}` : ""].filter(Boolean).map(String).join(" · "); };
+    const MODE = { hls: "converted", direct: "direct play", copy: "picture copied", transcode: "picture converted" };
+    const PLAYER = { android: "Android player", web: "web player", exo: "Kino player" };
+    // The video and what was done with it (Played and No picture come from the players and the converter), so "sound but no picture" can be read here
+    const detail = (x) => { const d = x.data || {}; return [x.platform, x.profile, PLAYER[d.engine] || "", MODE[d.mode] || "", d.codec, d.format && d.format !== d.codec ? `decoder sees ${d.format}` : "", d.decoder,
+      d.first_frame != null ? `first picture ${d.first_frame} s` : "", d.dropped ? `${d.dropped} dropped` : "", d.retries ? `${d.retries} reconnects` : "", d.ahead != null ? `${d.ahead} s ready` : "",
+      d.pos != null ? `at ${clock(d.pos)}` : "", d.details, d.code ? `answer ${d.code}` : "", d.error, d.mb ? `${d.mb} MB` : "", d.stage, d.why,
+      d.caps && String(d.caps).length > 12 ? `decodes: ${d.caps}` : "", d.app ? `app ${d.app}` : ""].filter(Boolean).map(String).join(" · "); };
     box.innerHTML = `<section class="card backups"><h2 class="set-title">Playback Problems</h2>
       <p class="secondary set-hint">When videos stopped to load, started slowly or broke off, from the players and from the server. Kept for 2 weeks.</p>
       <p class="set-hint">${sumLine ? `<b>Last 24 hours</b><br>${sumLine}` : "No stops to load in the last 24 hours."}${r.top.length ? `<br>Most stops: ${r.top.map((x) => `${esc(x.name || "?")} (${x.n}, ${Math.round(x.s || 0)} s)`).join(", ")}` : ""}</p>
