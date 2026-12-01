@@ -1459,7 +1459,7 @@
       if (e.target.closest("[data-hide]")) return;
       e.preventDefault();
       if (a.dataset.play.startsWith("s")) return playFile(a.dataset.play, {});
-      const tok = splashUp(null, "", "Getting the file ready");
+      const tok = splashUp(null, "", "Getting the file ready", 2);
       const t = await api(`/api/title/${a.dataset.tid}`).catch((er) => { if (tok === PLAY_N) splashOff(); toast(er.message, 5000); return null; });
       if (!t || tok !== PLAY_N) return;
       const f = t.files.find((x) => x.id === a.dataset.play);
@@ -1477,7 +1477,7 @@
       playCont(c);
     }));
     app.querySelectorAll("[data-heroplay]").forEach((b) => (b.onclick = async () => {
-      const tok = splashUp(null, "", "Getting the file ready");
+      const tok = splashUp(null, "", "Getting the file ready", 2);
       const t = await api(`/api/title/${b.dataset.heroplay}`).catch((er) => { if (tok === PLAY_N) splashOff(); toast(er.message, 5000); return null; });
       if (!t || tok !== PLAY_N) return;
       const f = nextUp(t);
@@ -1489,7 +1489,7 @@
   async function playCont(c) {
     const art = { background: c.background, logo: c.logo }, name = c.name;
     if (c.play_vid) return playEpisode(c.play_vid, { season: c.season, episode: c.episode }, "series", { art, name });
-    const tok = splashUp(art, name, "Getting the file ready");
+    const tok = splashUp(art, name, "Getting the file ready", 2);
     if (String(c.play).startsWith("s")) return playFile(c.play, { from: c.play_from || 0, chain: true, art, name });
     const t = await api(`/api/title/${c.id}`).catch(() => null);
     if (tok !== PLAY_N) return;
@@ -2469,7 +2469,7 @@
     let r;
     // Pressed on a page: the loading screen goes up straight away while the sources are looked up (it was a "Getting it ready" toast over the page)
     const fresh = !opts.chain && !opts.inPlace;
-    const tok = fresh ? splashUp(opts.art, opts.name, v && v.season != null ? `Finding ${epLabel(v.season, v.episode)}` : "Finding a source") : opts.tok;
+    const tok = fresh ? splashUp(opts.art, opts.name, v && v.season != null ? `Finding ${epLabel(v.season, v.episode)}` : "Finding a source", 1) : opts.tok;
     if (fresh) startWatch(() => playEpisode(vid, v, kind, { ...opts }), true, null);
     const fail = (msg, ms) => { if (fresh && tok === PLAY_N) splashOff(); toast(msg, ms); return false; };
     // The full list, that can take a while with a slow addon (the app's player keeps waiting, and if it gives up the episode opens as a new player)
@@ -2526,7 +2526,7 @@
       const tick = () => {
         if (PLAY_N !== tok2) return;
         if (left2 <= 0) { playFile(first.id, { from: from || 0, chain: true, inPlace: SOURCES.inPlace }); return; }
-        if (LOAD.on) loadStep(`TorBox says too many requests, waiting ${left2}s and then trying again`);
+        if (LOAD.on) loadNote(`TorBox says too many requests, waiting ${left2}s and then trying again`);
         left2--; SOURCES.timer = setTimeout(tick, 1000);
       };
       toast("TorBox is limiting how fast files can be opened. Kino waits as long as it asks, then tries again", 6000);
@@ -2548,7 +2548,7 @@
     // The loading screen stays up and its line says what is happening
     const tok = PLAY_N, gap = SOURCES.busyHosts.has(n.host) ? 4000 : SOURCES.busy ? 2000 : 1000, wait = Math.max(0, gap - (Date.now() - (SOURCES.lastAt || 0)));
     SOURCES.lastAt = Date.now() + wait;
-    if (LOAD.on) loadStep(SOURCES.skips > 1 ? `${note} (${left} left)` : note);
+    if (LOAD.on) loadNote(SOURCES.skips > 1 ? `${note} (${left} left)` : note);
     hlog("next_source", { from: fid, to: n.id, why: why || "" });
     const go = () => { if (PLAY_N !== tok) return; playFile(n.id, { from: from || 0, note: SOURCES.skips > 1 ? `${note} (${left} left)` : "", chain: true, inPlace: SOURCES.inPlace }); };
     if (wait) SOURCES.timer = setTimeout(go, wait); else go();
@@ -2636,7 +2636,7 @@
       // starting a source from another addon
       if (box._pend && box._full) {
         // The loading screen covers the wait, no toast
-        const tok = splashUp(t && { background: t.background, logo: t.logo }, t && t.name, "Finding your best source");
+        const tok = splashUp(t && { background: t.background, logo: t.logo }, t && t.name, "Finding your best source", 1);
         await Promise.race([box._full, new Promise((ok) => setTimeout(ok, 20000))]);
         if (tok !== PLAY_N) return;
         if ($("#pdBox") !== box) { splashOff(); return; }
@@ -4623,7 +4623,12 @@
 
   // Loading screen like stremio: the artwork, the logo pulsing and what Kino is doing underneath. The lines can be
   // turned off per profile in Settings, the artwork and logo always show
-  const LOAD = { on: false, t0: 0, lines: [], stats: true, timer: null };
+  // One loading screen from the press of OK to the first picture, the same in the page and in the app's player. Its main lines are three steps
+  // that only ever move forward: Finding S2, E1 (the sources), Getting the file ready (the file, a debrid source's link), Starting (the player
+  // filling up). What is going on inside a step (a busy source, the next source, the speed) is a note on that step's line, never a new line.
+  // After 15 seconds a quiet line under it says it is still working, and on a TV it always says Back cancels
+  const LOAD = { on: false, t0: 0, lines: [], stats: true, timer: null, phase: 0 };
+  const HINT_MS = 15000;
   // Settings, Loading Details: off shows the loading screen with only the artwork and logo, no lines of text. Remembered on the device too, so a
   // loading screen that goes up before the profile has loaded (a page that was reloaded) goes by it as well
   function loadStatsOn() {
@@ -4633,8 +4638,10 @@
   }
   function loadShow(art, name) {
     const el = $("#pLoad");
-    LOAD.on = true; LOAD.t0 = LOAD.lastStep = performance.now(); LOAD.lines = [];
+    LOAD.on = true; LOAD.t0 = LOAD.lastStep = performance.now(); LOAD.lines = []; LOAD.phase = 0;
+    $("#plHint").textContent = "";
     LOAD.stats = loadStatsOn();
+    LOAD.art = { background: (art && art.background) || null, logo: (art && art.logo) || null };
     $("#plBg").innerHTML = art && art.background ? `<img src="${img(art.background, 0, 960)}" alt="" data-fallback="hide">` : "";
     loadLogo(art, name);
     $("#plStats").innerHTML = "";
@@ -4653,8 +4660,8 @@
   }
   function loadArt(art, name) {
     if (!LOAD.on) return;
-    if (art && art.background && !$("#plBg img")) $("#plBg").innerHTML = `<img src="${img(art.background, 0, 960)}" alt="" data-fallback="hide">`;
-    if (art && art.logo && !$("#plLogo img")) loadLogo(art, name);
+    if (art && art.background && !$("#plBg img")) { $("#plBg").innerHTML = `<img src="${img(art.background, 0, 960)}" alt="" data-fallback="hide">`; LOAD.art = { ...LOAD.art, background: art.background }; }
+    if (art && art.logo && !$("#plLogo img")) { loadLogo(art, name); LOAD.art = { ...LOAD.art, logo: art.logo }; }
     // Put up before the name was known (a card on Home), the name fills in once it is
     else if (name && !$("#plLogo img") && !$("#plLogo").textContent.trim()) loadLogo(null, name);
   }
@@ -4666,18 +4673,46 @@
     LOAD.lastStep = performance.now();
     LOAD.lines.push({ text, t: performance.now(), done: 0 });
     drawLoad();
+    mirrorNext();
   }
-  function loadNote(text) { if (LOAD.on && LOAD.lines.length) { LOAD.lines[LOAD.lines.length - 1].note = text; drawLoad(); } }
+  // A note says something is still happening, so it counts as progress for the start watchdog
+  function loadNote(text) { if (LOAD.on && LOAD.lines.length) { LOAD.lines[LOAD.lines.length - 1].note = text; LOAD.lastStep = performance.now(); drawLoad(); mirrorNext(); } }
+  // The app's player sits on its own loading screen while the page gets the next episode ready behind it: it shows these same lines (app 5.3)
+  function mirrorNext() {
+    if (!ANDROID || !CHAIN || !CHAIN.inPlace || typeof window.KinoAndroid.nextLines !== "function") return;
+    try { window.KinoAndroid.nextLines(JSON.stringify(loadSnapshot())); } catch (_) {}
+  }
+  // The next of the three steps. Asking for a step that is already done (or behind) changes nothing, the words never go back
+  function loadPhase(n, text) {
+    if (!LOAD.on || n <= LOAD.phase) return;
+    LOAD.phase = n;
+    loadStep(text);
+  }
+  // What the loading screen shows, for the app's player to carry on with the same lines (and the same seconds) when it takes over
+  function loadSnapshot() {
+    if (!LOAD.on) return null;
+    const now = performance.now();
+    return { elapsed: Math.round(now - LOAD.t0), phase: LOAD.phase,
+      lines: LOAD.lines.slice(-4).map((l) => ({ text: l.text, note: l.note || "", secs: Math.round(((l.done || now) - l.t) / 100) / 10, done: !!l.done })) };
+  }
 
   // Start watchdog. The loading screen must never sit there with nothing driving it (a Fire TV sat on "S3, E5" for good, then after Back on
   // "Getting the file ready" for good). Every start (Play, a card, the next episode, the next source) arms it. While something is still moving
   // (a new line on the loading screen) its fine, 30 seconds with nothing new and it tries again once (the next source if there is one), 30 more and
   // the loading screen goes and an error with Try Again comes up instead. Once the video is handed to the app's player that one watches it
-  const START = { again: null, fresh: null, fid: null, from: 0, tries: 0, step: 0, t: null, at: 0, retrying: false };
+  const START = { again: null, fresh: null, fid: null, from: 0, tries: 0, step: 0, t: null, at: 0, retrying: false, focus: null };
   const STUCK_MS = 30000;
+  // One budget for the whole start, from the press to the first picture: finding the sources, the server getting a debrid link (that alone can
+  // take a minute, see prepare in app.py, 75 s) and the player filling up. Past it the loading screen gives way to a message with Try Again
+  const START_BUDGET_MS = 120000;
   // fresh: a new start (resets the one retry), again: how to start it over, fid/from: the source its on so the retry can move to the next one
   function startWatch(again, fresh, fid, from) {
-    if (fresh && !START.retrying) { START.tries = 0; START.at = performance.now(); START.fresh = again; }
+    if (fresh && !START.retrying) {
+      START.tries = 0; START.at = performance.now(); START.fresh = again;
+      // The card (or button) the press came from, so Back or a failed start puts the remote back on it
+      const k = focusKey(document.activeElement);
+      if (k) START.focus = k;
+    }
     if (again) START.again = again;
     if (fid !== undefined) { START.fid = fid; START.from = from || 0; }
     START.step = performance.now();
@@ -4687,8 +4722,11 @@
   function watchTick() {
     if (!LOAD.on || !START.again) { stopWatch(); return; }
     const now = performance.now();
+    if (now - START.at > START_BUDGET_MS) { startGiveUp("over the start budget", LOAD.lines.length ? LOAD.lines[LOAD.lines.length - 1].text : ""); return; }
     if (now - Math.max(START.step, LOAD.lastStep || 0) > STUCK_MS) startStuck("nothing happened for 30 seconds");
   }
+  // How much of the start budget is left, the app's player gets that (at least 30 seconds) for its part
+  const startLeft = () => Math.max(30000, Math.round(START_BUDGET_MS - (performance.now() - (START.at || performance.now()))));
   function startStuck(why) {
     const step = LOAD.lines.length ? LOAD.lines[LOAD.lines.length - 1].text : "";
     hlog("start_stuck", { why, fid: START.fid, tries: START.tries, step, secs: Math.round((performance.now() - START.at) / 1000) });
@@ -4697,6 +4735,7 @@
     START.step = performance.now();
     // Whatever was still on its way stands down (it checks the press number), then one more go
     PLAY_N++;
+    prepCancel();
     if (SOURCES && SOURCES.timer) { clearTimeout(SOURCES.timer); SOURCES.timer = null; }
     NATIVE_BUSY = 0;
     if (START.fid && moreSources(START.fid)) {
@@ -4704,37 +4743,85 @@
       if (nextSource(START.fid, START.from, "That source took too long to start")) return;
     }
     hlog("start_retry", { how: "again", fid: START.fid });
-    loadStep("Taking a while, trying again");
+    loadNote("taking a while, trying again");
     const again = START.again;
     START.retrying = true;
     try { again(); } catch (_) { START.retrying = false; startGiveUp(why, step); }
     START.retrying = false;
   }
-  function startGiveUp(why, step) {
+  // text: what the message says went wrong (by default that the source took too long)
+  function startGiveUp(why, step, text) {
     const again = START.fresh || START.again;
     stopWatch();
     hlog("start_gave_up", { why, step, fid: START.fid });
     PLAY_N++;
+    prepCancel();
     if (SOURCES && SOURCES.timer) { clearTimeout(SOURCES.timer); SOURCES.timer = null; }
     CHAIN = null; NATIVE_BUSY = 0;
     try { sessionStorage.removeItem("kino-next"); sessionStorage.removeItem("kino-native"); } catch (_) {}
     // The app's player still sat on its loading screen waiting for this: it closes too, the page says why
     try { if (ANDROID && typeof window.KinoAndroid.nextWaiting === "function" && window.KinoAndroid.nextWaiting()) window.KinoAndroid.nextFailed(); } catch (_) {}
     if (pl.el.hidden) { pl.el.hidden = false; document.body.style.overflow = "hidden"; }
-    showMsg("This didn't start", "The source took too long to answer. Try again, or pick another source from the title page.",
-      `<button class="btn primary small" id="stAgain">Try Again</button><button class="btn secondary small" id="stClose">Close</button>`);
+    showMsg("This didn't start", `${text ? String(text).replace(/[,.]?\s*(try|pick) another source\.?$/i, "").replace(/\.?$/, ".") : "The source took too long to answer."} Try again, or pick another source from the title page.`,
+      `<button class="btn primary small" id="stAgain">Try Again</button><button class="btn secondary small" id="stClose">Back</button>`);
     $("#stAgain").onclick = () => {
       if (!again) { closePlayer(); return; }
       $("#pMsg").hidden = true;
-      splashUp(null, "", "Trying again");
+      splashUp(null, "", "");
       START.retrying = false;
       again();
     };
     $("#stClose").onclick = () => closePlayer();
     $("#stAgain").focus();
   }
+  // The server is told to stop getting a file ready that nobody wants any more (Back, a retry, giving up)
+  let PREP_SID = null;
+  function prepCancel() {
+    const sid = PREP_SID;
+    PREP_SID = null;
+    if (sid) api(`/api/prepare/${sid}/cancel`, {}).catch(() => {});
+  }
+  // Gets an online source's file ready on the server before anything plays (prepare in app.py). The loading screen stays on Getting the file ready
+  // with a note while the server waits, it tries busy answers and passing errors again there. Gives back null when it is ready (or the server is
+  // older and has no such thing: the player then asks the source itself like before), {error, next} when it can't be had, or false when the press
+  // was cancelled meanwhile
+  async function prepareSource(fid, tok) {
+    PREP_SID = fid;
+    let fails = 0;
+    for (;;) {
+      let r;
+      try { r = await api(`/api/prepare/${fid}`, { wait: 8 }); }
+      catch (e) {
+        if (tok !== PLAY_N) return false;
+        if (e.status === 404 || e.status === 405) { PREP_SID = null; return null; }
+        // The server didn't answer (a blip on the line): asked again a few times, the job there keeps going meanwhile
+        if (++fails > 3) { PREP_SID = null; return { error: e.message, next: true }; }
+        await new Promise((ok) => setTimeout(ok, 1500));
+        if (tok !== PLAY_N) return false;
+        continue;
+      }
+      if (tok !== PLAY_N) return false;
+      if (r.state === "ready") { PREP_SID = null; if (r.attempt) hlog("prepare_ok", { fid, secs: r.secs, attempt: r.attempt }); return null; }
+      if (r.state === "failed") { PREP_SID = null; hlog("prepare_fail", { fid, secs: r.secs, why: r.error }); return { error: r.error || "The source didn't send the file", next: r.next_source !== false }; }
+      loadNote(r.note || "the source is getting the file");
+    }
+  }
+  // A source that couldn't be got ready: the next one if there is one, otherwise the message with Try Again
+  function prepFailed(fid, from, p) {
+    NATIVE_BUSY = 0;
+    if (p.next && moreSources(fid) && nextSource(fid, from, p.error)) return;
+    startGiveUp("prepare failed", LOAD.lines.length ? LOAD.lines[LOAD.lines.length - 1].text : "", p.error);
+  }
+  // While the loading screen is up the page under it takes no keys: a second OK on the card started a second play, and arrows moved the remote
+  // off the card it came from. Back is not a key in the app (it goes to kinoBack) and Escape still closes
+  window.addEventListener("keydown", (e) => {
+    if (!LOAD.on || !$("#pMsg").hidden) return;
+    if (["Enter", " ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "MediaPlayPause"].includes(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
   function drawLoad() {
     if (!LOAD.on) return;
+    const hint = performance.now() - LOAD.t0 > HINT_MS ? "Still working, this one is taking a while" : "";
+    if ($("#plHint").textContent !== hint) $("#plHint").textContent = hint;
     // The profile can arrive after the loading screen went up (a page reloaded behind the app's player), Loading Details off then hides the lines
     const st = loadStatsOn();
     if (st !== LOAD.stats) { LOAD.stats = st; $("#pLoad").classList.toggle("no-stats", !st); }
@@ -4755,11 +4842,11 @@
   }
   // The loading screen on its own, before there is anything to play: a source still being found, the file being looked up, or the app's
   // player about to open (and behind it while it is open). Gives back the press number, a close in the meantime changes it
-  function splashUp(art, name, step) {
+  function splashUp(art, name, step, phase) {
     stopPreviews(); closeTrailer(); clearInterval(HERO_T);
     if (pl.el.hidden) { pl.el.hidden = false; document.body.style.overflow = "hidden"; }
     if (!LOAD.on) loadShow(art, name || ""); else loadArt(art, name);
-    if (step) loadStep(step);
+    if (step) { if (phase) loadPhase(phase, step); else loadStep(step); }
     return PLAY_N;
   }
   // Takes it down again when nothing ended up playing in the web player
@@ -4822,7 +4909,8 @@
     // Straight to the loading screen (the same one the app's player opens with) while the file is looked up. It used to be a "Starting..." toast
     // over the page. It stays up behind the app's player till that closes, so the page isnt what shows between one episode and the next
     const tt = opts.title;
-    const tok = splashUp(tt ? { background: tt.background, logo: tt.logo } : opts.art, tt ? tt.name : opts.name || "", "Getting the file ready");
+    const tok = splashUp(tt ? { background: tt.background, logo: tt.logo } : opts.art, tt ? tt.name : opts.name || "", "Getting the file ready", 2);
+    if (opts.note) loadNote(opts.note);
     startWatch(() => nativePlay(fid, { ...opts, inPlace: false }), !START.t, fid, opts.from);
     let info;
     try { info = await api(`/api/file/${fid}`); } catch (e) {
@@ -4835,6 +4923,13 @@
     }
     if (tok !== PLAY_N) { NATIVE_BUSY = 0; return; }
     loadArt(info.art, (tt && tt.name) || info.show || info.name);
+    // An addon's source gets its link before the app's player opens, the wait (TorBox can take a minute) stays on this loading screen
+    if (info.stream && info.src) {
+      const p = await prepareSource(fid, tok);
+      if (p === false || tok !== PLAY_N) { NATIVE_BUSY = 0; return; }
+      if (p) { prepFailed(fid, opts.from, p); return false; }
+      NATIVE_BUSY = Date.now();
+    }
     const prefs = info.prefs || {};
     const t = opts.title;
     const f = t && t.files && t.files.find((x) => x.id === fid);
@@ -4854,7 +4949,9 @@
     pl.title = t || null;
     const n = info.next;
     // The page can be let go while the player is open (a TV low on memory), what is needed to move on to the next episode afterwards is kept
-    const art = { background: (t && t.background) || (info.art && info.art.background) || null, logo: (t && t.logo) || (info.art && info.art.logo) || null };
+    // The pictures the loading screen is showing right now come first, so the app's player opens on the very same screen
+    const shown = LOAD.on ? LOAD.art || {} : {};
+    const art = { background: shown.background || (t && t.background) || (info.art && info.art.background) || null, logo: shown.logo || (t && t.logo) || (info.art && info.art.logo) || null };
     // The sources list too: a low memory TV lets the page go while the player is open, and when that source fails the reloaded page needs the list
     // to carry on to the next one (it had none, said there was nothing else to try and left you on the title page)
     try { sessionStorage.setItem("kino-src", SOURCES && SOURCES.list.some((x) => x.id === fid) ? JSON.stringify({ list: SOURCES.list, tried: [...SOURCES.tried], skips: SOURCES.skips || 0, at: Date.now() }) : ""); } catch (_) {}
@@ -4874,11 +4971,27 @@
     if (SOURCES) SOURCES.inPlace = false;
     hlog("native_open", { fid, inPlace });
     try { sessionStorage.removeItem("kino-next"); } catch (_) {}
-    try { sessionStorage.setItem("kino-native", JSON.stringify({ fid, next: n || null, autoplay: prefs.autoplay !== false, titleId: info.title_id || (t && t.id) || null, at: Date.now(), art, name: (t && t.name) || info.show || info.name })); } catch (_) {}
+    const fk = START.focus;
+    try { sessionStorage.setItem("kino-native", JSON.stringify({ fid, next: n || null, autoplay: prefs.autoplay !== false, titleId: info.title_id || (t && t.id) || null, at: Date.now(), art, name: (t && t.name) || info.show || info.name,
+      focus: fk ? { tag: fk.tag, text: (fk.text || "").slice(0, 80), sel: fk.sel || null, sec: fk.sec || null, idx: fk.idx ?? -1 } : null })); } catch (_) {}
     setTimeout(() => (NATIVE_BUSY = 0), 3000);
-    // Handed over: the app's player has its own watch on a slow start from here (20 seconds, then the next source or its error box)
+    // Handed over: the app's player has its own watch on the start from here, with what is left of the budget. It opens with this loading screen's
+    // lines (an app from before 5.3 ignores them and shows its own)
+    loadPhase(3, "Starting");
+    const loader = loadSnapshot(), budget = startLeft();
     stopWatch();
+    // A handover that never opened the app's player (app 5.3 can say if its player is open): not waited on for ever, the message comes up
+    if (!inPlace) setTimeout(() => {
+      try {
+        if (NATIVE && NATIVE.fid === fid && !NATIVE.started && typeof window.KinoAndroid.playerOpen === "function" && !window.KinoAndroid.playerOpen() && tok === PLAY_N) {
+          hlog("native_not_open", { fid });
+          NATIVE = null; NATIVE_BUSY = 0;
+          startGiveUp("player never opened", "Starting", "The player didn't open");
+        }
+      } catch (_) {}
+    }, 5000);
     window.KinoAndroid.playNative(JSON.stringify({
+      loader, startBudget: budget,
       isStream: !!info.stream, torbox: !!(info.stream && !info.src), moreSources: moreSources(fid),
       art, video: info.video || {}, credits: info.credits || 0, autoplay: prefs.autoplay !== false, loadStats: prefs.load_stats !== false,
       subSize: prefs.sub_size || "m", titleId: info.title_id || (t && t.id) || null,
@@ -4894,9 +5007,27 @@
   }
   // English to en and so on, exoplayer matches tracks by these codes
   const langCode = (l) => { if (!l) return ""; const c = LANG_CODES[l] || LANG_CODES[String(l).split(" ")[0]]; return c ? c[0] : String(l).length <= 3 ? String(l).toLowerCase() : ""; };
+  // Where the remote was when the app's player opened, kept in case the page was reloaded meanwhile (a low memory TV lets it go)
+  function nativeFocusBack(kept) {
+    const k = START.focus || (kept && kept.focus ? { el: document.createElement("i"), ...kept.focus } : null);
+    START.focus = null;
+    if (!k) { hlog("focus_back", { none: true }); return; }
+    // The page may have been let go and loaded again (a low memory TV): Home is still drawing and puts the remote on its first button meanwhile.
+    // The card wins, as soon as it is there (a few seconds at most)
+    let n = 0;
+    const go = () => {
+      if (!pl.el.hidden) return;
+      const el = k.el && k.el.isConnected ? k.el : findFocus(k);
+      if (el) { if (document.activeElement !== el) el.focus({ preventScroll: false }); hlog("focus_back", { ok: document.activeElement === el, n }); return; }
+      if (++n < 20) setTimeout(go, 300); else hlog("focus_back", { ok: false, sel: k.sel || "", text: (k.text || "").slice(0, 40) });
+    };
+    setTimeout(go, 900);
+  }
   window.kinoNativeDone = (r) => {
     const cur = NATIVE; NATIVE = null; NATIVE_BUSY = 0;
     if (!r) { splashOff(); return; }
+    let keptStart = null;
+    try { keptStart = JSON.parse(sessionStorage.getItem("kino-native") || "null"); } catch (_) {}
     // The page was let go while the player was open and has loaded again: the sources list comes back from before, so a failed source carries on
     if (!SOURCES && r.fid) {
       try {
@@ -4929,8 +5060,30 @@
     if (r.live && !(cur && cur.live && cur.live.rec)) setTimeout(() => liveBackFocus(r.fid), 150);
     if (cur && cur.live) { if (cur.live.rec && location.hash.startsWith("#/live/rec")) setTimeout(softRoute, 300); return; }
     if (r.live) return;
+    // Back on the app player's loading screen (app 5.3 and newer say so): nothing starts, the remote goes back to the card
+    if (r.cancelled) {
+      hlog("native_cancelled", { fid: r.fid, secs: r.secs });
+      PLAY_N++; stopWatch(); CHAIN = null;
+      try { sessionStorage.removeItem("kino-native"); sessionStorage.removeItem("kino-next"); } catch (_) {}
+      splashOff();
+      nativeFocusBack(keptStart);
+      if (ME.profile) setTimeout(softRoute, 300);
+      return;
+    }
     // A broken source: the next one plays straight away
-    if (r.sourceFailed && nextSource(r.fid, r.fake ? 0 : r.pos, r.why || null, true)) return;
+    const early = !!(r.startFailed || (r.sourceFailed && !r.ended && !(r.pos > 5)));
+    if (r.sourceFailed && nextSource(r.fid, r.fake ? 0 : r.pos, r.why || null, !early)) return;
+    // It never got to the first picture (app 5.3 and newer, or a source that failed with nothing left to try): one message with Try Again and
+    // Back, never a silent drop back to the page
+    if (early) {
+      hlog("native_start_failed", { fid: r.fid, why: r.error || r.why || "", secs: r.secs });
+      try { sessionStorage.removeItem("kino-native"); } catch (_) {}
+      if (!START.fresh) START.fresh = () => playFile(r.fid, cur ? { ...cur.opts, inPlace: false } : { from: r.pos || 0 });
+      if (pl.el.hidden) { pl.el.hidden = false; document.body.style.overflow = "hidden"; }
+      if (!START.focus && keptStart && keptStart.focus) START.focus = { el: document.createElement("i"), ...keptStart.focus };
+      startGiveUp("native start failed", "Starting", r.reason || (r.error ? `The player said: ${r.error}` : ""));
+      return;
+    }
     // Otherwise the player only hands back an error when someone picked Web Player in its error box
     if (r.error && !r.sourceFailed) return playFile(r.fid, { ...(cur ? cur.opts : {}), from: r.pos, web: true });
     let kept = null;
@@ -4946,8 +5099,18 @@
     // screen waiting for it, so the next episode starts in there and the page behind never shows
     if (r.ended && n && (auto || r.goNext)) { hlog("chain_start", { from: r.fid, inPlace: !!r.chain, reloaded: !cur }); return nextFrom(n, cur ? cur.opts.title : null, r.titleId, !!r.chain); }
     splashOff();
+    nativeFocusBack(keptStart);
     // Redraws the page so resume bars and watched ticks are right, once the finished mark is in (it redrew before it and the episode still looked half watched)
     if (ME.profile) Promise.race([marked, new Promise((ok) => setTimeout(ok, 3000))]).then(() => setTimeout(softRoute, 300));
+  };
+  // The app's player tells the page what happens on its side (5.3 and newer): first_frame once the picture is up. The loading screen behind it can
+  // go then, so closing the player later shows the page straight away and not a loading screen left from the start
+  window.kinoNativeEvent = (e) => {
+    if (!e || e.type !== "first_frame") return;
+    hlog("native_first_frame", { fid: e.fid, secs: e.secs });
+    if (NATIVE) NATIVE.started = true;
+    stopWatch();
+    if (!pl.info) splashOff();
   };
   // The next episode, also when the page was reloaded while the player was open and only the ids are left
   // The next episode after the app's player finished one. Kept in sessionStorage till the player has it, so a page that gets reloaded half way (a low
@@ -4956,7 +5119,7 @@
   async function nextFrom(n, title, titleId, inPlace) {
     // A retry of this keeps knowing the app's player gave up waiting (then it opens as a new player)
     const dropped = !!(START.retrying && CHAIN && CHAIN.dropped);
-    CHAIN = { at: Date.now(), busy: true, dropped };
+    CHAIN = { at: Date.now(), busy: true, dropped, inPlace: !!inPlace && !dropped };
     const me = CHAIN, tok = PLAY_N;
     // Watched like any start, a try again from the error starts it as a new player (the waiting one has closed by then)
     // The app's player should be sat waiting for this one. If it isnt, Back was pressed on it while this page was reloading (so the page
@@ -4970,6 +5133,8 @@
         return;
       }
     } catch (_) {}
+    // Behind the waiting player the page keeps the same loading screen (hidden by it), so its lines can be shown there and handed on
+    if (inPlace) splashUp(null, "", n.season != null ? `Finding ${epLabel(n.season, n.episode)}` : "Finding the next episode", 1);
     startWatch(() => nextFrom(n, title, titleId, inPlace), true, null);
     START.fresh = () => nextFrom(n, title, titleId, false);
     try { sessionStorage.setItem("kino-next", JSON.stringify({ n, titleId: titleId || (title && title.id) || null, at: Date.now() })); } catch (_) {}
@@ -5089,7 +5254,8 @@
     const tt = opts.title;
     if (!chain) loadShow(tt ? { background: tt.background, logo: tt.logo } : opts.art, tt ? tt.name : opts.name || "");
     else loadArt(tt ? { background: tt.background, logo: tt.logo } : opts.art, tt ? tt.name : opts.name || "");
-    loadStep(opts.note || "Getting the file ready");
+    loadPhase(2, "Getting the file ready");
+    if (opts.note) loadNote(opts.note);
     startWatch(() => playFile(fid, { ...opts }), watchFresh, fid, opts.from);
     $("#pMsg").hidden = true;
     $("#upNext").hidden = true;
@@ -5122,14 +5288,20 @@
       $("#pSub").textContent = [info.season != null ? epLabel(info.season, info.episode) : "", nice(info.ep_name || "")].filter(Boolean).join("  ");
       buildMenus();
       setupDeviceButtons();
+      // The same as the app's player: an addon's source gets its link on the server first, while this loading screen says so
+      if (!info.cdn) {
+        const p = await prepareSource(fid, my);
+        if (p === false || my !== PLAY_N || pl.info !== info) return;
+        if (p) { closePlayer(true, true); prepFailed(fid, opts.from, p); return; }
+      }
       pl.mode = "direct";
-      loadStep("Connecting to the source");
+      loadPhase(3, "Starting");
       // An addon set to Direct Play gives a link of its own that this device fetches itself (the server isn't carrying the video), if that
       // doesn't play it goes back through the server below
       let viaCdn = !!info.cdn;
       pl.v.src = info.cdn || info.src;
       // A debrid source has to get the file ready first, which can take a while (the server gives up on it after 15 seconds)
-      const slowT = setTimeout(() => { if (pl.info === info && my === PLAY_N && LOAD.on) loadStep("Still waiting, the source may be getting it ready"); }, 6000);
+      const slowT = setTimeout(() => { if (pl.info === info && my === PLAY_N && LOAD.on) loadNote("the source may still be getting it ready"); }, 6000);
       pl.v.addEventListener("loadedmetadata", () => clearTimeout(slowT), { once: true });
       pl.v.addEventListener("playing", () => clearTimeout(slowT), { once: true });
       const from = opts.from != null ? opts.from : info.resume || 0;
@@ -5204,8 +5376,8 @@
 
     if (info.direct && codecOk(vcodec) && pl.audio === info.default_audio) {
       pl.mode = "direct";
-      loadStep("Direct play");
-      loadNote([vcodec && vcodec.toUpperCase(), ...(info.badges || [])].filter(Boolean).join(" · "));
+      loadPhase(3, "Starting");
+      loadNote(["Direct play", vcodec && vcodec.toUpperCase(), ...(info.badges || [])].filter(Boolean).join(" · "));
       pl.v.src = `/api/stream/${fid}/direct`;
       pl.v.addEventListener("loadedmetadata", () => { if (pl.info !== info || my !== PLAY_N) return; if (start) pl.v.currentTime = start; }, { once: true });
       pl.v.play().catch(() => {});
@@ -5259,9 +5431,9 @@
     const hp = isSafari && pl.v.canPlayType("application/vnd.apple.mpegurl") ? null : loadHls().catch(() => {});
     let r;
     const vc = pl.info.video || {};
-    loadStep(vc.codec && !["h264", "hevc", "av1", "vp9"].includes(vc.codec) ? "Converting the video for this screen" : "Starting the stream");
+    loadPhase(3, "Starting");
     const au = (pl.info.audio || []).find((x) => x.n === pl.audio);
-    loadNote([au && au.label, vc.dovi ? "Dolby Vision to HDR" : "", t > 1 ? `from ${clock(t)}` : ""].filter(Boolean).join(" · "));
+    loadNote([vc.codec && !["h264", "hevc", "av1", "vp9"].includes(vc.codec) ? "converting the video for this screen" : "", au && au.label, vc.dovi ? "Dolby Vision to HDR" : "", t > 1 ? `from ${clock(t)}` : ""].filter(Boolean).join(" · "));
     try {
       r = await api(`/api/${pl.cookieless ? "cast" : "play"}/${pl.info.id}`, { t, audio: pl.audio, hevc: pl.cookieless ? false : codecOk("hevc"), ad: pl.ad || 0 });
       if (pl.cookieless) r.url = location.origin + r.url;  // for AirPlay, a link that works without this page's login
@@ -5277,7 +5449,7 @@
       if (pl.el.hidden || my !== PLAY_N || mine !== pl.hlsSeq) { api(`/api/play/${r.sid}/stop`, {}).catch(() => {}); return; }
     }
     pl.mode = "hls"; pl.sid = r.sid; pl.offset = r.offset;
-    loadStep("Buffering");
+    loadNote("buffering");
     // Safari plays the stream itself which keeps AirPlay working, everyone else uses hls.js
     if (isSafari && pl.v.canPlayType("application/vnd.apple.mpegurl")) {
       pl.v.src = r.url;
@@ -5461,7 +5633,12 @@
       if (SOURCES && SOURCES.timer) { clearTimeout(SOURCES.timer); SOURCES.timer = null; }
       // Back on a loading screen: nothing that was on its way starts later, and a page that reloads doesnt pick the next episode up again
       stopWatch(); CHAIN = null; NATIVE_BUSY = 0;
+      prepCancel();
       try { sessionStorage.removeItem("kino-next"); if (!NATIVE) sessionStorage.removeItem("kino-native"); } catch (_) {}
+      // Back on the loading screen (or on its message): the remote goes back to the card the press came from
+      const fk = START.focus;
+      START.focus = null;
+      if (fk && wasOpen) setTimeout(() => refocus(fk), 60);
     }
     if (!keepLoading) loadHide();  // moving along the sources list keeps the loading screen up instead of fading it out and back in
     $("#pStill").hidden = true; clearTimeout(STILL.t);
@@ -6074,7 +6251,7 @@
     const t = pl.title, art = t ? { background: t.background, logo: t.logo } : pl.info && pl.info.art;
     pl.hold = true; pl.v.pause();
     loadShow(art, t ? t.name : (pl.info && (pl.info.show || pl.info.name)) || "");
-    loadStep(`Finding ${epLabel(n.season, n.episode)}`);
+    loadPhase(1, `Finding ${epLabel(n.season, n.episode)}`);
     const tok = PLAY_N;
     return playEpisode(n.video_id, n, "series", { title: t, chain: true, tok }).then((ok) => { if (ok === false && tok === PLAY_N) closePlayer(); });
   }
@@ -6866,6 +7043,8 @@
     const p = idx.popup;
     if (!p || (location.hash || "#/home").split("?")[0] !== "#/home" || !pl.el.hidden) { WRAP_OFFER = false; return; }
     try { await loadWrapped(); } catch (_) { return; }
+    // Play was pressed while that loaded: the offer waits for another time, it used to come up over the loading screen and take the remote
+    if (!pl.el.hidden || (location.hash || "#/home").split("?")[0] !== "#/home") { WRAP_OFFER = false; return; }
     api("/api/wrapped/seen", { period: p.period, action: "shown" }).catch(() => {});
     const month = p.label.split(" ")[0];
     if (TV) {

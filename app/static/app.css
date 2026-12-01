@@ -1462,6 +1462,12 @@ body.tv .pl-close { top: 27px; left: 48px; }
 .pl-note::before { content: "·"; margin-right: 10px; }
 @keyframes plLine { from { opacity: 0; transform: translateY(6px); } }
 .player-load.no-stats .pl-stats { display: none; }
+/* Under the loading screen: after 15 seconds that it is still working, and on a TV (no close button there) that Back cancels */
+.pl-foot { position: absolute; left: 0; right: 0; bottom: max(28px, env(safe-area-inset-bottom)); z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 14px; text-align: center; padding: 0 var(--gutter, 16px); }
+.pl-hint { color: rgba(255, 255, 255, 0.7); min-height: 1.2em; }
+.pl-back { color: rgba(255, 255, 255, 0.45); display: none; }
+body.tv .pl-foot { bottom: 32px; font-size: 16px; }
+body.tv .pl-back { display: block; }
 @media (prefers-reduced-motion: reduce) { .pl-logo, .pl-bar i { animation: none; } .pl-logo { opacity: 1; } }
 
 /* Are you still watching */
