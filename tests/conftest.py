@@ -83,6 +83,9 @@ def k(stub):
         for key in kino.BANNER_STATS:
             kino.BANNER_STATS[key] = 0
     kino.UP.clear()
+    for name in ("SEASON_POOL", "SEASON_BUILD"):
+        if hasattr(kino, name):
+            getattr(kino, name).clear()
     return kino
 
 

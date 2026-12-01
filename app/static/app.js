@@ -411,6 +411,10 @@
   // somewhere by itself, or Back restores it), never while the key is held down. The focus sound is off by default (SFX.focus in sfx-core.js)
   let ARROW_AT = -1e9, ARROW_REP = false;
   addEventListener("keydown", (e) => { if (/^Arrow/.test(e.key)) { ARROW_AT = performance.now(); ARROW_REP = e.repeat; } }, true);
+  // The time of the last key press of any kind. wrappedOffer waits on it so the Wrapped box does not take the remote's focus mid walk.
+  // It was used but never declared after the sound rewrite (#238) removed the old declaration: that threw "KEY_AT is not defined" on TVs
+  let KEY_AT = -1e9;
+  addEventListener("keydown", () => { KEY_AT = performance.now(); }, true);
   document.addEventListener("focusin", (e) => {
     if (performance.now() - ARROW_AT > 150) return;
     ARROW_AT = -1e9;
@@ -1784,11 +1788,15 @@
     const first = await api(`/api/browse?kind=${kind}`);
     if (n !== ROUTE_N) return;
     const genres = first.genres || [];
+    // Seasons (Christmas, Halloween and so on) with enough titles of this type, the one it is now first and marked Now
+    const seasons = first.seasons || [];
+    const seasonName = (k) => (seasons.find((s) => s.key === k) || {}).name || "";
     app.innerHTML = topbar(kind === "movie" ? "movies" : "shows") + `<main class="page">
       <h1 class="large-title">${kind === "movie" ? "Movies" : "TV Shows"}</h1>
       <div class="toolbar">
         <form class="search" id="qForm" action="#" role="search">${ic("search")}<span class="sr">Filter</span><input id="q" type="search" enterkeyhint="search" placeholder="Search ${noun}s" autocomplete="off" autocapitalize="none" spellcheck="false"><button class="btn primary small search-go" id="qGo" type="submit">Search</button></form>
         <select class="plain" id="sort" aria-label="Sort"><option value="added">Recently Added</option><option value="name">Name</option><option value="year">Newest</option><option value="old">Oldest</option><option value="rating">Rating</option></select>
+        ${seasons.length ? `<select class="plain" id="season" aria-label="Season"><option value="">Any Season</option>${seasons.map((s) => `<option value="${esc(s.key)}">${esc(s.name)}${s.now ? " · Now" : ""}</option>`).join("")}</select>` : ""}
         <select class="plain" id="decade" aria-label="Decade"><option value="">Any Year</option>${(first.decades || []).map((d) => `<option value="${d}">${d}s</option>`).join("")}</select>
         <select class="plain" id="minr" aria-label="Rating"><option value="">Any Rating</option><option value="6">6+ on IMDb</option><option value="7">7+ on IMDb</option><option value="8">8+ on IMDb</option></select>
         ${first.has_ext ? `<select class="plain" id="src" aria-label="Where"><option value="">All Titles</option><option value="lib">In Your Library</option></select>` : ""}
@@ -1806,23 +1814,25 @@
     // whole lot from the top. Opening Movies from the sidebar has none so it starts fresh like before
     const was = new URLSearchParams(location.hash.split("?")[1] || "");
     (was.get("g") || "").split(",").filter((g) => genres.includes(g)).forEach((g) => picked.push(g));
-    ["sort", "decade", "minr", "src"].forEach((id) => { const el = $("#" + id), v = was.get(id); if (el && v && [...el.options].some((o) => o.value === v)) el.value = v; });
+    ["sort", "season", "decade", "minr", "src"].forEach((id) => { const el = $("#" + id), v = was.get(id); if (el && v && [...el.options].some((o) => o.value === v)) el.value = v; });
     if (was.get("q")) $("#q").value = was.get("q");
     $$(".chip[data-g]").forEach((x) => { const on = x.dataset.g ? picked.includes(x.dataset.g) : !picked.length; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
     const remember = () => {
       const q = new URLSearchParams();
       if (picked.length) q.set("g", picked.join(","));
-      ["sort", "decade", "minr", "src"].forEach((id) => { const v = val(id); if (v && !(id === "sort" && v === "added")) q.set(id, v); });
+      ["sort", "season", "decade", "minr", "src"].forEach((id) => { const v = val(id); if (v && !(id === "sort" && v === "added")) q.set(id, v); });
       if (val("q").trim()) q.set("q", val("q").trim());
       const h = location.hash.split("?")[0] + (q.toString() ? "?" + q : "");
       if (h !== location.hash) try { history.replaceState(history.state, "", h); } catch (_) {}
     };
     let next = 0, seq = 0, busy = false, shown = 0;
-    const query = () => `/api/browse?kind=${kind}&genres=${encodeURIComponent(picked.join(","))}&decade=${val("decade") || 0}&minr=${val("minr") || 0}&src=${val("src")}&sort=${val("sort")}&q=${encodeURIComponent(val("q").trim())}`;
+    const query = () => `/api/browse?kind=${kind}&genres=${encodeURIComponent(picked.join(","))}&decade=${val("decade") || 0}&minr=${val("minr") || 0}&src=${val("src")}&sort=${val("sort")}&season=${encodeURIComponent(val("season"))}&q=${encodeURIComponent(val("q").trim())}`;
     const put = (r, reset) => {
       const grid = $("#grid");
       if (reset) { grid.innerHTML = ""; shown = 0; window.scrollTo(0, 0); }
-      if (!r.items.length && reset) grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>No matches</h2><p>Try a different filter or genre.</p></div>`;
+      if (!r.items.length && reset) grid.innerHTML = val("season")
+        ? `<div class="empty" style="grid-column:1/-1"><h2>No ${esc(seasonName(val("season")))} titles here yet</h2><p>Try another season or genre.</p></div>`
+        : `<div class="empty" style="grid-column:1/-1"><h2>No matches</h2><p>Try a different filter or genre.</p></div>`;
       else grid.insertAdjacentHTML("beforeend", r.items.map(posterTile).join(""));
       shown += r.items.length;
       next = r.next;
@@ -1836,10 +1846,16 @@
       if (busy && !reset) return;
       if (reset) remember();
       busy = true;
+      // A season looked up for the first time can take a few seconds, so a slow answer shows that it is loading instead of the old list
+      const slow = reset ? setTimeout(() => { const g = $("#grid"); if (g && my === seq) g.innerHTML = `<div class="grid-more" style="grid-column:1/-1" role="status"><span class="spin small"></span>Loading</div>`; }, 400) : 0;
       try {
         const r = await api(query() + `&skip=${reset ? 0 : next}`);
         if (my === seq && n === ROUTE_N && $("#grid")) put(r, reset);
-      } catch (_) {}
+      } catch (_) {
+        const g = $("#grid");
+        if (reset && my === seq && g && $(".grid-more", g)) g.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>Couldn't load this list</h2><p>Try again in a moment.</p></div>`;
+      }
+      clearTimeout(slow);
       busy = false;
     };
     // Keeps loading while the bottom of the grid is near the screen, so a big screen fills up straight away
@@ -1869,7 +1885,7 @@
       $("#q").blur();
       load(true).then(() => { if (TV) { const f = $("#grid a.tile"); if (f) f.focus({ preventScroll: true }); } });
     });
-    ["sort", "decade", "minr", "src"].forEach((id) => $("#" + id) && $("#" + id).addEventListener("input", () => load(true)));
+    ["sort", "season", "decade", "minr", "src"].forEach((id) => $("#" + id) && $("#" + id).addEventListener("input", () => load(true)));
     if ([...was.keys()].length) {
       // Came back with filters on, so the list is asked for again with them before the page counts as drawn (Back puts the scroll back after that)
       const r = await api(query() + "&skip=0").catch(() => first);
@@ -2929,23 +2945,43 @@
   }
 
   // ---------------------------------------------------------- interests
-  // Things this profile is into. Recommendations lean towards them but still mix in other well rated titles, and
-  // Kino adds ones it notices from what's been watched lately (marked Picked Up)
+  // Things this profile is into, strongest first. Kino picks them up from everything watched (the Library and the addons, marked Picked Up),
+  // a person can add, keep or remove them. A line says when they were worked out and from how much, or why there are none yet.
+  // Personalised Rows sets how much of Home comes from them (see docs/interests.md)
+  function interestStatus(s) {
+    if (!s) return "";
+    if (s.error) return s.error;
+    if (s.code === "ok") return `Updated ${ago(s.at).replace(/^Just now$/, "just now")} from ${s.titles} ${s.titles === 1 ? "thing" : "things"} you watched${s.source === "claude" ? ", with help from Claude" : ""}.`;
+    if (s.code === "waiting") return `Waiting for details of ${s.waiting} ${s.waiting === 1 ? "title" : "titles"}. Kino looks them up in the background.`;
+    if (s.code === "few") return `Not enough watched yet (${s.titles} of ${s.need}). Kino picks some up once you've watched ${s.need} things.`;
+    return "";
+  }
+
   async function drawInterests() {
     const box = $("#intCard");
     if (!box) return;
     let r;
     try { r = await api("/api/interests"); } catch (e) { box.innerHTML = `<h2 class="set-title">Your Interests</h2><div class="err-note">${esc(e.message)}</div>`; return; }
     const kindName = { genre: "Genre", person: "Person", word: "Topic" };
+    const s = r.status || {};
+    const line = interestStatus(s);
+    const none = s.code === "empty" || s.code === "new" || !s.code;
+    const strength = (w) => `<span class="int-meter" aria-hidden="true"><i style="width:${Math.round(Math.max(0.08, Math.min(1, w || 0)) * 100)}%"></i></span>`;
     box.innerHTML = `<h2 class="set-title">Your Interests</h2>
-      <p class="secondary set-hint">Tell Kino what you're into, like a genre, an actor or director, or a topic like Heists or Space. Recommendations lean towards these but still show other things you might like. Kino adds some itself from what you've been watching.</p>
-      <div class="int-list">${r.interests.length ? r.interests.map((i) => `<button class="int-chip ${i.auto ? "auto" : ""}" data-int="${esc(i.name)}" aria-label="Remove ${esc(i.name)}" title="Remove">
-          <span>${esc(i.name)}</span><span class="int-kind">${i.auto ? "Picked Up" : kindName[i.kind] || ""}</span>${ic("close")}</button>`).join("")
-        : `<span class="secondary">No interests yet. Add some below, or watch a few things and Kino will pick some up.</span>`}</div>
+      <p class="secondary set-hint">Tell Kino what you're into, like a genre, an actor or director, or a topic like Heists or Space. Recommendations lean towards these but still show other things you might like. Kino adds some itself from what you've been watching, strongest first.</p>
+      ${line ? `<p class="int-status" id="intStatus">${esc(line)}</p>` : ""}
+      ${s.ai_text && !none ? `<p class="secondary int-ai">${esc(s.ai_text)}</p>` : ""}
+      <div class="int-list">${r.interests.length ? r.interests.map((i) => `<span class="int-item"><button class="int-chip ${i.auto ? "auto" : ""}" data-int="${esc(i.name)}" aria-label="Remove ${esc(i.name)}" title="Remove">
+          <span>${esc(i.name)}</span><span class="int-kind">${i.auto ? "Picked Up" : i.pinned ? "Kept" : kindName[i.kind] || ""}</span>${strength(i.weight)}${ic("close")}</button>${i.auto ? `<button class="int-keep" data-pin="${esc(i.name)}" aria-label="Keep ${esc(i.name)}" title="Keep">${ic("check")}<span>Keep</span></button>` : ""}</span>`).join("")
+        : none ? `<span class="secondary">No interests yet. Add some below, or watch a few things and Kino will pick some up.</span>` : ""}</div>
       <form class="int-add" id="intForm"><input id="intIn" placeholder="Add an interest" maxlength="40" autocomplete="off" enterkeyhint="done"><button class="btn primary small" type="submit">${ic("plus")} Add</button></form>
       <div class="form-err" id="intErr" role="alert"></div>
       ${r.suggestions.length ? `<div class="menu-label" style="padding-left:0">Ideas</div><div class="int-list">${r.suggestions.map((x) => `<button class="int-chip sugg" data-add="${esc(x.name)}" data-kind="${x.kind}">${ic("plus")}<span>${esc(x.name)}</span></button>`).join("")}</div>` : ""}
-      <div class="set-row" style="margin-top:10px"><span><b>Start Over</b><span class="secondary">Forgets your interests and what you've watched so far for recommendations. Your history and ratings stay.</span></span>
+      <div class="set-row"><span><b>Refresh Now</b><span class="secondary">Looks at what you've watched again straight away. Kino also does this once a day.</span></span>
+        <button class="btn secondary small" id="intRefresh" ${r.busy ? "disabled" : ""}>${r.busy ? "Working..." : "Refresh Now"}</button></div>
+      <label class="set-row"><span><b>Personalised Rows</b><span class="secondary">How much of Home comes from your interests. Normal is about a quarter of the rows, the rest is new and popular.</span></span>
+        <select class="plain" id="intMode" aria-label="Personalised Rows">${[["normal", "Normal"], ["fewer", "Fewer"], ["off", "Off"]].map(([v, t]) => `<option value="${v}" ${r.mode === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <div class="set-row"><span><b>Start Over</b><span class="secondary">Forgets your interests and what you've watched so far for recommendations. Your history and ratings stay.</span></span>
         <button class="btn secondary small" id="intReset">Reset Recommendations</button></div>`;
     const add = async (name, kind) => {
       try { await api("/api/interests", { name, kind }); toast(`Added ${name}`); drawInterests(); }
@@ -2958,6 +2994,22 @@
       toast(`Removed ${b.dataset.int}`);
       drawInterests();
     }));
+    $$("[data-pin]", box).forEach((b) => (b.onclick = async () => {
+      try { await api("/api/interests/pin", { name: b.dataset.pin }); toast(`Kept ${b.dataset.pin}`); drawInterests(); }
+      catch (e) { $("#intErr").textContent = e.message; }
+    }));
+    $("#intRefresh").onclick = async () => {
+      const b = $("#intRefresh");
+      b.disabled = true;
+      b.textContent = "Working...";
+      try { await api("/api/interests/refresh", {}); toast("Interests updated"); }
+      catch (e) { $("#intErr").textContent = e.message; }
+      drawInterests();
+    };
+    $("#intMode").onchange = async (e) => {
+      try { await api("/api/interests/mode", { mode: e.target.value }); toast("Saved"); }
+      catch (err) { $("#intErr").textContent = err.message; }
+    };
     $("#intReset").onclick = async () => {
       if (!(await confirmSheet("Reset your recommendations?", "Your interests are cleared and what you've watched and rated so far stops counting towards Top Picks. Your history and ratings are kept.", "Reset", true))) return;
       await api("/api/interests/reset", {});
