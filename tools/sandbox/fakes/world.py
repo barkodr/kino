@@ -41,6 +41,12 @@ SERIES = [
     ("tt9900110", "Mercy Bay", 2021, ["Drama", "Romance"], "7.1", True, True, 3, 3, 8, False),
 ]
 
+# Not in any catalog, only watched: a new film whose banner Kino once asked for before the art existed (like The Odyssey, 2026). The
+# fake metahub has its pictures, the seed leaves an old "no picture" note for them in Kino's image cache (seed.py)
+LATE_ART = [
+    ("tt9900013", "The Long Voyage", 2026, ["Adventure", "Drama"], "7.4", True, True),
+]
+
 EP_NAMES = ["Arrival", "Undertow", "The Ledger", "Lights Out", "Crossing", "Small Hours", "Fault Line", "Open Water", "Signals",
             "Keepsake", "Low Tide", "The Visitor", "Paper Trail", "Static", "Homecoming", "North Road", "Embers", "Glasshouse",
             "Last Orders", "Daybreak", "Outliers", "The Turn"]
@@ -106,7 +112,7 @@ def series_meta(s, full=True, source="cinemeta"):
     return out
 
 
-MOVIE_BY_ID = {m[0]: m for m in MOVIES}
+MOVIE_BY_ID = {m[0]: m for m in MOVIES + LATE_ART}
 SERIES_BY_ID = {s[0]: s for s in SERIES}
 
 
@@ -166,7 +172,7 @@ def hash_cached(h, vid_hashes):
 def all_hashes():
     """hash -> {vid, quality, cached} for every source in the world"""
     out = {}
-    for m in MOVIES:
+    for m in MOVIES + LATE_ART:
         for q, cached in (("1080p", True), ("720p", True), ("2160p", False)):
             out[h40(m[0], q)] = {"vid": m[0], "q": q, "cached": cached}
     for s in SERIES:

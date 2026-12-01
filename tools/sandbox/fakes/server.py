@@ -35,6 +35,9 @@ DEFAULTS = {
     # fails: how many requestdl calls fail (fail_once, sets 1 if not given) or get 429 (rate_limited, 0 = all of them) before it works.
     # only: a list of hashes or video ids it applies to
     "torbox": {"mode": "instant", "seconds": 0, "fails": 0, "only": []},
+    # The fake metahub pictures, per title id (tt...): missing answers 404 even when the title has the picture (art that comes later),
+    # error answers 503, slow waits `seconds` first. Kinds limits it to some pictures (background, poster, logo, thumb), empty means all
+    "img": {"missing": [], "error": [], "slow": [], "seconds": 0, "kinds": []},
 }
 
 
@@ -186,6 +189,15 @@ def cinemeta_app():
             mid = parts[0]
             if world.find(mid):
                 kind, key, text = "thumb", path, f"{world.find(mid)[1]} S{parts[1]}E{parts[2]}"
+        c, mid = W.cfg["img"], (parts[2] if host == "images.metahub.space" and len(parts) >= 3 else parts[0])
+        if kind and (not c.get("kinds") or kind in c["kinds"]):
+            if mid in (c.get("slow") or []) and c.get("seconds"):
+                await asyncio.sleep(float(c["seconds"]))
+            if mid in (c.get("error") or []):
+                W.note("img", "image", host=host, path=path, found=False, forced="error")
+                return Response(b"Busy", status_code=503, media_type="text/plain")
+            if mid in (c.get("missing") or []):
+                key = None
         W.note("img", "image", host=host, path=path, found=bool(key))
         if not key:
             return Response(b"Not found", status_code=404, media_type="text/plain")
