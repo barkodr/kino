@@ -220,3 +220,11 @@ def test_play_start_converts_what_the_screen_cannot_decode(fid, monkeypatch):
 
 def test_playlog_takes_play_info():
     assert {"play_info", "no_picture"} <= kino.PLAYLOG_KINDS
+
+
+def test_android_player_user_agent_counts_as_the_app():
+    """The app's Android Player (MediaPlayer) sends stagefright as its User-Agent. The profile cookie is tied to the app's User-Agent family,
+    so it was turned down on every request and sat buffering, then Reconnecting. It counts as the app now"""
+    app_ua = "Mozilla/5.0 (Linux; Android 14; gtv) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36 KinoAndroid/5.3 KinoTV"
+    assert kino.ua_family("stagefright/1.2 (Linux;Android 14)") == kino.ua_family(app_ua) == "kinoapp/android"
+    assert kino.ua_family("Mozilla/5.0 (Windows NT 10.0) Chrome/120") == "chrome/windows"

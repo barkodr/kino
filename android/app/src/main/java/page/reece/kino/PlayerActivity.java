@@ -838,7 +838,13 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     // ---------------------------------------------------------------- engines
 
     private Engine makeEngine(String which) {
-        if (which.equals("android")) return new MediaEngine(this, headers, this);
+        if (which.equals("android")) {
+            // MediaPlayer sends its own User-Agent (stagefright) unless told otherwise. Kino's profile cookie is tied to the app's User-Agent,
+            // so every request was turned down ("Pick a profile first") and MediaPlayer sat there buffering, then Reconnecting, for good
+            Map<String, String> mh = new HashMap<>(headers);
+            if (ua != null && !ua.isEmpty()) mh.put("User-Agent", ua);
+            return new MediaEngine(this, mh, this);
+        }
         return new ExoEngine(this, headers, ua, info.optString("audioLang"), info.optString("subLang"), info.optString("subSize", "m"), lowRam, this);
     }
 

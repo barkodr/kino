@@ -512,6 +512,11 @@ def ua_family(ua):
     """Browser plus os, like chrome on windows. Stays the same through browser updates but not across browsers,
     so cookies copied into another browser (edge and brave copy chromes on first run) dont carry the admin over"""
     ua = str(ua or "")
+    # The app's Android Player (MediaPlayer, apps before 5.4) fetched the video with its own User-Agent ("stagefright/1.2 (Linux;Android 14)"),
+    # so the app's profile cookie didn't count, every request got "Pick a profile first" and it sat buffering, then Reconnecting. It is the
+    # app's own player, the same device, so it counts as the app (the User-Agent never was a secret, the signed device cookie is what counts)
+    if ua.startswith("stagefright/"):
+        ua = "KinoAndroid " + ua
     br = next((n for k, n in (("KinoAndroid", "kinoapp"), ("Silk", "silk"), ("Edg", "edge"), ("OPR", "opera"), ("Brave", "brave"),
                                ("SamsungBrowser", "samsung"), ("Firefox", "firefox"), ("Chrome", "chrome"), ("Safari", "safari")) if k in ua), "other")
     os_ = next((n for k, n in (("Android", "android"), ("iPhone", "ios"), ("iPad", "ios"), ("Windows", "windows"), ("Mac OS", "mac"),
@@ -5656,9 +5661,13 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
         if pl.exists() and "#EXTINF" in pl.read_text(errors="ignore"):
             break
         if proc.returncode is not None:
-            err = (out / "ffmpeg.log").read_text(errors="ignore")[-400:]
+            # The folder can already be gone: a newer start from the same device stopped this one (it was a 500 FileNotFoundError then)
+            try:
+                err = (out / "ffmpeg.log").read_text(errors="ignore")[-400:]
+            except OSError:
+                err = "a newer start on this device took over"
             kill_session(sid)
-            raise HTTPException(500, f"The player couldn't start: {err or 'ffmpeg stopped'}")
+            raise HTTPException(500 if out.exists() else 409, f"The player couldn't start: {err or 'ffmpeg stopped'}")
         await asyncio.sleep(0.25)
     else:
         kill_session(sid)
