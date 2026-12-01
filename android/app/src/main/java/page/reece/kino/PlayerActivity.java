@@ -243,6 +243,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             setImageTintList(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{Color.BLACK, Color.WHITE}));
             setFocusable(true);
             setClickable(true);
+            setSoundEffectsEnabled(false);  // Kino plays its own sounds (or none), not Android's click on every press
             setContentDescription(label);
             setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
             // Focus shows as the white circle, no growing: a grown button got cut off by the row it sits in
@@ -262,6 +263,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         if (!primary) b.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{Color.BLACK, Color.WHITE}));
         b.setFocusable(true);
         b.setClickable(true);
+        b.setSoundEffectsEnabled(false);
         b.setSingleLine(true);
         b.setEllipsize(TextUtils.TruncateAt.END);
         return b;
@@ -302,6 +304,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         menuWrap = new FrameLayout(this);
         menuWrap.setVisibility(View.GONE);
         menuWrap.setOnClickListener(v -> closeMenu());
+        menuWrap.setSoundEffectsEnabled(false);
         root.addView(menuWrap, match());
 
         toastView = text(15, Color.WHITE, true);
@@ -471,6 +474,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         // A tap on the video shows or hides the controls on phones
         video.setOnClickListener(v -> { if (controls.getVisibility() == View.VISIBLE) hideControls(); else showControls(bPlay); });
         controls.setOnClickListener(v -> hideControls());
+        video.setSoundEffectsEnabled(false);
+        controls.setSoundEffectsEnabled(false);
     }
 
     private View space(int w) {
@@ -483,6 +488,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         loadLayer = new FrameLayout(this);
         loadLayer.setBackgroundColor(Color.BLACK);
         loadLayer.setClickable(true);
+        loadLayer.setSoundEffectsEnabled(false);
         plBg = new ImageView(this);
         plBg.setScaleType(ImageView.ScaleType.CENTER_CROP);
         plBg.setAlpha(0.32f);
@@ -1356,6 +1362,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             row.setBackground(bg);
             row.setFocusable(true);
             row.setClickable(true);
+            row.setSoundEffectsEnabled(false);
             row.setOnClickListener(v -> { closeMenu(); run.run(); });
         }
         menu.addView(row);

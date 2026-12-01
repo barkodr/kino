@@ -197,7 +197,10 @@ Artifacts of these runs are local only (gitignored). Times are from the press of
 
 `test_e_emulator.py` (`KINO_SANDBOX_EMULATOR=1`), 1 Dec: 1 passed (Down on the real app), 1 xfailed (slow 20 s), 2 xpassed.
 
-What this means for the fixes: the TV bug in (b) shows on the native player path when TorBox is slow (about 20 s), not in the web player, which waits and plays. The browser harness is still the quick check for the page part. (a) does not show with this Home, neither from New Episodes nor from Continue Watching, in the browser or on the emulator; it may need the real Home's rows, real long names, or a state like coming Back from the player. Try more variants with `s.walk` before changing nav(). The New Episodes cards are measurably big at 960x540 (48% of the screen height), (e) gives the numbers to shrink against.
+The (b) results after the start fix (app 5.3, one loading screen, a start that waits for TorBox) are in `docs/playback-flow.md`: the whole start
+matrix passes in the browser and on the emulator, and `test_b_play.py` and `test_e_emulator.py` are no longer marked as known bugs.
+
+What this meant for the fixes: the TV bug in (b) shows on the native player path when TorBox is slow (about 20 s), not in the web player, which waits and plays. The browser harness is still the quick check for the page part. (a) does not show with this Home, neither from New Episodes nor from Continue Watching, in the browser or on the emulator; it may need the real Home's rows, real long names, or a state like coming Back from the player. Try more variants with `s.walk` before changing nav(). The New Episodes cards are measurably big at 960x540 (48% of the screen height), (e) gives the numbers to shrink against.
 
 ## Troubleshooting
 
