@@ -159,7 +159,7 @@ the general rows by the mix above, never between Critically Acclaimed, Movies an
 
 Nothing is needed for interests to work. They come from watching, Claude is optional.
 
-To have Claude help: `ANTHROPIC_API_KEY` in `/opt/kino/kino.env` (it is already there if search by idea uses Claude). Optional:
+To have Claude help: `ANTHROPIC_API_KEY` in `/etc/kino/kino.env` (it is already there if search by idea uses Claude). Optional:
 `INTERESTS_AI_DAILY` (calls per profile per day, default 2). Then `sudo kino-update` or a restart.
 
 ## How to check it with real data
