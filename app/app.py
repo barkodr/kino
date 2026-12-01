@@ -3315,8 +3315,8 @@ async def interests_run(p, force=False, budget=20.0):
         if derived:
             items = await interests_ai(pid, titles, derived, bool(p.get("kids")), force)
             if items:
-                st, titles, derived = await asyncio.to_thread(interests_compute, pid, p.get("kids"))
-        return st
+                await asyncio.to_thread(interests_compute, pid, p.get("kids"))
+        return interest_state(prof_prefs(pid))
     except Exception:
         log.exception("kino interests, profile %s", pid)
         pr = prof_prefs(pid)
