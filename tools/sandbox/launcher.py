@@ -26,7 +26,7 @@ import httpx
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-APP_DIR = Path(os.environ.get("KINO_SANDBOX_APP_DIR") or REPO / "app")  # another copy of app/, e.g. main for a before run
+APP_DIR = Path(os.environ.get("KINO_SANDBOX_APP_DIR") or REPO / "app")  # another copy of app/ (an older one, to show a bug on main)
 sys.path.insert(0, str(HERE / "fakes"))
 
 from media import ensure_videos  # noqa: E402
