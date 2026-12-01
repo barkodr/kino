@@ -225,6 +225,7 @@ CREATE INDEX IF NOT EXISTS signups_email ON signups (email);
 CREATE TABLE IF NOT EXISTS reset_tokens (token_hash TEXT PRIMARY KEY, account_id INTEGER, expires REAL);
 CREATE TABLE IF NOT EXISTS wrapped_cache (profile_id INTEGER, period TEXT, data TEXT, at REAL, PRIMARY KEY (profile_id, period));
 CREATE TABLE IF NOT EXISTS wrapped_shares (code TEXT PRIMARY KEY, profile_id INTEGER, period TEXT, data TEXT, hide_name INTEGER DEFAULT 0, created REAL, views INTEGER DEFAULT 0, revoked INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS health_ignore (id TEXT PRIMARY KEY, name TEXT, at REAL);
 """
 
 
@@ -646,9 +647,45 @@ def guess_uncached(rel):
     if parts and parts[0] in KIND_DIRS:
         parts = parts[1:]
     try:
-        return fix_cut_title(dict(guessit(str(Path(*parts)) if parts else rel)), rel)
+        g = fix_cut_title(dict(guessit(str(Path(*parts)) if parts else rel)), rel)
     except Exception:
         return {"title": Path(rel).stem}
+    return fix_catalogue_prefix(fix_squashed_episode(g, rel))
+
+
+SQUASHED_EP = re.compile(r"([a-z][a-z0-9&']{2,60}?)s(\d{1,2})e(\d{1,3})(?![0-9])", re.I)
+
+
+def fix_squashed_episode(g, rel):
+    """A release name with no spaces or dots at all (eastofedens01e03multi2160pnfweb-dl...) was read as a film called by the whole name, so one
+    episode sat apart from its show. The letters before sNNeNN are the show (with no spaces, scan_fs joins it to the show with the same letters)"""
+    if g.get("type") == "episode":
+        return g
+    stem = Path(rel).stem
+    m = SQUASHED_EP.match(stem)
+    if not m or re.search(r"[\s._]", stem[:m.end()]):
+        return g
+    return {**g, "type": "episode", "title": m.group(1), "season": int(m.group(2)), "episode": int(m.group(3)), "year": None}
+
+
+CAT_PREFIX = re.compile(r"([A-Z]{1,3}\d{1,3})\s+(.+)")
+CAT_KEEP = {"U2", "X2", "K2", "B13", "R2", "C3", "M3"}  # real titles that start like a catalogue number
+
+
+def fix_catalogue_prefix(g):
+    """Some collections put a catalogue number before the title (M1 The Matrix (1999), WS09 Othello (1995)), and the number made the search miss.
+    It is dropped from a film's title when a year follows the name and what is left is a real name (a word of three letters or more)"""
+    title = g.get("title")
+    if g.get("type") != "movie" or not g.get("year") or not isinstance(title, str):
+        return g
+    m = CAT_PREFIX.fullmatch(title.strip())
+    if not m or m.group(1) in CAT_KEEP or not re.search(r"[^\W\d_]{3,}", m.group(2)):
+        return g
+    return {**g, "title": m.group(2)}
+
+
+def squash(name):
+    return re.sub(r"[^a-z0-9]+", "", str(name).lower())
 
 
 EP_MARK = re.compile(r"[\s._-]+(?:S\d{1,3}[\s._-]*E\d{1,3}(?:[\s._-]*E\d{1,3})*|\d{1,2}x\d{2,3})(?![0-9a-z])", re.I)
@@ -696,6 +733,27 @@ def sub_label(video_stem, sub_path):
     rest = rest.strip(" ._-") or sub_path.parent.name
     rest = rest.replace("_", " ").replace(".", " ").strip()
     return LANGS.get(rest.lower(), rest) or "Subtitles"
+
+
+def join_squashed(files, titles):
+    """A show title with no spaces in its name (from a release name like eastofedens01e03...) joins the show whose name has the same letters
+    (East of Eden), so its one episode is not a second show. The title with spaces keeps its id"""
+    named = {}
+    for t in titles.values():
+        if t["kind"] == "series" and " " in str(t["guess_name"]).strip():
+            named.setdefault(squash(t["guess_name"]), t)
+    for tid, t in list(titles.items()):
+        if t["kind"] != "series" or " " in str(t["guess_name"]).strip():
+            continue
+        keep = named.get(squash(t["guess_name"]))
+        if not keep or keep is t:
+            continue
+        for fid in t["files"]:
+            files[fid]["title_id"] = keep["id"]
+        keep["files"] += t["files"]
+        keep["size"] += t["size"]
+        keep["added"] = max(keep["added"], t["added"])
+        del titles[tid]
 
 
 def scan_fs():
@@ -763,6 +821,7 @@ def scan_fs():
         t["files"].append(fid)
         t["added"] = max(t["added"], st.st_mtime)
         t["size"] += st.st_size
+    join_squashed(files, titles)
     for t in titles.values():
         t["files"].sort(key=lambda f: (files[f]["season"] or 0, files[f]["episode"] or 0, files[f]["name"]))
     return files, titles
@@ -9162,11 +9221,62 @@ def ranges(nums):
     return ", ".join(out)
 
 
+def dated_aired(released):
+    """True only for an air date that has passed. No date is not proof an episode is out (addons list future ones without dates)"""
+    return bool(released) and aired(released)
+
+
+def health_gaps(have, videos, whole=False):
+    """The holes in what the Library keeps of one show, see docs/library-health.md.
+    have: season -> set of episode numbers with a file. videos: the show's cached episode list.
+    Counted: (a) an episode missing inside a season with files, when a later episode of that season has a file or its air date has passed,
+    (b) a season with no files that sits between two seasons with files. Seasons before the first or after the last one kept are what gets
+    streamed, they only count with whole=True (the old behaviour). Specials (season 0) never count.
+    Returns [{season, missing: [episodes], of, whole}] where whole means the season has no files at all"""
+    owned = sorted(s for s, eps in have.items() if s and eps)
+    if not owned:
+        return []
+    known = {}
+    for v in videos or []:
+        try:
+            s, e = int(v.get("season")), int(v.get("episode") if v.get("episode") is not None else v.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if s > 0 and e > 0:
+            known.setdefault(s, {})[e] = v.get("released")
+    out = []
+    lo, hi = owned[0], owned[-1]
+    for s in sorted(set(known) | set(range(lo, hi + 1))):
+        eps, got = known.get(s, {}), have.get(s, set())
+        if got:
+            top = max(got)
+            miss = sorted(e for e, rel in eps.items() if e not in got and (e < top or dated_aired(rel)))
+            if miss:
+                out.append({"season": s, "missing": miss, "of": len(set(eps) | got), "whole": False})
+            continue
+        if not (lo < s < hi or whole):
+            continue
+        if lo < s < hi:
+            # Between two seasons that have files, so it has aired. Episodes with a future date still do not count
+            miss = sorted(e for e, rel in eps.items() if not rel or aired(rel))
+        else:
+            miss = sorted(e for e, rel in eps.items() if dated_aired(rel))
+        if miss or (lo < s < hi):
+            out.append({"season": s, "missing": miss, "of": len(eps), "whole": True})
+    return out
+
+
+def health_ignored():
+    return {r["id"]: r for r in db().q("SELECT id, name, at FROM health_ignore ORDER BY at DESC")}
+
+
 @app.get("/api/admin/library-health")
-async def library_health(admin=Depends(require_admin)):
-    """What is worth a look in the library: titles Kino could not match, shows that are missing seasons or episodes that have aired (checked against what
-    the metadata says exists), and two library titles that turned out to be the same show. Only reads what is cached, it never asks the internet"""
+async def library_health(whole: int = 0, admin=Depends(require_admin)):
+    """What is worth a look in the files the Library keeps: holes in shows (docs/library-health.md has the rules), titles Kino could not match,
+    and two library titles that turned out to be the same show. Streaming is not part of it. Only reads what is cached, it never asks the internet"""
     unmatched, gaps, same, pending, checked = [], [], {}, 0, 0
+    ignored = health_ignored()
+    hidden = []
     for t in list(LIB["titles"].values()):
         files = [LIB["files"][f] for f in t["files"] if f in LIB["files"]]
         m, _ = cached_meta(t["key"])
@@ -9175,29 +9285,57 @@ async def library_health(admin=Depends(require_admin)):
             pending += 1  # not looked up yet, the background job gets to it
             continue
         if not m.get("id"):
-            unmatched.append({"id": t["id"], "name": t["guess_name"], "year": t.get("year"), "kind": t["kind"], "files": len(files), "example": files[0]["name"] if files else ""})
+            unmatched.append({"id": t["id"], "name": t["guess_name"], "year": t.get("year"), "kind": t["kind"], "files": len(files),
+                              "example": files[0]["name"] if files else ""})
             continue
-        same.setdefault(m["id"], []).append({"id": t["id"], "name": t["guess_name"], "matched": m.get("name"), "files": len(files)})
+        same.setdefault(m["id"], []).append({"id": t["id"], "name": t["guess_name"], "kind": t["kind"], "matched": m.get("name"), "files": len(files),
+                                             "example": files[0]["name"] if files else ""})
         if t["kind"] != "series":
             continue
         have = {}
         for f in files:
             if f.get("season") is not None and f.get("episode") is not None:
-                have.setdefault(int(f["season"]), set()).add(int(f["episode"]))
-        want = {}
-        for v in m.get("videos") or []:
-            if v.get("season") and v.get("episode") and aired(v.get("released")):
-                want.setdefault(int(v["season"]), set()).add(int(v["episode"]))
-        seasons = []
-        for sn in sorted(want):
-            miss = want[sn] - have.get(sn, set())
-            if miss:
-                seasons.append({"season": sn, "have": len(want[sn]) - len(miss), "of": len(want[sn]), "missing": ranges(miss) if have.get(sn) else "all"})
-        if seasons:
-            gaps.append({"id": t["id"], "name": m.get("name") or t["guess_name"], "seasons": seasons})
-    return {"checked": checked, "pending": pending, "unmatched": sorted(unmatched, key=lambda x: x["name"].lower()),
-            "series_gaps": sorted(gaps, key=lambda x: x["name"].lower()),
-            "same_show": [{"matched": v[0]["matched"], "titles": v} for v in same.values() if len(v) > 1]}
+                try:
+                    have.setdefault(int(f["season"]), set()).add(int(f["episode"]))
+                except (TypeError, ValueError):
+                    continue
+        seasons = health_gaps(have, m.get("videos"), whole=bool(whole))
+        if not seasons:
+            continue
+        row = {"id": t["id"], "show": m["id"], "name": m.get("name") or t["guess_name"], "missing": sum(len(x["missing"]) for x in seasons),
+               "kept": sorted(s for s in have if s), "seasons": [{**x, "ranges": ranges(x["missing"])} for x in seasons]}
+        (hidden if m["id"] in ignored else gaps).append(row)
+    gaps.sort(key=lambda x: (-x["missing"], x["name"].lower()))
+    pairs = []
+    for v in same.values():
+        if len(v) < 2:
+            continue
+        kinds = {x["kind"] for x in v}
+        pairs.append({"matched": v[0]["matched"], "titles": sorted(v, key=lambda x: -x["files"]),
+                      "why": "kind" if len(kinds) > 1 else "name"})
+    return {"checked": checked, "pending": pending, "whole": bool(whole),
+            "unmatched": sorted(unmatched, key=lambda x: x["name"].lower()),
+            "series_gaps": gaps, "same_show": pairs,
+            "ignored": [{"show": k, "name": r["name"], "at": r["at"], "missing": next((h["missing"] for h in hidden if h["show"] == k), 0)}
+                        for k, r in ignored.items()]}
+
+
+@app.post("/api/admin/library-health/ignore")
+async def library_health_ignore(request: Request, admin=Depends(require_admin)):
+    """A show the Missing Episodes list leaves out from now on (only kept partly on purpose). Undo with the DELETE below"""
+    b = await json_obj(request)
+    sid = str(b.get("show") or "")
+    if not re.fullmatch(r"[A-Za-z0-9:_.-]{2,120}", sid):
+        raise HTTPException(400, "Pick a show from the list")
+    name = re.sub(r"[\x00-\x1f]", "", str(b.get("name") or sid))[:120]
+    db().q("INSERT OR REPLACE INTO health_ignore VALUES (?,?,?)", (sid, name, time.time()))
+    return {"ok": True}
+
+
+@app.delete("/api/admin/library-health/ignore/{sid}")
+async def library_health_unignore(sid: str, admin=Depends(require_admin)):
+    db().q("DELETE FROM health_ignore WHERE id = ?", (sid,))
+    return {"ok": True}
 
 
 # ---- admin: ip allow list

@@ -2346,6 +2346,7 @@
       document.addEventListener("click", off);
       document.addEventListener("keydown", esc2);
       $("#fixMatch").onclick = () => fixMatch(t);
+      if (OPEN_FIX === t.id) { OPEN_FIX = null; fixMatch(t); }  // Fix Match pressed on the Library Health page
       $("#rescanT").onclick = async () => { await api("/api/admin/rescan", {}); toast("Rescanning the library"); };
       $("#delTitle").onclick = async () => {
         if (!(await confirmSheet(`Delete ${t.name}?`, `All ${t.files.length} file${t.files.length === 1 ? "" : "s"} (${bytes(t.size)}) are removed from the Storage Box for everyone. The sync won't download them again.`, "Delete"))) return;
@@ -2897,7 +2898,7 @@
       if (last) html += "</div>";
       return html;
     };
-    app.innerHTML = topbar("history") + `<main class="page narrow history">
+    app.innerHTML = topbar("history") + `<main class="page admin-page history">
       <h1 class="large-title">History</h1>
       <p class="secondary set-hint">Everything ${esc(ME.profile.name)} has watched. Removing something also clears its progress.</p>
       <div id="histBody">${items.length ? draw() : `<div class="empty"><h2>Nothing watched yet</h2><p>Films and episodes show up here once you start them.</p></div>`}</div>
@@ -3532,12 +3533,14 @@
     ME.profile = me.profile; ME.admin = me.admin; ME.ip = me.ip;
     const p = ME.profile, pr = p.prefs;
     const sel = (id, opts, val) => `<select class="plain" id="${id}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === val ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+    // A Playback card: its title, one plain line about it, and a spot that says Saved when one of its settings changes. The card is closed by the caller
+    const pbCard = (id, title, about) => `<section class="card set-card pb-card" data-tab="playback" id="${id}"><div class="set-card-head"><h2 class="set-title">${title}</h2><span class="secondary pb-saved" aria-live="polite"></span></div><p class="secondary set-hint">${about}</p>`;
     const toggle = (id, on, label, hint) => `<label class="set-row"><span><b>${label}</b>${hint ? `<span class="secondary">${hint}</span>` : ""}</span><input type="checkbox" class="switch" id="${id}" ${on ? "checked" : ""}></label>`;
 
     const SET_TABS = [["you", "You"], ["playback", "Playback"], ["access", "Access"], ...(isAdmin() ? [["addons", "Live TV & Addons"]] : [])];
     let curTab = "you";
     try { const v = localStorage.getItem("kino-settings-tab"); if (SET_TABS.some((t) => t[0] === v)) curTab = v; } catch (_) {}
-    app.innerHTML = topbar("settings") + `<main class="page narrow settings" data-active="${curTab}">
+    app.innerHTML = topbar("settings") + `<main class="page admin-page settings" data-active="${curTab}">
       <h1 class="large-title">Settings</h1>
       <nav class="admin-tabs" role="tablist" aria-label="Settings">${SET_TABS.map(([k, l]) => `<button role="tab" data-stab="${k}" aria-selected="${k === curTab}">${l}</button>`).join("")}</nav>
       <section class="card set-card" data-tab="you">
@@ -3566,25 +3569,33 @@
           <a class="btn secondary small" href="/app" download>${ic("download")} Download</a></div>
         <div class="set-row"><span><b>Fire TV</b><span class="secondary">Install the free Downloader app, then type <b class="mono">${esc(location.host)}/app</b> into it</span></span></div>
       </section>
-      <section class="card set-card" data-tab="playback">
-        <h2 class="set-title">Playback</h2>
+      ${pbCard("pbAudio", "Audio and Subtitles", "Which language plays and how subtitles look. Kino picks them by itself when a video has them.")}
         <div class="set-row"><span><b>Audio Language</b><span class="secondary">Picked automatically when a film has more than one</span></span>${sel("pAudioL", [["", "Original"], ...LANG_OPTS.map((l) => [l, l])], pr.audio_lang)}</div>
         <div class="set-row"><span><b>Subtitles</b><span class="secondary">Turned on automatically when the language is there</span></span>${sel("pSubL", [["", "Off"], ...LANG_OPTS.map((l) => [l, l])], pr.sub_lang)}</div>
         <div class="set-row"><span><b>Subtitle Size</b></span>${sel("pSubS", [["s", "Small"], ["m", "Medium"], ["l", "Large"], ["xl", "Extra Large"]], pr.sub_size)}</div>
         <div class="set-row"><span><b>Subtitle Colour</b></span>${sel("pSubC", [["white", "White"], ["yellow", "Yellow"], ["cyan", "Cyan"], ["green", "Green"]], pr.sub_color || "white")}</div>
         <div class="set-row"><span><b>Subtitle Background</b><span class="secondary">A box behind the words makes them easiest to read</span></span>${sel("pSubB", [["box", "Box"], ["shadow", "Shadow only"], ["none", "None"]], pr.sub_bg || "box")}</div>
+      </section>
+      ${pbCard("pbNext", "Next Episode and Intros", "What happens when an episode ends, and when nobody has touched anything for a while.")}
         ${toggle("pAuto", pr.autoplay, "Autoplay Next Episode", "Starts the next episode after a short countdown")}
         ${toggle("pSkip", pr.skip_intro, "Skip Intros Automatically", "Only works where Kino knows the intro")}
         <div class="set-row"><span><b>Are You Still Watching?</b><span class="secondary">Pauses and asks after this long with nobody touching anything</span></span>${sel("pStillAfter", [["0", "Never"], ["30", "30 Minutes"], ["60", "1 Hour"], ["90", "1.5 Hours"], ["120", "2 Hours"], ["180", "3 Hours"], ["240", "4 Hours"]], String(pr.still_watching || 0))}</div>
-        ${toggle("pLiveEng", pr.live_english !== false, "English Channels Only", "Hides channels in other languages, like the Polish, Czech or Hindi ones that sit in a UK playlist. Channels with no known language still show")}
-        ${toggle("pLiveAll", pr.live_all_countries, "Show All Countries in Live TV", "Live TV only lists the UK, US, France and Germany. Turn this on to see channels from every other country too")}
+      </section>
+      ${pbCard("pbSources", "Sources and Loading", "How Kino starts a video and what it does when a copy doesn't work.")}
         ${toggle("pFake", pr.auto_next_source, "Switch Sources Automatically", "When a copy turns out to be a 30 second placeholder (TorBox sends one when a download didn't really finish) or keeps buffering, the next source plays by itself instead of asking")}
+        ${toggle("pLoadStats", pr.load_stats !== false, "Loading Details", "Shows what Kino is doing while a video starts, like the speed and audio track")}
+      </section>
+      ${pbCard("pbBrowse", "Previews and Artwork", "Trailers and pictures while you look around, before anything plays.")}
         ${toggle("pPrev", pr.previews !== false, "Autoplay Previews", "Plays a trailer when you hover over a film or show, and in the background of its page. Only on computers, and it uses data")}
         ${toggle("pPrevSnd", pr.preview_sound !== false, "Sound on Previews", "Trailers that play on their own start with the sound on (your browser only allows it once you've clicked something on the page). Turn off to start them muted")}
-        ${toggle("pLoadStats", pr.load_stats !== false, "Loading Details", "Shows what Kino is doing while a video starts, like the speed and audio track")}
         ${toggle("pBlur", pr.blur_watched, "Blur Watched", "Blurs the artwork of films and episodes you've already watched")}
+      </section>
+      ${pbCard("pbLive", "Live TV", "Which channels the Live TV page lists.")}
+        ${toggle("pLiveEng", pr.live_english !== false, "English Channels Only", "Hides channels in other languages, like the Polish, Czech or Hindi ones that sit in a UK playlist. Channels with no known language still show")}
+        ${toggle("pLiveAll", pr.live_all_countries, "Show All Countries in Live TV", "Live TV only lists the UK, US, France and Germany. Turn this on to see channels from every other country too")}
+      </section>
+      ${pbCard("pbShare", "Sharing", "What addons get to know about this profile.")}
         ${toggle("pShare", pr.share_events, "Share Watch Activity with Addons", "Lets tracking addons like Trakt see what this profile watches")}
-        <div class="actions end"><span class="secondary" id="prefSaved"></span></div>
       </section>
       ${isAdmin() ? `<div id="adminSettings"><div class="card skel" data-tab="access" style="height:160px"></div></div>` : `
       <section class="card set-card" data-tab="access"><h2 class="set-title">Admin</h2><div class="set-row"><span><b>Admin Tools</b><span class="secondary">Profiles, allowed networks, addons, sync and server</span></span><button class="btn secondary small" id="setAdminIn">${ic("lock")} Sign In</button></div></section>`}
@@ -3622,13 +3633,13 @@
     };
     const snd = $("#setSound"); if (snd) snd.onchange = () => { if (window.KinoSound) { KinoSound.set(snd.checked); if (snd.checked) KinoSound.play("on"); } };
     drawInterests();
-    const saveP = async () => {
+    const saveP = async (ev) => {
       const prefs = { audio_lang: $("#pAudioL").value, sub_lang: $("#pSubL").value, sub_size: $("#pSubS").value, sub_color: $("#pSubC").value, sub_bg: $("#pSubB").value, autoplay: $("#pAuto").checked, skip_intro: $("#pSkip").checked, share_events: $("#pShare").checked, blur_watched: $("#pBlur").checked, still_watching: Number($("#pStillAfter").value), load_stats: $("#pLoadStats").checked, previews: $("#pPrev").checked, preview_sound: $("#pPrevSnd").checked, auto_next_source: $("#pFake").checked, live_all_countries: $("#pLiveAll").checked, live_english: $("#pLiveEng").checked };
       const r = await api("/api/profile", { prefs }, "PUT");
       ME.profile = r.profile;
       applyPrefs();
-      $("#prefSaved").textContent = "Saved";
-      setTimeout(() => $("#prefSaved") && ($("#prefSaved").textContent = ""), 1800);
+      const said = ev && ev.target && ev.target.closest(".pb-card") ? $(".pb-saved", ev.target.closest(".pb-card")) : null;
+      if (said) { said.textContent = "Saved"; clearTimeout(said._t); said._t = setTimeout(() => { said.textContent = ""; }, 1800); }
     };
     ["pAudioL", "pSubL", "pSubS", "pSubC", "pSubB", "pAuto", "pSkip", "pBlur", "pShare", "pStillAfter", "pLoadStats", "pFake", "pPrev", "pPrevSnd", "pLiveEng", "pLiveAll"].forEach((id) => $("#" + id).addEventListener("change", saveP));
     const si = $("#setAdminIn"); if (si) si.onclick = () => adminLogin(() => route());
@@ -4141,7 +4152,7 @@
   }
 
   async function pageSync() {
-    app.innerHTML = topbar("sync") + `<main class="page"><h1 class="large-title">Sync</h1><div id="syncBody"><div class="card skel" style="height:220px"></div></div>
+    app.innerHTML = topbar("sync") + `<main class="page admin-page"><h1 class="large-title">Sync</h1><div id="syncBody"><div class="card skel" style="height:220px"></div></div>
       <section class="card set-card" id="mediaCard" style="margin-top:18px"><div class="skel" style="height:80px"></div></section></main>`;
     wireTopbar();
     startPoll(drawSync, 2000);
@@ -4264,28 +4275,83 @@
   // What is worth a look in the library: shows with missing seasons or episodes, titles that were not matched, and two titles that are the same show
   async function pageHealth() {
     const n = ROUTE_N;
-    app.innerHTML = topbar("health") + `<main class="page narrow"><h1 class="large-title">Library Health</h1><div id="hBody"><div class="card skel" style="height:220px"></div></div></main>`;
+    app.innerHTML = topbar("health") + `<main class="page admin-page"><h1 class="large-title">Library Health</h1><div id="hBody"><div class="card skel" style="height:220px"></div></div></main>`;
     wireTopbar();
-    const r = await api("/api/admin/library-health");
-    if (n !== ROUTE_N) return;
-    const link = (id, name) => `<a class="plain-link" href="#/title/${esc(id)}">${esc(name)}</a>`;
-    const nothing = !r.unmatched.length && !r.series_gaps.length && !r.same_show.length;
-    $("#hBody").innerHTML = `<p class="secondary set-hint">Looked at ${r.checked} title${r.checked === 1 ? "" : "s"}${r.pending ? `, ${r.pending} not looked up yet (it happens in the background, check again in a few minutes)` : ""}. This only compares your files with what Kino already knows, it never asks the internet.</p>
-      ${nothing ? `<section class="card set-card"><h2 class="set-title">All good</h2><p class="secondary">Every title is matched, no show is missing episodes that have aired, and nothing is listed twice.</p></section>` : ""}
-      ${r.series_gaps.length ? `<section class="card set-card"><h2 class="set-title">Missing Episodes</h2><p class="secondary set-hint">Episodes that have aired but have no file in your library.</p>
-        <div class="list">${r.series_gaps.map((g) => { const part = g.seasons.filter((x) => x.have), none = g.seasons.filter((x) => !x.have);
-          return `<div class="li"><span class="grow" style="display:block;white-space:normal;overflow:visible;overflow-wrap:anywhere"><b>${link(g.id, g.name)}</b><br>${part.map((x) => `<span class="secondary">Season ${x.season}: ${x.have} of ${x.of}, missing episode${x.missing.includes(",") || x.missing.includes("-") ? "s" : ""} ${esc(x.missing)}</span>`).join("<br>")}${part.length && none.length ? "<br>" : ""}${none.length ? `<span class="secondary">No files for season${none.length === 1 ? "" : "s"} ${none.map((x) => x.season).join(", ")}</span>` : ""}</span></div>`; }).join("")}</div></section>` : ""}
-      ${r.unmatched.length ? `<section class="card set-card"><h2 class="set-title">Not Matched</h2><p class="secondary set-hint">Kino couldn't find these, so they show with the name from the file. Open one and use Fix Match, or rename the file so it has the full title and the year.</p>
-        <div class="list">${r.unmatched.map((u) => `<div class="li"><span class="grow" style="display:block;white-space:normal;overflow:visible;overflow-wrap:anywhere"><b>${link(u.id, u.name + (u.year ? ` (${u.year})` : ""))}</b><br><span class="secondary mono">${esc(u.example)}</span></span><span class="r">${u.files} file${u.files === 1 ? "" : "s"}</span></div>`).join("")}</div></section>` : ""}
-      ${r.same_show.length ? `<section class="card set-card"><h2 class="set-title">Same Show Twice</h2><p class="secondary set-hint">These library titles were matched to the same show, so something is probably named differently between them.</p>
-        <div class="list">${r.same_show.map((g) => `<div class="li"><span class="grow" style="display:block;white-space:normal;overflow:visible;overflow-wrap:anywhere"><b>${esc(g.matched || "")}</b><br>${g.titles.map((t) => `${link(t.id, t.name)} <span class="secondary">${t.files} file${t.files === 1 ? "" : "s"}</span>`).join("<br>")}</span></div>`).join("")}</div></section>` : ""}`;
+    let whole = false;
+    try { whole = localStorage.getItem("kino-health-whole") === "1"; } catch (_) {}
+    const plural = (k, one, many) => `${k} ${k === 1 ? one : many || one + "s"}`;
+    const ext = (name) => ((/\.[a-z0-9]{2,4}$/i.exec(name || "") || [".mkv"])[0]);
+    const seasonLine = (x) => x.whole
+      ? `Season ${x.season}: no files${x.of ? ` (${plural(x.missing.length, "episode")} aired)` : ""}`
+      : `Season ${x.season}: ${plural(x.missing.length, "episode")} missing (${esc(x.ranges)})`;
+    const gapSummary = (g) => {
+      const inside = g.seasons.filter((x) => !x.whole), gapS = g.seasons.filter((x) => x.whole);
+      // seasons 1 to 13 and 15 to 30: runs of three or more are written as a range
+      const list = (xs) => {
+        const n = xs.map((x) => x.season), runs = [];
+        n.forEach((s) => { const r = runs[runs.length - 1]; if (r && s === r[1] + 1) r[1] = s; else runs.push([s, s]); });
+        const parts = runs.flatMap(([a, b]) => b - a >= 2 ? [`${a} to ${b}`] : a === b ? [String(a)] : [String(a), String(b)]);
+        return (n.length === 1 ? "season " : "seasons ") + (parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
+      };
+      const parts = [`${plural(g.missing, "episode")} missing`];
+      if (inside.length) parts[0] += ` in ${list(inside)}`;
+      if (gapS.length) parts.push(`no files for ${list(gapS)}`);
+      return parts.join(", ");
+    };
+    const draw = async () => {
+      const r = await api("/api/admin/library-health" + (whole ? "?whole=1" : ""));
+      if (n !== ROUTE_N) return;
+      const box = $("#hBody");
+      if (!box) return;
+      const link = (id, name) => `<a class="plain-link" href="#/title/${esc(id)}">${esc(name)}</a>`;
+      const nothing = !r.unmatched.length && !r.series_gaps.length && !r.same_show.length;
+      const fixBtn = (id) => `<button class="btn secondary small" data-hfix="${esc(id)}">Fix Match</button>`;
+      box.innerHTML = `<div class="hl-intro"><p class="secondary hl-prose">This page is only about files you keep. Everything else is streamed when you press Play.</p>
+        <p class="secondary hl-prose">Looked at ${plural(r.checked, "title")} in your Library${r.pending ? `, ${r.pending} not looked up yet (that happens in the background, check again in a few minutes)` : ""}. It only reads what Kino already knows and never asks the internet.</p></div>
+        ${nothing ? `<section class="card set-card"><h2 class="set-title">All Good</h2><p class="secondary hl-prose">Every file is matched, no show you keep has a hole in it, and nothing is listed twice.</p></section>` : ""}
+        <section class="card set-card hl-card" id="hlMissing"><div class="set-card-head"><h2 class="set-title">Missing Episodes (${plural(r.series_gaps.length, "show")})</h2></div>
+          <p class="secondary set-hint hl-prose">Episodes missing inside a season you keep, and seasons missing between two seasons you keep. Seasons before or after the ones you keep are not listed, and nothing counts before it has aired.</p>
+          <label class="set-row"><span><b>Show Whole Missing Seasons</b><span class="secondary">Also list every aired season with no files, before or after the ones you keep</span></span><input type="checkbox" class="switch" id="hlWhole" ${whole ? "checked" : ""}></label>
+          ${r.series_gaps.length ? `<div class="list hl-list">${r.series_gaps.map((g) => `<div class="li hl-row">
+            <details class="hl-det grow"><summary><span class="hl-name">${esc(g.name)}</span><span class="secondary hl-sum">${esc(gapSummary(g))}</span></summary>
+              <div class="hl-more">${g.seasons.map((x) => `<div class="secondary">${seasonLine(x)}</div>`).join("")}
+                <div class="secondary hl-kept">You keep season${g.kept.length === 1 ? "" : "s"} ${g.kept.join(", ")}. ${link(g.id, "Open the show")}</div></div></details>
+            <button class="btn secondary small" data-hignore="${esc(g.show)}" data-hname="${esc(g.name)}">Ignore</button></div>`).join("")}</div>`
+            : `<p class="secondary hl-prose">No holes in the shows you keep.</p>`}
+        </section>
+        ${r.ignored.length ? `<section class="card set-card hl-card" id="hlIgnored"><h2 class="set-title">Ignored (${plural(r.ignored.length, "show")})</h2>
+          <p class="secondary set-hint hl-prose">Shows you keep only partly on purpose. Missing Episodes leaves them out.</p>
+          <div class="list">${r.ignored.map((x) => `<div class="li"><span class="grow">${esc(x.name)}${x.missing ? ` <span class="secondary">${plural(x.missing, "episode")} missing</span>` : ""}</span><button class="btn secondary small" data-hundo="${esc(x.show)}">Undo</button></div>`).join("")}</div></section>` : ""}
+        ${r.unmatched.length ? `<section class="card set-card hl-card"><h2 class="set-title">Not Matched (${plural(r.unmatched.length, "title")})</h2>
+          <p class="secondary set-hint hl-prose">Files in your Library that Kino couldn't name, so they show with the name from the file. Streamed titles are never listed here. Use Fix Match to pick the right title, or rename the file like the hint and Kino finds it on the next scan.</p>
+          <div class="list">${r.unmatched.map((u) => `<div class="li hl-row"><span class="grow hl-text"><b>${link(u.id, u.name + (u.year ? ` (${u.year})` : ""))}</b>
+            <span class="secondary mono hl-file">${esc(u.example)}${u.files > 1 ? ` and ${plural(u.files - 1, "more file")}` : ""}</span>
+            <span class="secondary hl-hint">Rename hint: <span class="mono">${esc(u.kind === "series" ? `Show Name S01E01${ext(u.example)}` : `Full Title (Year)${ext(u.example)}`)}</span></span></span>
+            ${fixBtn(u.id)}</div>`).join("")}</div></section>` : ""}
+        ${r.same_show.length ? `<section class="card set-card hl-card"><h2 class="set-title">Same Show Twice (${plural(r.same_show.length, "title")})</h2>
+          <p class="secondary set-hint hl-prose">Two Library titles were matched to the same show or film but are kept apart, so its files are split.</p>
+          <div class="list">${r.same_show.map((g) => `<div class="li hl-row"><span class="grow hl-text"><b>${esc(g.matched || "")}</b>
+            ${g.titles.map((t) => `<span class="secondary">${link(t.id, t.name)}: ${plural(t.files, "file")}, read as ${t.kind === "series" ? "a show" : "a film"}${t.files === 1 && t.example ? ` <span class="mono hl-file">${esc(t.example)}</span>` : ""}</span>`).join("")}
+            <span class="secondary hl-hint">${g.why === "kind" ? "One part was read as a film because Kino couldn't read a season and episode in its file name. Use Fix Match and tick This is one episode of a show, or rename it like Show Name S01E03." : "Both have the same match but different names. Rename the files so the show's name is the same in all of them, and they join on the next scan."}</span></span>
+            ${fixBtn(g.titles[g.titles.length - 1].id)}</div>`).join("")}</div></section>` : ""}`;
+      const wh = $("#hlWhole");
+      if (wh) wh.onchange = () => { whole = wh.checked; try { localStorage.setItem("kino-health-whole", whole ? "1" : "0"); } catch (_) {} draw(); };
+      $$("[data-hignore]", box).forEach((b) => (b.onclick = async () => {
+        try { await api("/api/admin/library-health/ignore", { show: b.dataset.hignore, name: b.dataset.hname }); toast(`${b.dataset.hname} is ignored`); draw(); } catch (e) { toast(e.message, 4000); }
+      }));
+      $$("[data-hundo]", box).forEach((b) => (b.onclick = async () => {
+        try { await api(`/api/admin/library-health/ignore/${encodeURIComponent(b.dataset.hundo)}`, undefined, "DELETE"); draw(); } catch (e) { toast(e.message, 4000); }
+      }));
+      $$("[data-hfix]", box).forEach((b) => (b.onclick = () => { OPEN_FIX = b.dataset.hfix; location.hash = "#/title/" + b.dataset.hfix; }));
+    };
+    await draw();
   }
 
   // ---- activity: who is on Kino and what they are watching (admin)
   async function pageActivity() {
     const n = ROUTE_N;
     let days = 7;
-    app.innerHTML = topbar("activity") + `<main class="page narrow"><h1 class="large-title">Activity</h1><div id="acBody"><div class="card skel" style="height:220px"></div></div></main>`;
+    app.innerHTML = topbar("activity") + `<main class="page admin-page"><h1 class="large-title">Activity</h1><div id="acBody"><div class="card skel" style="height:220px"></div></div></main>`;
     wireTopbar();
     const draw = async () => {
       const r = await api("/api/admin/activity?days=" + days);
@@ -4335,7 +4401,7 @@
   setTimeout(alertsRefresh, 5000);
   async function pageAlerts() {
     const n = ROUTE_N;
-    app.innerHTML = topbar("alerts") + `<main class="page narrow"><h1 class="large-title">Alerts</h1><div id="alBody"><div class="card skel" style="height:160px"></div></div></main>`;
+    app.innerHTML = topbar("alerts") + `<main class="page admin-page"><h1 class="large-title">Alerts</h1><div id="alBody"><div class="card skel" style="height:160px"></div></div></main>`;
     wireTopbar();
     const r = await api("/api/alerts");
     if (n !== ROUTE_N) return;
@@ -4356,7 +4422,7 @@
   }
 
   async function pageServer() {
-    app.innerHTML = topbar("server") + `<main class="page"><h1 class="large-title">Server</h1><div id="srvBody"><div class="card skel" style="height:220px"></div></div>
+    app.innerHTML = topbar("server") + `<main class="page admin-page"><h1 class="large-title">Server</h1><div id="srvBody"><div class="card skel" style="height:220px"></div></div>
       <div id="stress"></div><div id="srvErrors"></div><div id="playLog"></div><div id="backups"></div><div id="appLog"></div><div id="storageReview"></div></main>`;
     wireTopbar();
     startPoll(drawServer, 3000);
@@ -6906,6 +6972,7 @@
   // Which sidebar item a page belongs to
   const sideFor = (page) => ({ title: "", discover: "", person: "search" })[page] ?? (page || "home");
   let LAST_PAGE = null, ROUTE_N = 0, ENTER_T = null, AUTO_FOCUS = null;
+  let OPEN_FIX = null;  // a title id whose Fix Match opens as soon as its page is drawn (the Fix Match buttons on Library Health)
 
   // Apple style placeholders that show the shape of the page while it loads
   function skeleton(page) {
@@ -6913,7 +6980,7 @@
     const row = (cls, n) => `<section class="shelf"><div class="sk sk-line" style="width:180px"></div><div class="row posters">${tiles(n, cls)}</div></section>`;
     if (page === "home" || !page) return `<div class="sk sk-hero"></div><main class="page under-hero">${row("sk-wide", 4)}${row("sk-poster", 7)}</main>`;
     if (page === "title" || page === "discover") return `<div class="sk sk-hero short"></div><main class="page under-hero">${row("sk-wide", 4)}</main>`;
-    if (page === "settings" || page === "history" || page === "alerts" || page === "sync" || page === "health" || page === "activity" || page === "server" || page === "admin") return `<main class="page narrow"><div class="sk sk-title"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></main>`;
+    if (page === "settings" || page === "history" || page === "alerts" || page === "sync" || page === "health" || page === "activity" || page === "server" || page === "admin") return `<main class="page admin-page"><div class="sk sk-title"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></main>`;
     if (page === "search") return `<main class="page"><div class="sk sk-search"></div><div class="sk sk-line" style="width:200px;margin-top:32px"></div><div class="grid">${tiles(12)}</div></main>`;
     return `<main class="page"><div class="sk sk-title"></div><div class="grid">${tiles(14)}</div></main>`;
   }
