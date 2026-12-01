@@ -37,6 +37,8 @@ jobs:
 
       - name: App starts and answers
         run: |
+          # The runner's package list goes stale (404s on old versions), so it is refreshed first
+          sudo apt-get update -qq >/dev/null
           sudo apt-get install -y -qq ffmpeg >/dev/null
           python3 -m venv /tmp/venv
           /tmp/venv/bin/pip install -q -r app/requirements.txt
@@ -71,6 +73,11 @@ jobs:
           curl -fs -b /tmp/cj http://127.0.0.1:8282/api/search/start | grep -q '"explore"'
           # A request from an address thats not on the allow list gets blocked
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Real-IP: 203.0.113.9' -b /tmp/cj http://127.0.0.1:8282/api/home)" = 403
+
+      - name: Sign in, device and profile tests
+        run: |
+          /tmp/venv/bin/pip install -q pytest
+          /tmp/venv/bin/python -m pytest -q tests/test_auth.py
 
       - name: Sync helper scripts
         run: |
