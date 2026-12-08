@@ -3990,11 +3990,9 @@ async def home(request: Request, p=Depends(current_profile)):
     personal += int_rows[:1] + ([because] if because else []) + explore[:1] + int_rows[1:2] + explore[1:] + int_rows[2:]
 
     general = []
+    await season_ready()
     general += season_shelf(summ, p.get("kids"))
-    # Movies and TV Shows are the same lists as there own pages (filled in below), so loading more carries on without repeats
-    general.append({"id": "movies", "title": "Movies", "style": "poster", "items": [], "more": "#/movies"})
-    general.append({"id": "shows", "title": "TV Shows", "style": "poster", "items": [], "more": "#/shows"})
-    # The family's favourites sit under the Movies and TV Shows rows
+    # The family's favourites come after the season row and the personal rows (Movies and TV Shows have there own pages, no row for them)
     fam = family_liked(p, summ)
     if fam:
         general.append({"id": "family", "title": "Loved by the Family", "style": "poster", "items": fam})
@@ -4024,22 +4022,19 @@ async def home(request: Request, p=Depends(current_profile)):
         general.append({"id": "new-to-you", "title": "Not Watched Yet", "style": "poster", "items": unwatched})
     general.sort(key=home_rank)  # stable, rows of one kind keep their own order
     for sh in general:
-        if sh["id"] in HOME_STICK:
-            sh["stick"] = True  # no personal row goes between it and the row above (Movies and TV Shows right under Critically Acclaimed)
+        if sh["id"].startswith("season-"):
+            sh["lead"] = True  # the season goes first, ahead of the personal rows (taste.plan_home)
     shelves += personal + general
     if mine:
         shelves.append({"id": "mylist", "title": "My List", "style": "poster", "items": mine, "mix": "own"})
 
-    for sh in shelves:
-        if sh["id"] in ("movies", "shows"):
-            sh["items"] = (await browse_list(p, "movie" if sh["id"] == "movies" else "series", 0, SHELF_FIRST))["items"]
     # No film or show without a banner in anything made from the catalogs (see keep_banners). Asked about all at once, before the rows are
     # cut to their first batch so they stay full
     own = {"fresh", "continue", "mylist", "family"}
     await banner_check([t.get("background") for sh in shelves if sh["id"] not in own for t in sh["items"] if banner_item(t)]
                        + [t.get("background") for t in hero if banner_item(t)])
     for sh in shelves:
-        if sh["id"] not in own and sh["id"] not in ("movies", "shows"):
+        if sh["id"] not in own:
             sh["items"] = await keep_banners(sh["items"], 0)
     hero = await keep_banners(hero, 0)
     # The hero is the biggest picture on Home: only titles whose banner was checked and is there. One that couldnt be told (the picture host
@@ -4067,7 +4062,7 @@ async def home(request: Request, p=Depends(current_profile)):
         if sh["style"] not in ("poster", "wide") or sh["id"] == "continue":
             continue
         full[sh["id"]] = sh["items"]
-        more = len(sh["items"]) > SHELF_FIRST or sh["id"] in ("movies", "shows") or sh["id"].startswith("addon-") or sh["id"].startswith("g-") or (sh["id"] in UK_ROWS and uk_more_left(sh["id"]))
+        more = len(sh["items"]) > SHELF_FIRST or sh["id"].startswith("addon-") or sh["id"].startswith("g-") or (sh["id"] in UK_ROWS and uk_more_left(sh["id"]))
         sh["items"] = sh["items"][:SHELF_FIRST]
         sh["next"] = len(sh["items"]) if more else None
         if sh["id"].startswith("addon-") and sh["items"]:
@@ -4124,10 +4119,9 @@ async def home_mine(p=Depends(current_profile)):
 
 # The order of Home's rows, top to bottom, in one place. New Episodes and Continue Watching are always on top and My List is always last.
 # The general rows (the same for everybody) follow this list, a * matches every row whose id starts with what is before it. The personal
-# rows (Top Picks, Because You Like, Because You Watched, You Might Also Like, New in) are not in it: taste.plan_home spreads them between
-# the general rows (the Home mix, docs/interests.md), never between a row in HOME_STICK and the row above it. Rows with nothing in them are left out
-HOME_ORDER = ["fresh", "continue", "season-*", "family", "recent", "acclaimed", "movies", "shows", "uk-*", "addon-*", "g-*", "new-to-you", "mylist"]
-HOME_STICK = {"movies", "shows"}
+# rows (Top Picks, Because You Like, Because You Watched, You Might Also Like, New in) are not in it: taste.plan_home puts them together in one
+# block after the season row (the Home mix, docs/interests.md). Rows with nothing in them are left out
+HOME_ORDER = ["fresh", "continue", "season-*", "family", "recent", "acclaimed", "uk-*", "addon-*", "g-*", "new-to-you", "mylist"]
 
 
 def home_rank(sh):
@@ -4209,9 +4203,6 @@ async def shelf_more(id: str, skip: int = 0, p=Depends(current_profile)):
             if len(items) >= 12:
                 break
         return {"items": items, "next": at}
-    if id in ("movies", "shows"):
-        r = await browse_list(p, "movie" if id == "movies" else "series", skip, take)
-        return {"items": r["items"], "next": r["next"]}
     if id in UK_ROWS:
         summ, _, _ = all_summaries(p["id"])
         items = await keep_banners(await uk_items(id, summ, p.get("kids"), skip, 12))
@@ -4982,7 +4973,7 @@ SEASON_TITLES = {
 SEASON_NAMES = {"christmas": "Christmas Time", "halloween": "Halloween Nights", "valentines": "Valentine's Day", "easter": "Easter"}
 SEASON_LABELS = {"christmas": "Christmas", "halloween": "Halloween", "valentines": "Valentine's Day", "easter": "Easter"}  # the filter's words
 SEASON_KEYS = tuple(SEASON_TITLES)
-SEASON = {"key": None, "t": 0.0, "busy": False, "ext": []}
+SEASON = {"key": None, "t": 0.0, "ext": []}
 
 # ---- the Season filter on Movies and TV Shows
 # The same hand picked lists as the Home row (in their own order first), then titles that fit by their own words, best rated first. Those come
@@ -5234,21 +5225,35 @@ async def season_options(kind, kids=False, chosen=""):
 
 async def season_refresh(key):
     """Looks up the details of the list for this season (kept for days by the meta cache), in the background so Home never waits for it"""
-    SEASON["busy"] = True
     try:
         SEASON.update(key=key, t=time.time(), ext=await season_curated(key))
     except Exception:
         log.exception("seasonal row")
-    finally:
-        SEASON["busy"] = False
+
+
+SEASON_HOME_WAIT = 6  # how long Home waits for a season row it doesnt have yet (the first visit after a restart), then carries on without it
+
+
+async def season_ready(wait=SEASON_HOME_WAIT):
+    """Makes sure the Home row's list is there. It is started when the server starts, so this is nearly always no wait at all. A list that is
+    more than 12 hours old is made again in the background and the old one shows meanwhile"""
+    key = season_key()
+    if not key:
+        return
+    f = None
+    if SEASON["key"] != key or time.time() - SEASON["t"] > 12 * 3600:
+        f = season_once(("home", key), lambda: season_refresh(key))
+    if f is not None and SEASON["key"] != key:
+        try:
+            await asyncio.wait_for(asyncio.shield(f), wait)
+        except Exception:
+            pass
 
 
 def season_shelf(summ, kids=False):
     key = season_key()
     if not key:
         return []
-    if (SEASON["key"] != key or time.time() - SEASON["t"] > 12 * 3600) and not SEASON["busy"]:
-        asyncio.create_task(season_refresh(key))
     # The list for the season in its own order (best known first), whether the Library has them or not
     have = lib_by_meta_id(summ)
     items = [{**x, "watched": bool((have.get(x["imdb"]) or {}).get("watched"))} for x in (SEASON["ext"] if SEASON["key"] == key else [])]
@@ -5285,7 +5290,10 @@ def addon_shelves(summ, kids=False):
     count = {}
     for a, c in cats:
         count[a["id"]] = count.get(a["id"], 0) + 1
+    films_shows = env("HOME_ADDON_ROWS", "off").strip().lower() in ("on", "1", "true", "yes")
     for a, c in cats:
+        if not films_shows and not video_type(c.get("type")):
+            continue  # Popular and Featured films and shows are left off Home (Movies and TV Shows have there own pages), HOME_ADDON_ROWS=on brings them back
         metas = cached_catalog(a, c)
         title = shelf_title(c, a, count[a["id"]] > 1)
         row = {"id": f"addon-{a['id']}-{c['type']}-{c['id']}", "title": title, "style": "wide" if video_type(c.get("type")) else "poster",
@@ -7698,6 +7706,7 @@ async def refresh_catalogs_once():
 async def catalog_worker():
     while True:
         await refresh_catalogs()
+        asyncio.ensure_future(season_ready(0))  # Home's seasonal row is made now, so the first visit has it
         try:
             await warm_banners()
         except Exception as e:

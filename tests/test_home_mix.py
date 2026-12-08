@@ -128,14 +128,17 @@ def test_personal_share_stays_within_the_quota(n_general):
     assert p >= 1
 
 
-def test_first_screen_has_discovery_first_and_at_most_two_personal():
+def test_personal_rows_sit_together_after_the_lead_row():
     own = [{"id": "continue", "items": [1], "mix": "own"}]
-    rows, _ = taste.plan_home(own, personal_rows(), general_rows(20), "normal", n_titles=50)
-    first = rows[:taste.FIRST_SCREEN_ROWS]
-    assert sum(1 for r in first if r["mix"] == "personal") <= taste.MAX_PERSONAL_FIRST
-    after_own = [r for r in rows if r["mix"] != "own"]
-    assert after_own[0]["mix"] == "general"
-    assert rows[0]["id"] == "continue"
+    gen = general_rows(20)
+    gen[2]["lead"] = True  # the season row, wherever it was in the list
+    rows, info = taste.plan_home(own, personal_rows(), gen, "normal", n_titles=50)
+    ids = [r["id"] for r in rows]
+    assert ids[0] == "continue" and ids[1] == gen[2]["id"]
+    mixes = [r["mix"] for r in rows[2:]]
+    n = info["personal"]
+    assert n >= 1 and mixes[:n] == ["personal"] * n and "personal" not in mixes[n:]
+    assert [r["id"] for r in rows[2 + n:]] == [r["id"] for r in gen if r is not gen[2]]  # the others keep their own order
 
 
 def test_one_row_per_interest():
@@ -174,14 +177,6 @@ def test_fewer_and_off():
     rows, off = taste.plan_home([], personal_rows(), general_rows(30), "off", n_titles=50)
     assert 0 < fewer["personal"] < normal["personal"]
     assert off["personal"] == 0 and all(r["mix"] == "general" for r in rows)
-
-
-def test_a_sticky_row_stays_under_the_one_above():
-    gen = general_rows(8)
-    gen[1]["stick"] = gen[2]["stick"] = True
-    rows, _ = taste.plan_home([], personal_rows(), gen, "normal", n_titles=50)
-    ids = [r["id"] for r in rows]
-    assert ids.index("g1") == ids.index("g0") + 1 and ids.index("g2") == ids.index("g1") + 1
 
 
 def test_dedupe_across_rows_and_exclusions():

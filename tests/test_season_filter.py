@@ -261,6 +261,22 @@ def test_home_row_uses_the_same_list(k, stub, monkeypatch):
     assert [x["imdb"] for x in k.SEASON["ext"]] == ["tt0000001", "tt0000002", "tt0000003", "tt0000101"]
 
 
+def test_home_has_the_season_row_on_the_first_visit(k, stub, monkeypatch):
+    """The list used to be made in the background by the first Home visit, so the row only showed from the second one"""
+    world(k, stub, monkeypatch, keyword=0)
+    monkeypatch.setenv("HOME_SEASON", "christmas")
+    monkeypatch.setattr(k, "lib_by_meta_id", lambda summ: {})
+    k.SEASON.update(key=None, t=0.0, ext=[])
+    assert k.season_shelf([]) == []                    # nothing made yet
+    run(k.season_ready())
+    row = k.season_shelf([])[0]
+    assert row["id"] == "season-christmas" and len(row["items"]) == 4
+    # Asked again it does not look anything up again
+    ext = k.SEASON["ext"]
+    run(k.season_ready())
+    assert k.SEASON["ext"] is ext
+
+
 def test_search_words_go_on_to_the_next_pages(k, stub, monkeypatch):
     """The real Cinemeta sends about 20 hits for a word, the list carries on with skip so a season has more than that"""
     kw = world(k, stub, monkeypatch, keyword=10)

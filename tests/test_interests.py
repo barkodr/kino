@@ -368,9 +368,9 @@ def test_home_one_genre_history_stays_within_the_mix(kk, stub):
     gen = [s for s in rows if s.get("mix") == "general"]
     assert pers, [s["id"] for s in rows]
     assert len(pers) / (len(pers) + len(gen)) <= taste.MIX["normal"] + 0.1
-    first = rows[:taste.FIRST_SCREEN_ROWS]
-    assert sum(1 for s in first if s.get("mix") == "personal") <= taste.MAX_PERSONAL_FIRST
-    assert any(s.get("mix") == "general" for s in first)
+    mixes = [s.get("mix") for s in rows if s.get("mix") != "own"]
+    first_p = mixes.index("personal")
+    assert all(m == "personal" for m in mixes[first_p:first_p + len(pers)])  # one block together
     assert sum(1 for s in rows if "Crime" in s["title"]) <= 1
     seen = set()
     watched = {f"tt3{i * 12:06d}" for i in range(20)}
@@ -403,10 +403,7 @@ def assert_home_order(k, h):
     ranks = [k.home_rank(s) for s in order]
     assert ranks == sorted(ranks), [s["id"] for s in order]
     i = ids(h)
-    lib_rows = [x for x in ("movies", "shows") if x in i]  # an empty row is left out (a browse list cached by an earlier test can be)
-    if "acclaimed" in i and lib_rows:
-        at = i.index("acclaimed")
-        assert i[at + 1:at + 1 + len(lib_rows)] == lib_rows, i
+    assert "movies" not in i and "shows" not in i, i  # they have their own pages
 
 
 def test_home_order_full(kk, stub):
@@ -423,7 +420,10 @@ def test_home_order_full(kk, stub):
     assert i[-1] == "mylist", i
     assert_home_order(kk, h)
     assert personal_rows(h)
-    assert i.index("acclaimed") < i.index("movies")
+    # The personal rows are one block, ahead of Loved by the Family, Recently Added and the rest
+    mix = [s.get("mix") for s in h["shelves"] if s.get("mix") != "own"]
+    first = mix.index("personal")
+    assert set(mix[first:first + len(personal_rows(h))]) == {"personal"}, mix
 
 
 def test_home_order_without_my_list(kk, stub):

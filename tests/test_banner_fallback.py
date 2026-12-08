@@ -16,6 +16,12 @@ from test_catalog_rows import cinemeta_addon, lib_movie, shelf
 
 
 @pytest.fixture(autouse=True)
+def addon_rows_on(monkeypatch):
+    """Home leaves the addons' film and show rows off unless HOME_ADDON_ROWS=on, these tests are about those rows"""
+    monkeypatch.setenv("HOME_ADDON_ROWS", "on")
+
+
+@pytest.fixture(autouse=True)
 def img_dir():
     import app as k
     (k.DATA_DIR / "img").mkdir(parents=True, exist_ok=True)  # made at startup, which the tests skip
@@ -187,7 +193,7 @@ def test_personal_row_title_without_a_banner_stays_with_a_fallback_list_and_cata
     # Background field empty, poster there: metahub's backgrounds from the imdb id to try, then the poster on the tile (in the apps)
     assert by["Poster Only"]["banners"][0].endswith("/background/medium/tt8888888/img") and by["Poster Only"]["poster"]
     # Catalog rows are as before: only titles whose banner is there
-    for sid in ("movies", "shows"):
+    for sid in [s["id"] for s in h["shelves"] if s["id"].startswith("addon-")]:
         assert all(x["imdb"] in good for x in shelf(h, sid)["items"] if x.get("external"))
     assert k.BANNER_STATS["dropped"] > 0
     # The hero: only titles whose banner was checked and is there, and they carry the list too
