@@ -16,6 +16,12 @@ from test_catalog_rows import cinemeta_addon, lib_movie, shelf
 
 
 @pytest.fixture(autouse=True)
+def addon_rows_on(monkeypatch):
+    """Home leaves the addons' film and show rows off unless HOME_ADDON_ROWS=on, these tests are about those rows"""
+    monkeypatch.setenv("HOME_ADDON_ROWS", "on")
+
+
+@pytest.fixture(autouse=True)
 def img_dir():
     import app as k
     (k.DATA_DIR / "img").mkdir(parents=True, exist_ok=True)  # made at startup, which the tests skip

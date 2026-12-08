@@ -5273,7 +5273,10 @@ def addon_shelves(summ, kids=False):
     count = {}
     for a, c in cats:
         count[a["id"]] = count.get(a["id"], 0) + 1
+    films_shows = env("HOME_ADDON_ROWS", "off").strip().lower() in ("on", "1", "true", "yes")
     for a, c in cats:
+        if not films_shows and not video_type(c.get("type")):
+            continue  # Popular and Featured films and shows are left off Home (Movies and TV Shows have there own pages), HOME_ADDON_ROWS=on brings them back
         metas = cached_catalog(a, c)
         title = shelf_title(c, a, count[a["id"]] > 1)
         row = {"id": f"addon-{a['id']}-{c['type']}-{c['id']}", "title": title, "style": "wide" if video_type(c.get("type")) else "poster",

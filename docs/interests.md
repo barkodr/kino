@@ -149,7 +149,7 @@ row (see the mix above).
 | 6 | Recently Added |
 | 7 | Critically Acclaimed |
 | 8 | British TV, British Films |
-| 9 | the addon catalog rows (Popular, Featured) |
+| 9 | the addons' video rows (youtube). The film and show rows (Popular, Featured) are off, `HOME_ADDON_ROWS=on` in `kino.env` brings them back |
 | 10 | genre rows |
 | 11 | Not Watched Yet |
 | last | My List |

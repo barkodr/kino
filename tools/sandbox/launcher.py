@@ -155,7 +155,7 @@ class Sandbox:
         env = os.environ.copy()
         env.update({
             "MEDIA_DIR": str(self.media), "DATA_DIR": str(self.data), "KINO_SECRET": "testsecret-sandbox-only", "COOKIE_SECURE": "0",
-            "ASSUME_MOUNTED": "1", "ADDON_ALLOW_PRIVATE": "1", "TORBOX_API_KEY": "x", "TORBOX_API": self.fake["torbox"] + "/v1/api",
+            "ASSUME_MOUNTED": "1", "HOME_ADDON_ROWS": "on", "ADDON_ALLOW_PRIVATE": "1", "TORBOX_API_KEY": "x", "TORBOX_API": self.fake["torbox"] + "/v1/api",
             "CINEMETA_URL": self.fake["cinemeta"] + "/cinemeta", "KINO_SANDBOX_IMG": self.fake["cinemeta"] + "/_img",
             "SEMANTIC_SEARCH": "0", "SYNC_STATUS": str(self.data / "sync-status.json"), "WATCHDOG_STATUS": str(self.data / "watchdog.json"),
             "BACKUP_DIR": str(self.data / "backups"), "INTRODB_URL": "http://127.0.0.1:9", "PYTHONPATH": str(APP_DIR),

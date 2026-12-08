@@ -2,10 +2,16 @@
 without a wide banner picture in those lists)"""
 import time
 
+import pytest
 from starlette.requests import Request
 
 from conftest import PROFILE, add_addon, run
 
+
+@pytest.fixture(autouse=True)
+def addon_rows_on(monkeypatch):
+    """Home leaves the addons' film and show rows off unless HOME_ADDON_ROWS=on, these tests are about those rows"""
+    monkeypatch.setenv("HOME_ADDON_ROWS", "on")
 
 def req():
     return Request({"type": "http", "headers": [], "method": "GET", "path": "/", "query_string": b""})
@@ -191,3 +197,14 @@ def test_library_search_results_dont_get_a_push(k, stub):
     r = run(k.search("needle film", PROFILE))
     s = r["titles"][0]
     assert s["score"] == round(k.name_score("needle film", "Needle Film") + 9.0, 2)
+
+
+def test_popular_and_featured_rows_are_off_on_home_unless_asked_for(k, stub, monkeypatch):
+    cinemeta_addon(k, stub)
+    run(k.refresh_catalogs())
+    monkeypatch.delenv("HOME_ADDON_ROWS", raising=False)
+    h = run(k.home(req(), PROFILE))
+    assert not [s for s in h["shelves"] if s["id"].startswith("addon-")]
+    monkeypatch.setenv("HOME_ADDON_ROWS", "on")
+    h = run(k.home(req(), PROFILE))
+    assert [s for s in h["shelves"] if s["id"].startswith("addon-")]
