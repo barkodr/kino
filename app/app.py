@@ -5008,6 +5008,8 @@ SEASON_DESC = {
 SEASON_SEARCH = {"christmas": ("christmas", "santa", "xmas"), "halloween": ("halloween", "haunted", "vampire", "witch"), "valentines": ("valentine",),
                  "easter": ("easter",)}
 SEASON_MIN = 8             # a season with fewer titles than this for the page's type is left out of the filter
+SEASON_SEARCH_PAGES = 5   # pages of hits (with skip) asked for each search word, so a season has more than the first page of the search
+SEASON_LOOKUPS = 250       # most names looked up for details per list, the lookups are kept for days so only the first build is slow
 SEASON_MIN_RATING = 5.0    # titles that only fit by their words need this on IMDb (the hand picked ones don't)
 SEASON_KEEP_SECS = 12 * 3600
 SEASON_OPTIONS_WAIT = 1.5  # how long the first page waits for the season lists it doesn't have yet (they carry on in the background)
@@ -5122,7 +5124,7 @@ async def season_build(key, kind):
         if c.get("type") == kind or (kind == "series" and c.get("type") == "anime"):
             cands += [ext_preview(m, c["type"]) for m in cached_catalog(a, c) or [] if isinstance(m, dict) and m.get("id")]
     try:
-        hits = await asyncio.wait_for(asyncio.gather(*(addon_search(kind, w) for w in SEASON_SEARCH[key])), 20)
+        hits = await asyncio.wait_for(asyncio.gather(*(addon_search(kind, w, pages=SEASON_SEARCH_PAGES) for w in SEASON_SEARCH[key])), 40)
     except asyncio.TimeoutError:
         hits = []
     want, asked = [], set()
@@ -5137,6 +5139,7 @@ async def season_build(key, kind):
             continue
         asked.add(mid)
         want.append(t)
+    want = want[:SEASON_LOOKUPS]
     sem = asyncio.Semaphore(6)
     looked = await asyncio.gather(*(season_meta_tile(kind, t["imdb"], t["name"], sem) for t in want if t["imdb"].startswith("tt")))
     cands += [x for x in looked if x] + [t for t in want if not t["imdb"].startswith("tt")]
@@ -8156,9 +8159,10 @@ async def addon_meta(kind, mid, skip_cinemeta=False):
     return None
 
 
-async def addon_search(kind, q, limit_per=60, videos=False):
+async def addon_search(kind, q, limit_per=60, videos=False, pages=1):
     """Searches every installed catalog that supports search, used by search and fix match. Video catalogs (youtubio)
-    are searched on there own with videos=True, they run yt-dlp and can take a lot longer than a normal addon"""
+    are searched on there own with videos=True, they run yt-dlp and can take a lot longer than a normal addon.
+    pages above 1 carries on with skip for catalogs that have it (the season lists want more than the first page of hits)"""
     tasks = []
     for a in addon_rows():
         for c in a["m"].get("catalogs") or []:
@@ -8168,11 +8172,21 @@ async def addon_search(kind, q, limit_per=60, videos=False):
             if videos or not kind or c.get("type") == kind or c.get("type") not in ("movie", "series"):
                 tasks.append((a, c))
     async def one(a, c):
-        try:
-            j = await fetch_json(catalog_url(a, c, {"search": q}), ttl=600, timeout=25 if videos else 8)
-            return [(a, c, m) for m in (j.get("metas") or [])[:limit_per]]
-        except Exception:
-            return []
+        skippy = any(e.get("name") == "skip" for e in c.get("extra") or []) or "skip" in (c.get("extraSupported") or [])
+        out, seen, skip = [], set(), 0
+        for _ in range(pages if skippy else 1):
+            try:
+                j = await fetch_json(catalog_url(a, c, {"search": q, **({"skip": skip} if skip else {})}), ttl=600, timeout=25 if videos else 8)
+            except Exception:
+                break
+            metas = [m for m in (j.get("metas") or []) if isinstance(m, dict)]
+            new = [m for m in metas if m.get("id") not in seen]
+            if not new:
+                break
+            seen.update(m.get("id") for m in new)
+            out += new[:limit_per]
+            skip += len(metas)
+        return [(a, c, m) for m in out]
     res = await asyncio.gather(*(one(a, c) for a, c in tasks[:16]))
     return [x for r in res for x in r]
 
