@@ -261,6 +261,22 @@ def test_home_row_uses_the_same_list(k, stub, monkeypatch):
     assert [x["imdb"] for x in k.SEASON["ext"]] == ["tt0000001", "tt0000002", "tt0000003", "tt0000101"]
 
 
+def test_search_words_go_on_to_the_next_pages(k, stub, monkeypatch):
+    """The real Cinemeta sends about 20 hits for a word, the list carries on with skip so a season has more than that"""
+    kw = world(k, stub, monkeypatch, keyword=10)
+    first = 10 + 5                                     # the hits world() put on the first page
+    more = [title(stub, f"tt30{i:05d}", f"Christmas Again {i}", rating="7.5") for i in range(12)]
+    search(stub, "movie", "christmas&skip=" + str(first), more)
+    search(stub, "movie", "christmas&skip=" + str(first + 12), [])
+    got = {x["imdb"] for x in run(k.season_pool("christmas", "movie"))}
+    assert {m["id"] for m in more} <= got and set(kw) <= got
+    # With one page asked for the later pages are not looked at
+    monkeypatch.setattr(k, "SEASON_SEARCH_PAGES", 1)
+    k.SEASON_POOL.clear()
+    got = {x["imdb"] for x in run(k.season_pool("christmas", "movie"))}
+    assert not ({m["id"] for m in more} & got)
+
+
 def test_home_row_ends_with_cards_into_the_filter(k, stub, monkeypatch):
     world(k, stub, monkeypatch, keyword=10)
     monkeypatch.setenv("HOME_SEASON", "christmas")
