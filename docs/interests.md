@@ -97,17 +97,16 @@ Three kinds of rows:
 
 - **Own rows**: New Episodes in My List, Continue Watching (on top) and My List (at the bottom). They do not count.
 - **Personal rows**: Top Picks, Because You Like X, Because You Watched X, You Might Also Like, New in X.
-- **General rows**: the season row, Loved by the Family, Recently Added, Critically Acclaimed, Movies, TV Shows, British rows, the addon
+- **General rows**: the season row, Loved by the Family, Recently Added, Critically Acclaimed, British rows, the addon
   catalog rows, genre rows that are not one of the person's top interests, Not Watched Yet.
+  Movies and TV Shows have no row on Home, they have their own pages.
 
 | Setting | Default | What it does |
 |---|---|---|
 | `MIX["normal"]` | 0.25 | share of the non-own rows that are personal |
 | `MIX["fewer"]` | 0.125 | Personalised Rows: Fewer |
 | `MIX["off"]` | 0 | Personalised Rows: Off, no personal rows |
-| `FIRST_SCREEN_ROWS` | 6 | rows that count as the first screen |
-| `MAX_PERSONAL_FIRST` | 2 | personal rows allowed in the first screen |
-| a general row first | always | the first row after the own rows is a general one |
+| the season row first | always | the season row (when on) comes before the personal rows |
 | one row per interest | always | a genre or person never gets two rows (Because You Like Crime and New in Crime) |
 | `EXPLORE_SHARE` | 0.15 | of the personal rows, kept for exploring ones (with 2 or more personal rows) |
 | `EXPLORE_MAX_SHARE` | 0.1 | a neighbour genre counts as new when under this share of the watching |
@@ -121,7 +120,8 @@ Three kinds of rows:
 | `COOL_SHARE`, `COOL_FACTOR` | 0.45, 0.7 | cooling a genre that takes over |
 | `MANUAL_WEIGHT` | 0.5 | least weight of an interest someone added or kept |
 
-Personal rows are spread out: the first comes after the first general row, then one every `(1 - share) / share` general rows (3 at Normal).
+Personal rows sit together in one block, right after the season row (or after the own rows when there is no season): Top Picks, Because You
+Watched, Because You Like and so on, then the general rows. How many there are comes from the share above.
 A title shows once on Home: a personal row leaves out what an earlier row already shows in its first 24, and anything watched, in My List,
 in Continue Watching or with a thumbs down. General rows are not changed (the catalogs can overlap, like Popular and Top Rated).
 
@@ -136,23 +136,22 @@ Home's API answer has a `mix` field (`mode`, `share`, `slots`, `personal`, `expl
 
 ## Home row order
 
-One list, `HOME_ORDER` in `app/app.py`. Rows with nothing in them are left out (an empty My List is not shown). Personal rows are put between
-the general rows by the mix above, never between Critically Acclaimed, Movies and TV Shows (`HOME_STICK`).
+One list, `HOME_ORDER` in `app/app.py`. Rows with nothing in them are left out (an empty My List is not shown). The personal rows are one block after the season
+row (see the mix above).
 
 | # | Row |
 |---|---|
 | 1 | New Episodes in My List |
 | 2 | Continue Watching |
 | 3 | the season row (when on) |
-| 4 | Loved by the Family |
-| 5 | Recently Added |
-| 6 | Critically Acclaimed |
-| 7 | Movies |
-| 8 | TV Shows |
-| 9 | British TV, British Films |
-| 10 | the addon catalog rows |
-| 11 | genre rows |
-| 12 | Not Watched Yet |
+| 4 | the personal rows: Top Picks, Because You Watched, Because You Like, You Might Also Like, New in |
+| 5 | Loved by the Family |
+| 6 | Recently Added |
+| 7 | Critically Acclaimed |
+| 8 | British TV, British Films |
+| 9 | the addon catalog rows (Popular, Featured) |
+| 10 | genre rows |
+| 11 | Not Watched Yet |
 | last | My List |
 
 ## What to do on the server

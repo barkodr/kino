@@ -179,8 +179,6 @@ def diversify(items, k, topic=None):
 # made from someone's interests (Top Picks, Because You Like, Because You Watched, the exploring ones). General rows are the same for
 # everybody (catalogs, popular, top rated, the season, genres that are not their top interests). Personal rows get a share of the rest
 MIX = {"normal": 0.25, "fewer": 0.125, "off": 0.0}
-FIRST_SCREEN_ROWS = 6      # rows that count as the first screen
-MAX_PERSONAL_FIRST = 2     # personal rows allowed in it
 EXPLORE_SHARE = 0.15       # of the personal rows, kept for ones that try something new
 ROW_MIN_ITEMS = 8          # a personal row with fewer titles than this is left out, never padded
 FULL_HISTORY_TITLES = 12   # with fewer titles watched than this the personal share is smaller (cold start)
@@ -217,29 +215,13 @@ def plan_home(own, personal, general, mode="normal", n_titles=0, has_manual=Fals
     pick += core[:slots - len(pick)]
     pick += [r for r in exp if r not in pick][:slots - len(pick)]
     pick = [r for r in cand if r in pick]  # back in the order they came
-    gap = max(2, round((1 - share) / share)) if share > 0 else 0
-    out = list(own)
-    gi = pi = 0
-    since = 0  # general rows since the last personal one
-    while gi < len(general) or pi < len(pick):
-        can_p = False
-        if pi < len(pick):
-            # A general row always comes first (the first screen has something new and popular), the first personal row right after it,
-            # then one every gap general rows, and never more than MAX_PERSONAL_FIRST in the first screen
-            can_p = gi >= len(general) or since >= gap or (pi == 0 and since >= 1)
-            if can_p and gi < len(general) and general[gi].get("stick"):
-                can_p = False  # this general row stays right under the one above it
-            first = sum(1 for r in out[:FIRST_SCREEN_ROWS] if r.get("mix") == "personal")
-            if can_p and len(out) < FIRST_SCREEN_ROWS and first >= MAX_PERSONAL_FIRST:
-                can_p = gi >= len(general)
-        if can_p:
-            out.append({**pick[pi], "mix": "personal"})
-            pi += 1
-            since = 0
-        else:
-            out.append({**general[gi], "mix": general[gi].get("mix") or "general"})
-            gi += 1
-            since += 1
+    # Rows that lead (the season) go first, then the personal rows together in one block, then the rest in their own order. Spreading
+    # the personal rows between the general ones made Home jump about (Top Picks, then Loved by the Family, then Because You Like and so on)
+    lead = [r for r in general if r.get("lead")]
+    rest = [r for r in general if not r.get("lead")]
+    out = list(own) + [{**r, "mix": r.get("mix") or "general"} for r in lead]
+    out += [{**r, "mix": "personal"} for r in pick]
+    out += [{**r, "mix": r.get("mix") or "general"} for r in rest]
     info = {"mode": mode if mode in MIX else "normal", "share": round(share, 3), "slots": slots, "personal": len(pick),
             "explore": sum(1 for r in pick if r.get("explore")), "general": len(general)}
     return out, info

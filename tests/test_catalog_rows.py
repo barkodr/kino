@@ -59,7 +59,10 @@ def test_home_catalog_rows_only_have_titles_with_a_banner_and_stay_full(k, stub)
     good = cinemeta_addon(k, stub)
     run(k.refresh_catalogs())
     h = run(k.home(req(), PROFILE))
-    for sid in ("movies", "shows") + tuple(s["id"] for s in h["shelves"] if s["id"].startswith("addon-")):
+    assert not shelf(h, "movies") and not shelf(h, "shows")  # they have their own pages, no row on Home
+    addons = tuple(s["id"] for s in h["shelves"] if s["id"].startswith("addon-"))
+    assert addons
+    for sid in addons:
         row = shelf(h, sid)
         assert row, sid
         assert row["items"], sid
@@ -168,7 +171,8 @@ def test_home_rows_and_hero_come_from_the_catalogs(k, stub):
     run(k.refresh_catalogs())
     h = run(k.home(req(), PROFILE))
     assert h["hero"] and all(x.get("external") for x in h["hero"])
-    assert [x["imdb"] for x in shelf(h, "movies")["items"][:3]] == ["tt1000000", "tt1000001", "tt1000002"]
+    movie_row = next(s for s in h["shelves"] if s["id"].startswith("addon-") and s["id"].endswith("movie-top"))
+    assert [x["imdb"] for x in movie_row["items"][:3]] == ["tt1000000", "tt1000001", "tt1000002"]
     for sid in ("acclaimed",) + tuple(s["id"] for s in h["shelves"] if s["id"].startswith("g-")):
         row = shelf(h, sid)
         if row:
