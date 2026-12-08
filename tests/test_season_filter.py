@@ -275,3 +275,22 @@ def test_home_has_the_season_row_on_the_first_visit(k, stub, monkeypatch):
     ext = k.SEASON["ext"]
     run(k.season_ready())
     assert k.SEASON["ext"] is ext
+
+
+def test_home_row_ends_with_cards_into_the_filter(k, stub, monkeypatch):
+    world(k, stub, monkeypatch, keyword=10)
+    monkeypatch.setenv("HOME_SEASON", "christmas")
+    monkeypatch.setattr(k, "lib_by_meta_id", lambda summ: {})
+    run(k.season_refresh("christmas"))
+    # 13 films but 1 show: only the films have enough for the filter to list them, so only they get a card
+    run(k.season_options("movie"))
+    run(k.season_options("series"))
+    row = k.season_shelf([])[0]
+    assert row["ends"] == [{"href": "#/movies?season=christmas", "label": "More Movies"}]
+    # Both when the show list is big enough too
+    monkeypatch.setattr(k, "SEASON_MIN", 1)
+    row = k.season_shelf([])[0]
+    assert [e["href"] for e in row["ends"]] == ["#/movies?season=christmas", "#/shows?season=christmas"]
+    # And none when neither is
+    monkeypatch.setattr(k, "SEASON_MIN", 99)
+    assert "ends" not in k.season_shelf([])[0]
