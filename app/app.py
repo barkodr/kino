@@ -5200,6 +5200,14 @@ async def season_pool(key, kind):
     return (SEASON_POOL.get(k) or {}).get("items") or []
 
 
+def season_count(key, kind):
+    """How many titles a season has for a type, the looked up list when there is one, the hand picked ones until then"""
+    hit = SEASON_POOL.get((key, kind))
+    if hit is not None:
+        return len(hit["items"])
+    return sum(1 for _, x, _ in SEASON_TITLES[key] if (x == "s") == (kind == "series"))
+
+
 async def season_options(kind, kids=False, chosen=""):
     """The Season filter's choices for Movies or TV Shows: the one it is now first (marked now), then the rest in their usual order, each with
     how many titles it has. A season with fewer than SEASON_MIN is left out (unless it is the one picked). A list not looked up yet is waited
@@ -5243,7 +5251,13 @@ def season_shelf(summ, kids=False):
     items = [{**x, "watched": bool((have.get(x["imdb"]) or {}).get("watched"))} for x in (SEASON["ext"] if SEASON["key"] == key else [])]
     if kids:
         items = [x for x in items if kids_ok(x["genres"], x["imdb"])]
-    return [{"id": "season-" + key, "title": SEASON_NAMES[key], "style": "poster", "items": items}] if len(items) >= 4 else []
+    if len(items) < 4:
+        return []
+    # The cards on the end of the row, into the Season filter on Movies and TV Shows (the row has both in it). A type with to few titles
+    # for the filter to list it gets no card, the filter would just ignore the season
+    ends = [{"href": f"#/{page}?season={key}", "label": label} for kind, page, label in (("movie", "movies", "More Movies"), ("series", "shows", "More TV Shows"))
+            if season_count(key, kind) >= SEASON_MIN]
+    return [{"id": "season-" + key, "title": SEASON_NAMES[key], "style": "poster", "items": items, **({"ends": ends} if ends else {})}]
 
 
 async def uk_shelves(summ, kids=False):
