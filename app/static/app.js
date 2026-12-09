@@ -5921,7 +5921,7 @@
     if (!$("#plLogo").textContent.trim() && !$("#plLogo img")) loadLogo(info.art, info.show || info.name);
     pl.cookieless = false;
     pl.info = info; pl.cues = null; pl.subId = null; pl.upNextShown = false; pl.introSkipped = false; pl.fakeAsked = false; pl.greenChecked = false; pl.frameAt = 0;
-    pl.playedAt = 0; pl.stalls = []; pl.bufStart = 0; pl.lastSeek = 0; pl.stallAskedAt = 0; pl.stallDismissed = false; pl.sameRetries = 0; pl.hlsRestarts = []; pl.ad = 0; pl.openAt = Date.now(); pl.startLogged = false;
+    pl.playedAt = 0; pl.stalls = []; pl.bufStart = 0; pl.lastSeek = 0; pl.stallAskedAt = 0; pl.ch = 0; pl.stallDismissed = false; pl.sameRetries = 0; pl.hlsRestarts = []; pl.ad = 0; pl.openAt = Date.now(); pl.startLogged = false;
     pl.vtTried = false; pl.decision = ""; pl.decisionWhy = ""; pl.firstFrameAt = 0; pl.infoLogged = false;
     pl.title = opts.title || null;
     const prefs = info.prefs || {};
@@ -6120,14 +6120,14 @@
     loadNote([o.vt ? "Switching to a compatible stream" : "", conv ? "converting the video for this screen" : "", au && au.label, vc.dovi && !conv ? "Dolby Vision to HDR" : "", t > 1 ? `from ${clock(t)}` : ""].filter(Boolean).join(" · "));
     try {
       const body = { t, audio: pl.audio, hevc: pl.cookieless ? false : codecOk("hevc"), ad: pl.ad || 0 };
-      if (!pl.cookieless) { body.caps = deviceCaps(); body.ch = wantChannels(); }
+      if (!pl.cookieless) { body.caps = deviceCaps(); body.ch = pl.ch || wantChannels(); }
       if (vt) body.vt = true;
       r = await api(`/api/${pl.cookieless ? "cast" : "play"}/${pl.info.id}`, body);
       pl.decision = r.decision || (vt ? "transcode" : "copy"); pl.decisionWhy = r.why || "";
       // What is being sent, "Converted · 5.1" or "Converted · Stereo"
       if (r.sound) loadNote(`Converted · ${r.sound === "stereo" ? "Stereo" : r.sound}`);
       // What is really being sent stays in the header (the badges only say what the file has): "5.1 sound" while it plays
-      const ps = $("#pSub"); if (ps && r.sound && r.sound !== "stereo" && !ps.textContent.includes("sound")) ps.textContent = `${ps.textContent}  ${r.sound} sound`.trim();
+      const ps = $("#pSub"); if (ps && r.sound) ps.textContent = `${ps.textContent.replace(/\s*\S+ sound$/, "")}${r.sound !== "stereo" ? `  ${r.sound} sound` : ""}`.trim();
       if (pl.cookieless) r.url = location.origin + r.url;  // for AirPlay, a link that works without this page's login
     } catch (e) {
       if (my !== PLAY_N || !pl.info || mine !== pl.hlsSeq) return;
@@ -6515,7 +6515,13 @@
     $("#pAudio").hidden = !!(info.live || info.recording) && info.audio.length < 2;
     // Audio tracks, then Audio Sync: resync on the spot, or shift the sound earlier or later if a file is out
     const ads = [[-1, "1s Earlier"], [-0.5, "0.5s Earlier"], [-0.25, "0.25s Earlier"], [0, "In Sync"], [0.25, "0.25s Later"], [0.5, "0.5s Later"], [1, "1s Later"]];
-    $("#mAudio").innerHTML = (info.audio.length === 1 ? `<div class="menu-label">${esc(info.audio[0].label)}</div><div class="menu-sep"></div>` : "") + (info.audio.length > 1 ? info.audio.map((a) => `<button data-a="${a.n}"><span class="chk">${a.n === pl.audio ? ic("check") : ""}</span>${esc(a.label)}</button>`).join("") + `<div class="menu-sep"></div>` : "")
+    // Sound output for this play: Stereo, 5.1 or 7.1, whatever the track in use has (an unprobed source offers 5.1, the server sends stereo if the track
+    // is stereo). Picking one starts the converted stream with it, whatever the Surround Sound setting says, until another video is opened
+    const trk = info.audio.find((a) => a.n === pl.audio), maxCh = trk ? trk.channels || 0 : hasSurround(info) || !info.audio.length ? 6 : 2;
+    const outs = info.live || info.recording || (info.stream && !info.convert) ? [] : [[2, "Stereo"], ...(maxCh >= 3 ? [[6, "5.1 Surround"]] : []), ...(maxCh >= 8 ? [[8, "7.1 Surround"]] : [])];
+    const wantNow = pl.ch || wantChannels(), curCh = maxCh >= 8 && wantNow >= 8 ? 8 : maxCh >= 3 && wantNow >= 6 ? 6 : 2;
+    const soundOut = outs.length > 1 ? `<div class="menu-label">Sound Output</div>` + outs.map(([n, l]) => `<button data-ch="${n}"><span class="chk">${n === curCh ? ic("check") : ""}</span>${l}</button>`).join("") + `<div class="menu-sep"></div>` : "";
+    $("#mAudio").innerHTML = soundOut + (info.audio.length === 1 ? `<div class="menu-label">${esc(info.audio[0].label)}</div><div class="menu-sep"></div>` : "") + (info.audio.length > 1 ? info.audio.map((a) => `<button data-a="${a.n}"><span class="chk">${a.n === pl.audio ? ic("check") : ""}</span>${esc(a.label)}</button>`).join("") + `<div class="menu-sep"></div>` : "")
       + `<div class="menu-label">Audio Sync</div><button data-resync="1"><span class="chk"></span>Resync Now</button>`
       + (info.live || info.recording ? "" : ads.map(([v, l]) => `<button data-ad="${v}"><span class="chk">${v === (pl.ad || 0) ? ic("check") : ""}</span>Sound ${l}</button>`).join(""));
     $("#pSubs").innerHTML = ic("cc");
@@ -6524,6 +6530,11 @@
       info.subs.map((s) => `<button data-s="${s.id}"><span class="chk">${s.id === pl.subId ? ic("check") : ""}</span>${esc(s.label)}${s.kind === "embedded" && !s.ready ? ' <span class="tertiary">(prepares first)</span>' : ""}${s.source ? ` <span class="tertiary src">${esc(s.source)}</span>` : ""}</button>`).join("") + (pl.subId ? subMenuExtras() : "");
     $("#mSpeed").innerHTML = [0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => `<button data-r="${r}"><span class="chk">${r === pl.rate ? ic("check") : ""}</span>${r === 1 ? "Normal" : r + "×"}</button>`).join("");
     $("#pSpeed").innerHTML = ic("speed") + (pl.rate === 1 ? "" : `<span class="rate-badge">${pl.rate}×</span>`);
+    $("#mAudio").querySelectorAll("[data-ch]").forEach((b) => (b.onclick = () => {
+      pl.ch = Number(b.dataset.ch); hideMenus(); buildMenus();
+      startHls(pos());  // The sound is made on the server, so it needs a fresh stream
+      toast(pl.ch === 2 ? "Stereo sound" : pl.ch === 8 ? "7.1 sound" : "5.1 sound");
+    }));
     $("#mAudio").querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => {
       pl.audio = Number(b.dataset.a); hideMenus(); buildMenus();
       startHls(pos());  // A different audio track needs a fresh stream from the server
