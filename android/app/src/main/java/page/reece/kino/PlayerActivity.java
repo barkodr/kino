@@ -1850,7 +1850,9 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                 case KeyEvent.KEYCODE_MEDIA_STOP: done(); return true;
             }
         }
-        boolean shown = controls.getVisibility() == View.VISIBLE;
+        // Controls that are fading out already count as gone: Select in that quarter second went to whichever button the focus was on (Back, the menu,
+        // Close) instead of Play and Pause, and could close the player. Select with the controls gone is always Play and Pause
+        boolean shown = controls.getVisibility() == View.VISIBLE && !controlsHiding;
         boolean onPopup = (skip.getVisibility() == View.VISIBLE && skip.isFocused()) || (upNext.getVisibility() == View.VISIBLE && upNext.hasFocus());
         if (!shown && !onPopup && menuWrap.getVisibility() != View.VISIBLE) {
             // Controls hidden: left and right jump with the timeline focused, ok pauses, anything else brings them up
@@ -1867,9 +1869,9 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                 line.onKeyDown(k, e);
                 return true;
             }
-            if (down && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER)) { togglePlay(); showControls(bPlay); return true; }
+            if (down && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER)) { if (e.getRepeatCount() == 0) { togglePlay(); showControls(bPlay); } return true; }
             if (down && (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN)) { showControls(bPlay); return true; }
-            if (!down && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN)) return true;
+            if (!down && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER || k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN)) return true;
         }
         if (shown) bump();
         return super.dispatchKeyEvent(e);
