@@ -5948,6 +5948,21 @@
       // sound (an mkv with EAC3 or DTS often comes out as stereo or nothing). Through the server the sound is AAC 5.1, and the picture is copied when
       // the screen can show it as it is (the server decides), so nothing is re-encoded for it
       const picture = !videoOk(info.video) || vtNeeded(info);
+      // A title that doesn't say what sound the file has can still have 5.1 in it (VLC shows it). The server looks once (kept for next time) and the
+      // answer decides, only on a screen that asked for surround
+      if (info.convert && !picture && wantChannels() >= 6 && !hasSurround(info) && !info.sound_looked) {
+        info.sound_looked = true;
+        loadNote("checking the sound");
+        const look = await Promise.race([api(`/api/sound/${encodeURIComponent(info.id)}`).catch(() => null), new Promise((ok) => setTimeout(() => ok(null), 13000))]);
+        if (my !== PLAY_N || pl.info !== info) return;
+        if (look && look.looked) {
+          info.badges = look.badges;
+          // Any surround track in it counts, and then the player's pick (the surround one in the profile's language) is made from the real list
+          if ((look.audio || []).some((a) => (a.channels || 0) >= 3)) { info.audio = look.audio; info.default_audio = look.default_audio; pl.audio = pickAudio(info, prefs.audio_lang); }
+          else if ((look.audio || []).length === 1) info.audio = look.audio;
+          hlog("sound_looked", { fid: info.id, badges: (look.badges || []).join(" "), tracks: (look.audio || []).length });
+        }
+      }
       if (info.convert && (picture || (wantChannels() >= 6 && hasSurround(info)))) {
         await startHls(opts.from != null ? opts.from : info.resume || 0, picture ? { vt: true } : {});
         pl.evStarted = false; pl.subUserSet = false;

@@ -9072,6 +9072,29 @@ async def ep_context(kind, vid):
     return m, cur, nxt
 
 
+@app.get("/api/sound/{sid}")
+async def stream_sound(sid: str, p=Depends(current_profile)):
+    """What sound an addon source really has, looked at once (kept like any probe) so the player can send a 5.1 source through the converter. A title
+    that doesn't say 5.1 can still have it. Quick or nothing: the player carries on as before when this can't say within 12 seconds"""
+    r = stream_row(sid)
+    await kids_block_stream(p, r)
+    try:
+        if r["url"].startswith("torbox:"):
+            _, pr = await asyncio.wait_for(tb_probe(r), 12)
+        elif is_hls(r["url"]):
+            _, pr = await asyncio.wait_for(hls_probe(r), 12)
+        else:
+            _, _, pr = await asyncio.wait_for(addon_probe(r), 12)
+    except Exception as e:
+        log.info("sound look failed for %s: %s", sid, e)
+        return {"audio": [], "badges": [], "looked": False}
+    au = pr.get("audio") or []
+    a = next((x for x in au if x.get("default")), au[0] if au else None)
+    return {"audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "", "channels": x.get("channels"), "layout": layout_label(x.get("channels"), x.get("layout")),
+                       "label": audio_label(x, lang_name(x.get("lang")))} for x in au],
+            "default_audio": a["n"] if a else 0, "badges": badges(pr), "looked": True}
+
+
 async def stream_file_info(sid, p, request):
     r = stream_row(sid)
     show, cur, nxt = await ep_context(r["kind"], r["video_id"])

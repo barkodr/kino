@@ -350,3 +350,29 @@ def test_an_addon_source_shows_its_sound_in_the_player(monkeypatch):
             {"duration": 60, "video": V("h264", 1080, 8) | {"width": 1920}, "audio": [{"n": 0, "codec": "eac3", "channels": 6, "layout": "5.1(side)", "lang": "eng", "default": True}], "subs": []})))
         code, j = asyncio.run(go())
         assert j["badges"][-1] == "5.1" and j["sound_hint"] is None and j["audio"][0]["label"].endswith("EAC3 5.1")
+
+
+def test_sound_look_reads_what_the_file_really_has(monkeypatch):
+    """A source whose title says nothing can still have 5.1: the player asks once and the answer decides if it goes through the converter"""
+    kino.db()
+    sid = "s_test_look"
+    kino.db().q("INSERT OR REPLACE INTO streams (id, kind, video_id, name, label, url) VALUES (?,?,?,?,?,?)", (sid, "movie", "tt0000011", "Dunkirk", "Dunkirk 2017", "https://example.com/d.mkv"))
+    got = {"audio": [{"n": 0, "codec": "eac3", "channels": 6, "layout": "5.1(side)", "lang": "eng", "default": True}], "video": V("h264", 1080) | {"width": 1920}, "subs": []}
+
+    async def fake(r):
+        return "https://example.com/d.mkv", {}, got
+    monkeypatch.setattr(kino, "addon_probe", fake)
+
+    async def go():
+        c = await client()
+        try:
+            return (await c.get(f"/api/sound/{sid}")).json()
+        finally:
+            await c.aclose()
+    j = asyncio.run(go())
+    assert j["looked"] and "5.1" in j["badges"] and j["audio"][0]["channels"] == 6 and j["audio"][0]["label"].endswith("EAC3 5.1")
+
+    async def broken(r):
+        raise RuntimeError("no")
+    monkeypatch.setattr(kino, "addon_probe", broken)
+    assert asyncio.run(go()) == {"audio": [], "badges": [], "looked": False}
