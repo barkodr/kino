@@ -6655,7 +6655,7 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
     playlog("hls_start", fid, media_src(fid), ua_platform(request.headers.get("user-agent")), p["id"], time.time() - started,
             {"at": round(t), "copy": vargs[:2] == ["-c:v", "copy"], "probe": round(probe_s, 2), "mode": dec["mode"], "why": dec["why"][:80] or None,
              "codec": vdesc(v), "caps": (caps or {}).get("src") or None, "vt": bool(body.get("vt")) or None, "sound": sound})
-    return {"sid": sid, "url": f"/api/hls/{sid}/index.m3u8", "offset": offset, "decision": dec["mode"], "why": dec["why"], "video": vdesc(v), "sound": sound}
+    return {"sid": sid, "url": f"/api/hls/{sid}/index.m3u8", "offset": offset, "decision": dec["mode"], "why": dec["why"], "video": vdesc(v), "sound": sound, "duration": pr.get("duration") or None}
 
 
 async def video_start(path, t):
@@ -9092,7 +9092,7 @@ async def stream_sound(sid: str, p=Depends(current_profile)):
     a = next((x for x in au if x.get("default")), au[0] if au else None)
     return {"audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "", "channels": x.get("channels"), "layout": layout_label(x.get("channels"), x.get("layout")),
                        "label": audio_label(x, lang_name(x.get("lang")))} for x in au],
-            "default_audio": a["n"] if a else 0, "badges": badges(pr), "looked": True}
+            "default_audio": a["n"] if a else 0, "badges": badges(pr), "duration": pr.get("duration") or None, "looked": True}
 
 
 async def stream_file_info(sid, p, request):
@@ -9141,7 +9141,7 @@ async def stream_file_info(sid, p, request):
             "video": kv, "vdesc": vdesc(kv),
             "audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "", "channels": x.get("channels"), "layout": layout_label(x.get("channels"), x.get("layout")),
                        "label": audio_label(x, lang_name(x.get("lang")))} for x in ka[:1] if len(ka) == 1],   # one track: named in the Audio menu. More than one is picked from by the converter, not here
-            "default_audio": kd_a["n"] if kd_a else 0, "subs": [], "badges": badges(kd) if kv.get("codec") and ka else ([hint] if hint else []), "sound_hint": hint or None,
+            "default_audio": kd_a["n"] if kd_a else 0, "subs": [], "badges": badges(kd) if kv.get("codec") and ka else ([hint] if hint else []), "sound_hint": hint or None, "duration": kd.get("duration") or None,
             "download": f"/api/rstream/{sid}?dl=1", "resume": w[0]["pos"] if w and not w[0]["watched"] else 0,
             "season": cur["season"] if cur else None, "episode": cur["episode"] if cur else None,
             "ep_name": cur.get("name") if cur else None, "show_id": show_of(r["video_id"]) if cur else None,
