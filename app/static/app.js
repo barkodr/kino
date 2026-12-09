@@ -5921,7 +5921,7 @@
     if (!$("#plLogo").textContent.trim() && !$("#plLogo img")) loadLogo(info.art, info.show || info.name);
     pl.cookieless = false;
     pl.info = info; pl.cues = null; pl.subId = null; pl.upNextShown = false; pl.introSkipped = false; pl.fakeAsked = false; pl.greenChecked = false; pl.frameAt = 0;
-    pl.playedAt = 0; pl.stalls = []; pl.bufStart = 0; pl.lastSeek = 0; pl.stallAskedAt = 0; pl.sameRetries = 0; pl.hlsRestarts = []; pl.ad = 0; pl.openAt = Date.now(); pl.startLogged = false;
+    pl.playedAt = 0; pl.stalls = []; pl.bufStart = 0; pl.lastSeek = 0; pl.stallAskedAt = 0; pl.stallDismissed = false; pl.sameRetries = 0; pl.hlsRestarts = []; pl.ad = 0; pl.openAt = Date.now(); pl.startLogged = false;
     pl.vtTried = false; pl.decision = ""; pl.decisionWhy = ""; pl.firstFrameAt = 0; pl.infoLogged = false;
     pl.title = opts.title || null;
     const prefs = info.prefs || {};
@@ -6868,9 +6868,12 @@
     if (!info || pl.el.hidden || !info.stream) return;
     const now = Date.now();
     if (!pl.playedAt && pos() > 5 && !pl.v.paused) pl.playedAt = now;
-    if (!pl.playedAt || now - pl.stallAskedAt < 180000 || now - (pl.lastSeek || 0) < 10000 || !moreSources(info.id)) return;
+    // Keep Waiting is final for this source: it never asks again until another source plays or the player is opened again
+    if (!pl.playedAt || pl.stallDismissed || now - pl.stallAskedAt < 180000 || now - (pl.lastSeek || 0) < 10000 || !moreSources(info.id)) return;
     pl.stalls = pl.stalls.filter((x) => now - x[0] < 90000);
     const cur = pl.bufStart && !pl.v.paused && now - (pl.advAt || 0) > 1500 ? now - pl.bufStart : 0;
+    // It has stopped being a problem: not stuck right now and the last stop was a while ago, the video is playing fine, so no card
+    if (!cur && (!pl.stalls.length || now - pl.stalls[pl.stalls.length - 1][0] > 30000)) return;
     if (cur < 10000 && pl.stalls.reduce((a, x) => a + x[1], 0) + cur < 15000 && pl.stalls.length + (cur >= 1200 ? 1 : 0) < 3) return;
     pl.stallAskedAt = now;
     const at = pos();
@@ -6880,8 +6883,13 @@
       <div class="actions"><button class="btn primary small" id="stNext">Next Source</button><button class="btn secondary small" id="stKeep">Keep Waiting</button></div></div>`;
     box.hidden = false;
     $("#stNext").onclick = () => { box.hidden = true; nextSource(info.id, pos(), "Switched sources"); };
-    $("#stKeep").onclick = () => { box.hidden = true; pl.stalls = []; };
+    $("#stKeep").onclick = () => { box.hidden = true; pl.stalls = []; pl.stallDismissed = true; };
     $("#stNext").focus();
+    // Playing smoothly again for ten seconds: the card goes away by itself, it was only a bad patch
+    const gone = setInterval(() => {
+      if (box.hidden || !$("#stNext")) { clearInterval(gone); return; }
+      if (!pl.v.paused && !pl.bufStart && Date.now() - (pl.advAt || 0) < 1500 && Date.now() - pl.stallAskedAt > 10000 && (!pl.stalls.length || Date.now() - pl.stalls[pl.stalls.length - 1][0] > 10000)) { box.hidden = true; clearInterval(gone); }
+    }, 2000);
   }, 1000);
   // Sound but no picture: some TVs' web video plays the audio of a film and shows one frozen frame. Six seconds into a film the page looks at how many
   // pictures were really shown, and if there were none (or next to none) it hands the film over to the app's own player, from the same spot. Not for a
