@@ -5957,6 +5957,7 @@
         if (my !== PLAY_N || pl.info !== info) return;
         if (look && look.looked) {
           info.badges = look.badges;
+          if (look.duration && !info.duration) info.duration = look.duration;
           // Any surround track in it counts, and then the player's pick (the surround one in the profile's language) is made from the real list
           if ((look.audio || []).some((a) => (a.channels || 0) >= 3)) { info.audio = look.audio; info.default_audio = look.default_audio; pl.audio = pickAudio(info, prefs.audio_lang); }
           else if ((look.audio || []).length === 1) info.audio = look.audio;
@@ -6124,6 +6125,9 @@
       if (vt) body.vt = true;
       r = await api(`/api/${pl.cookieless ? "cast" : "play"}/${pl.info.id}`, body);
       pl.decision = r.decision || (vt ? "transcode" : "copy"); pl.decisionWhy = r.why || "";
+      // The real length of the video. A converted stream is made as it plays, so what the video element says grows from a few seconds to the whole
+      // thing (0:00 of 0:20, then 1:20 ...) and that also looked like a 2 minute fake copy. The server's probe knows the whole length
+      if (r.duration && !pl.info.duration) pl.info.duration = r.duration;
       // What is being sent, "Converted · 5.1" or "Converted · Stereo"
       if (r.sound) loadNote(`Converted · ${r.sound === "stereo" ? "Stereo" : r.sound}`);
       // What is really being sent stays in the header (the badges only say what the file has): "5.1 sound" while it plays
