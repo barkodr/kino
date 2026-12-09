@@ -2564,6 +2564,7 @@
             <span class="rate-group" role="group" aria-label="Rate this">${rateBtn(-1, "down", "Not for me")}${rateBtn(1, "up", "I like this")}${rateBtn(2, "love", "Love this")}</span>
             ${inCont && !up.addon ? `<button class="round-btn" id="contHide" aria-label="Remove from Continue Watching" title="Remove from Continue Watching">${ic("close")}</button>` : ""}
             ${t.kind === "movie" && up && !TV && !kidsMode() ? `<button class="round-btn" id="dlMain" aria-label="Download" title="Download">${ic("download")}</button>` : ""}
+            ${up && !up.addon && !TV && !kidsMode() ? `<button class="round-btn" id="vlcMain" aria-label="Copy link for VLC" title="Copy link for VLC">${ic("link")}</button>` : ""}
             ${t.is_admin ? `<div class="menu-wrap"><button class="round-btn" id="adminMore" aria-haspopup="true" aria-label="Admin options" title="Admin options">${ic("more")}</button>
               <div class="menu drop up-left" id="adminMenu" hidden>
                 <button class="mi" id="fixMatch">${ic("wand")} Fix Match</button>
@@ -2706,6 +2707,8 @@
       a.click();
       toast("Download started");
     };
+    const vm = $("#vlcMain");
+    if (vm) vm.onclick = () => copyVlcLink(up.id);
     const ch = $("#contHide");
     if (ch) ch.onclick = async () => {
       await api("/api/continue/hide", { file_id: up.id }).catch(() => {});
@@ -3613,7 +3616,7 @@
       v.className = "fav-video"; v.muted = true; v.playsInline = true;
       $(".art", b).appendChild(v);
       const h = new Hls({ liveSyncDurationCount: 2, maxBufferLength: 8, backBufferLength: 0, capLevelToPlayerSize: true });
-      h.loadSource(`/api/live/${favs[Number(b.dataset.fv)].id}/index.m3u8`); h.attachMedia(v);
+      h.loadSource(liveUrl(favs[Number(b.dataset.fv)].id)); h.attachMedia(v);
       h.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(() => {}));
       FAV_PV = { b, v, h };
     });
@@ -3860,7 +3863,7 @@
       // The app's own player, with the channels around this one so up and down change channel without leaving it
       const lo = Math.max(0, i - 100), near = list.slice(lo, i + 100);
       window.KinoAndroid.playNative(JSON.stringify({
-        live: true, fid: ch.id, url: `/api/live/${ch.id}/index.m3u8`, title: ch.name, sub: ch.now ? ch.now.title : "",
+        live: true, fid: ch.id, url: liveUrl(ch.id), title: ch.name, sub: ch.now ? ch.now.title : "",
         channels: near.map((c) => ({ id: c.id, name: c.name, now: c.now ? c.now.title : "", logo: c.logo || "" })), index: i - lo,
         base: location.origin, ua: navigator.userAgent, start: 0, duration: 0, art: { background: null, logo: ch.logo || null }, video: {}, subs: [], audioN: 0,
         isStream: false, moreSources: false, autoplay: false, loadStats: false, subSize: (ME.profile && ME.profile.prefs && ME.profile.prefs.sub_size) || "m",
@@ -3891,7 +3894,7 @@
     if (ch.logo) { pg.onload = () => { pg.hidden = false; }; pg.onerror = () => { pg.hidden = true; }; pg.src = img(ch.logo, 1, 240); }
     $("#pMsg").hidden = true;
     spinner(true);
-    const url = `/api/live/${ch.id}/index.m3u8`;
+    const url = liveUrl(ch.id);
     pl.mode = "live"; pl.liveStale = false; pl.liveRetries = 0;
     if (isSafari && pl.v.canPlayType("application/vnd.apple.mpegurl")) { pl.v.src = url; pl.v.play().catch(() => {}); return; }
     // The first channel waits for hls.js to arrive, a newer tune in the meantime wins
@@ -3922,7 +3925,7 @@
         pl.liveErrAt = now;
         if ((pl.liveRetries = (pl.liveRetries || 0) + 1) <= 4) {
             const ch = LIVE_NOW && LIVE_NOW.i;
-            setTimeout(() => { if (pl.hls === h && pl.info && pl.info.live && LIVE_NOW && LIVE_NOW.i === ch) { if (ahead > 3) h.startLoad(); else h.loadSource(`/api/live/${pl.info.id}/index.m3u8`); } }, 1000 * pl.liveRetries);
+            setTimeout(() => { if (pl.hls === h && pl.info && pl.info.live && LIVE_NOW && LIVE_NOW.i === ch) { if (ahead > 3) h.startLoad(); else h.loadSource(liveUrl(pl.info.id)); } }, 1000 * pl.liveRetries);
             return;
         }
         spinner(false);
@@ -3999,6 +4002,7 @@
       </section>
       ${pbCard("pbAudio", "Audio and Subtitles", "Which language plays and how subtitles look. Kino picks them by itself when a video has them.")}
         <div class="set-row"><span><b>Audio Language</b><span class="secondary">Picked automatically when a film has more than one</span></span>${sel("pAudioL", [["", "Original"], ...LANG_OPTS.map((l) => [l, l])], pr.audio_lang)}</div>
+        <div class="set-row"><span><b>Surround Sound</b><span class="secondary">Keeps 5.1 and 7.1 sound when a video is converted, on this device only. Auto asks this browser how many speakers it has, if that gets it wrong pick 5.1 or 7.1. Off is stereo</span></span>${sel("pSurr", [["auto", "Auto"], ["off", "Off"], ["6", "5.1"], ["8", "7.1"]], surroundSetting())}</div>
         <div class="set-row"><span><b>Subtitles</b><span class="secondary">Turned on automatically when the language is there</span></span>${sel("pSubL", [["", "Off"], ...LANG_OPTS.map((l) => [l, l])], pr.sub_lang)}</div>
         <div class="set-row"><span><b>Subtitle Size</b></span>${sel("pSubS", [["s", "Small"], ["m", "Medium"], ["l", "Large"], ["xl", "Extra Large"]], pr.sub_size)}</div>
         <div class="set-row"><span><b>Subtitle Colour</b></span>${sel("pSubC", [["white", "White"], ["yellow", "Yellow"], ["cyan", "Cyan"], ["green", "Green"]], pr.sub_color || "white")}</div>
@@ -4065,6 +4069,11 @@
       if (said) { said.textContent = "Saved"; clearTimeout(said._t); said._t = setTimeout(() => { said.textContent = ""; }, 1800); }
     };
     ["pAudioL", "pSubL", "pSubS", "pSubC", "pSubB", "pAuto", "pSkip", "pBlur", "pShare", "pStillAfter", "pLoadStats", "pFake", "pPrev", "pPrevSnd", "pLiveEng", "pLiveAll"].forEach((id) => $("#" + id).addEventListener("change", saveP));
+    const su = $("#pSurr"); if (su) su.onchange = () => {
+      try { localStorage.setItem(SURR_KEY, su.value); } catch (_) {}
+      try { if (window.KinoAndroid && typeof window.KinoAndroid.setSurround === "function") window.KinoAndroid.setSurround(su.value); } catch (_) {}
+      const card = su.closest(".pb-card"), said = card ? $(".pb-saved", card) : null; if (said) { said.textContent = "Saved"; setTimeout(() => { said.textContent = ""; }, 1800); }
+    };
     const si = $("#setAdminIn"); if (si) si.onclick = () => adminLogin(() => route());
     const tn = $("#pTryNative"); if (tn) tn.onclick = () => { try { window.KinoAndroid.resetPlayer(); } catch (_) {} toast("The Kino Player is back on"); route(); };
     const pp = $("#pPlayer"); if (pp) pp.onchange = () => {
@@ -5172,6 +5181,28 @@
     }
     return CAPS;
   }
+  // Surround sound, one setting per device (Settings, Playback): Auto, Off, 5.1 or 7.1. What the screen asks the server for is a channel count, 2 (stereo,
+  // the default), 6 or 8. Auto asks the browser how many channels its audio output has: 6 or more means surround. That can be wrong (Windows can send the
+  // browser to an output that isn't the default one, a TV over HDMI often says 2) so the manual choices always work. In the app the player asks Android itself
+  const SURR_KEY = "kino-surround";
+  const surroundSetting = () => { try { const v = localStorage.getItem(SURR_KEY); return ["auto", "off", "6", "8"].includes(v) ? v : "auto"; } catch (_) { return "auto"; } };
+  let AUTO_CH = null;
+  function autoChannels() {
+    if (AUTO_CH !== null) return AUTO_CH;
+    let n = 2;
+    try {
+      const C = window.AudioContext || window.webkitAudioContext;
+      if (C) { const c = new C(); n = c.destination.maxChannelCount || 2; if (c.close) c.close().catch(() => {}); }
+    } catch (_) {}
+    AUTO_CH = n >= 8 ? 8 : n >= 6 ? 6 : 2;
+    return AUTO_CH;
+  }
+  function wantChannels() {
+    try { if (window.KinoAndroid && typeof window.KinoAndroid.audioChannels === "function") return window.KinoAndroid.audioChannels(); } catch (_) {}
+    const v = surroundSetting();
+    return v === "off" ? 2 : v === "6" ? 6 : v === "8" ? 8 : autoChannels();
+  }
+  const liveUrl = (id) => `/api/live/${id}/index.m3u8${wantChannels() > 2 ? `?ch=${wantChannels()}` : ""}`;
   // The same rules as the server's video_playable: can this screen show this video (a probe of it) as it is
   function videoOk(v) {
     if (!v || !v.codec) return true;
@@ -5450,8 +5481,21 @@
   // Picks the audio track for the profile's language. Tracks are matched by there language tag first, then by the name
   // the file gives them, cause plenty of files have untagged tracks just called "English" or "ENG 5.1"
   const LANG_CODES = { English: ["en", "eng"], German: ["de", "ger", "deu"], French: ["fr", "fre", "fra"], Spanish: ["es", "spa"], Italian: ["it", "ita"], Dutch: ["nl", "dut", "nld"], Polish: ["pl", "pol"], Portuguese: ["pt", "por"], Russian: ["ru", "rus"], Japanese: ["ja", "jpn"], Korean: ["ko", "kor"], Chinese: ["zh", "chi", "zho"], Swedish: ["sv", "swe"], Danish: ["da", "dan"], Norwegian: ["no", "nor"], Finnish: ["fi", "fin"], Turkish: ["tr", "tur"], Arabic: ["ar", "ara"], Hindi: ["hi", "hin"] };
+  // A device that asked for surround takes the track with the most channels among the ones that fit (never a commentary one), stereo devices keep the old pick
+  function surroundPick(info, pool) {
+    if (wantChannels() < 6) return null;
+    const ok = (pool || info.audio || []).filter((x) => !/comment/i.test(x.label || ""));
+    const best = ok.reduce((a, b) => ((b.channels || 0) > ((a && a.channels) || 0) ? b : a), null);
+    return best && (best.channels || 0) >= 3 ? best.n : null;
+  }
   function pickAudio(info, want) {
-    if (!want || !info.audio || info.audio.length < 2) return info.default_audio;
+    if (!info.audio || info.audio.length < 2) return info.default_audio;
+    if (!want) {
+      // No language chosen: the surround track in the language of the default one
+      const d = info.audio.find((x) => x.n === info.default_audio);
+      const sp = surroundPick(info, d ? info.audio.filter((x) => x.lang === d.lang) : []);
+      return sp != null ? sp : info.default_audio;
+    }
     const codes = LANG_CODES[want] || [];
     const has = (x) => {
       const l = String(x.lang || "").toLowerCase(), lab = String(x.label || "").toLowerCase();
@@ -5460,6 +5504,8 @@
     };
     // Commentary tracks are nearly always the second english one, skip them unless theres nothing else
     const hits = info.audio.filter(has);
+    const sp = hits.length ? surroundPick(info, hits) : null;
+    if (sp != null) return sp;
     const main = hits.find((x) => !/comment/i.test(x.label || "")) || hits[0];
     return main ? main.n : info.default_audio;
   }
@@ -5986,8 +6032,6 @@
     setupDeviceButtons();
     const start = opts.from != null ? opts.from : (info.stream && info.resume) || 0;
     const vcodec = info.video && info.video.codec;
-    const dlBtn = info.download ? `<a class="btn secondary small" href="${esc(info.download)}&save=1">${ic("download")} Download</a>
-      <button class="btn secondary small" id="copyLink">${ic("link")} Copy link for VLC</button>` : "";
 
     if (info.direct && codecOk(vcodec) && videoOk(info.video) && !vtNeeded(info) && pl.audio === info.default_audio) {
       pl.mode = "direct";
@@ -6022,12 +6066,14 @@
     wakeUi();
   }
 
-  function wireCopy(info) {
-    const b = $("#copyLink");
-    if (b) b.onclick = async () => {
-      try { await navigator.clipboard.writeText(location.origin + info.download); toast("Link copied, it works for 6 hours"); }
-      catch (_) { toast("Couldn't copy, your browser blocked it"); }
-    };
+  // A link VLC (or any outside player) can open without this page's login: signed, runs out after 6 hours and only works from this network address.
+  // Paste it into VLC under Media, Open Network Stream. Works for Library files and for the addon sources
+  async function copyVlcLink(id) {
+    let url;
+    try { url = location.origin + (await api(`/api/extlink/${encodeURIComponent(id)}`, {})).url; }
+    catch (e) { toast(e.message || "Couldn't make a link for that", 5000); return; }
+    try { await navigator.clipboard.writeText(url); toast("Link copied, paste it into VLC. It works for 6 hours from this network", 5000); }
+    catch (_) { prompt("Copy this link and paste it into VLC (Media, Open Network Stream)", url); }
   }
 
   // o.vt: convert the picture whatever the server would pick (it showed no picture when copied or played directly). Remembered for the rest of
@@ -6053,10 +6099,12 @@
     loadNote([o.vt ? "Switching to a compatible stream" : "", conv ? "converting the video for this screen" : "", au && au.label, vc.dovi && !conv ? "Dolby Vision to HDR" : "", t > 1 ? `from ${clock(t)}` : ""].filter(Boolean).join(" · "));
     try {
       const body = { t, audio: pl.audio, hevc: pl.cookieless ? false : codecOk("hevc"), ad: pl.ad || 0 };
-      if (!pl.cookieless) body.caps = deviceCaps();
+      if (!pl.cookieless) { body.caps = deviceCaps(); body.ch = wantChannels(); }
       if (vt) body.vt = true;
       r = await api(`/api/${pl.cookieless ? "cast" : "play"}/${pl.info.id}`, body);
       pl.decision = r.decision || (vt ? "transcode" : "copy"); pl.decisionWhy = r.why || "";
+      // What is being sent, "Converted · 5.1" or "Converted · Stereo"
+      if (r.sound) loadNote(`Converted · ${r.sound === "stereo" ? "Stereo" : r.sound}`);
       if (pl.cookieless) r.url = location.origin + r.url;  // for AirPlay, a link that works without this page's login
     } catch (e) {
       if (my !== PLAY_N || !pl.info || mine !== pl.hlsSeq) return;
@@ -6398,7 +6446,11 @@
 
   function setupDeviceButtons() {
     // Only shows AirPlay and picture in picture when this device can actualy do them
-    const air = $("#pAir"), pip = $("#pPip"), cst = $("#pCast");
+    const air = $("#pAir"), pip = $("#pPip"), cst = $("#pCast"), vlc = $("#pVlc");
+    // Copy link for VLC, in the web and desktop player (a TV remote can't paste, the app's own player has its own menu)
+    vlc.innerHTML = ic("link");
+    vlc.hidden = !!(TV || !pl.info || pl.info.live || pl.info.recording || kidsMode());
+    vlc.onclick = () => { if (pl.info && pl.info.id) copyVlcLink(pl.info.id); };
     air.hidden = true;
     cst.hidden = true;
     cst.innerHTML = ic("cast");
@@ -6865,8 +6917,8 @@
     // Pressing play on a live channel after a while goes to what's on now instead of carrying on from where it stopped
     if (pl.info && pl.info.live && pl.mode === "live" && (pl.liveStale || Date.now() - (pl.pausedAt || Date.now()) > 20000)) {
       pl.liveStale = false; pl.liveRetries = 0;
-      if (pl.hls) { pl.hls.loadSource(`/api/live/${pl.info.id}/index.m3u8`); pl.hls.startLoad(-1); }
-      else { v.src = `/api/live/${pl.info.id}/index.m3u8`; v.play().catch(() => {}); }
+      if (pl.hls) { pl.hls.loadSource(liveUrl(pl.info.id)); pl.hls.startLoad(-1); }
+      else { v.src = liveUrl(pl.info.id); v.play().catch(() => {}); }
     }
     // On a tv the focus has to stay on the controls, not drop to something else when the picture starts again
     if (TV && !pl.el.hidden && $("#pMsg").hidden) { const a = document.activeElement; if (!a || a === document.body || !pl.el.contains(a)) { const pp = $("#pPlay"); pp && pp.focus(); } }

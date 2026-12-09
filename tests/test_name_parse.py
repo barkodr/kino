@@ -74,3 +74,52 @@ def test_squashed_episode_joins_its_show():
     k.join_squashed(files, titles)
     assert sorted(titles) == ["a", "c"]  # a film with the same letters is not touched
     assert len(titles["a"]["files"]) == 8 and files["b0"]["title_id"] == "a"
+
+
+# ---- what a release name says about its sound (a hint, ffprobe wins once the file is probed)
+AUDIO_HINTS = [
+    ("Movie.2020.1080p.BluRay.DDP5.1.Atmos.x265-GRP.mkv", 6),
+    ("Movie.2020.1080p.WEB-DL.DD+5.1.H264-GRP.mkv", 6),
+    ("Movie.2020.1080p.WEB-DL.DD5.1.H264-GRP.mkv", 6),
+    ("eastofedens01e03multi2160pnfweb-dlddp51atmosdvhdrh265-ozw.mkv", 6),
+    ("Movie.2020.2160p.UHD.BluRay.TrueHD.7.1.Atmos.HEVC-GRP.mkv", 8),
+    ("Movie.2020.2160p.UHD.BluRay.TrueHD.Atmos.HEVC-GRP.mkv", 8),
+    ("Movie.2020.1080p.BluRay.DTS-HD.MA.7.1.x264-GRP.mkv", 8),
+    ("Movie.2020.1080p.BluRay.DTS-HD.MA.5.1.x264-GRP.mkv", 6),
+    ("Movie.2020.1080p.BluRay.DTS.x264-GRP.mkv", 6),
+    ("Movie.2020.1080p.WEB.AAC2.0.H264-GRP.mkv", 2),
+    ("Movie.2020.1080p.WEB.AAC5.1.H264-GRP.mkv", 6),
+    ("Movie.2020.1080p.WEB.EAC3.6.1.H264-GRP.mkv", 7),
+    ("Movie.2020.1080p.WEB.DD4.0.H264-GRP.mkv", 4),
+    ("Movie.2020.1080p.WEB.AC3.4.1.H264-GRP.mkv", 5),
+    ("Movie.2020.1080p.BluRay.5.1.x264-GRP.mkv", 6),
+    ("Movie.1972.576p.DVD.Quad.XviD.avi", 4),
+    ("Movie.2020.1080p.WEB.H264-GRP.mkv", None),       # nothing said
+    ("Chicken.Run.2.0.2000.1080p.WEB.H264-GRP.mkv", None),   # a 2.0 in a title isn't sound
+    ("Movie.2020.1080p.WEB.AAC.H264-GRP.mkv", None),   # AAC with no number says nothing
+]
+
+
+@pytest.mark.parametrize("name,want", AUDIO_HINTS)
+def test_audio_hint_from_release_name(name, want):
+    assert k.audio_hint(name) == want
+
+
+def test_audio_rank_only_counts_surround():
+    assert k.audio_rank("Movie.DDP5.1.mkv") == 1 and k.audio_rank("Movie.AAC2.0.mkv") == 0 and k.audio_rank("Movie.mkv") == 0
+
+
+def test_sync_reads_names_like_the_server():
+    """sync/sync.py runs on its own so it has its own copy of the name reading, the two must agree"""
+    import importlib.util
+    import os
+    from pathlib import Path
+    os.environ.setdefault("TORBOX_API_KEY", "x")
+    src = (Path(__file__).resolve().parent.parent / "sync" / "sync.py").read_text()
+    start = src.index("AUDIO_CODEC_RX = ")
+    end = src.index("def media_key")
+    ns = {"re": __import__("re")}
+    exec(src[start:end], ns)
+    for name, want in AUDIO_HINTS:
+        assert ns["audio_hint"](name) == want == k.audio_hint(name)
+        assert ns["audio_rank"](name) == k.audio_rank(name)

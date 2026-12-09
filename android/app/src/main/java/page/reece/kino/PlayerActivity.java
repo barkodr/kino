@@ -963,7 +963,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         new Thread(() -> {
             try {
                 JSONObject body = new JSONObject().put("t", at).put("audio", info.optInt("audioN", 0)).put("hevc", hasDecoder("video/hevc")).put("ad", audioDelay)
-                        .put("caps", new JSONObject(Caps.json(this)));
+                        .put("caps", new JSONObject(Caps.json(this))).put("ch", Caps.wantChannels(this));
                 if (vt) body.put("vt", true);
                 JSONObject r = new JSONObject(post("/api/play/" + Uri.encode(fid), body.toString()));
                 runOnUiThread(() -> {
@@ -1666,7 +1666,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
 
     private void retuneLive() {
         h.removeCallbacks(liveStall);
-        eng.open(base + "/api/live/" + fid + "/index.m3u8" + (liveTc ? "?tc=1" : ""), true, -1, new ArrayList<>());
+        eng.open(base + "/api/live/" + fid + "/index.m3u8" + (liveTc ? "?tc=1" : "") + (Caps.wantChannels(this) > 2 ? (liveTc ? "&" : "?") + "ch=" + Caps.wantChannels(this) : ""), true, -1, new ArrayList<>());
     }
 
     private void switchChannel(int d) {

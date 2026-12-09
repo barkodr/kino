@@ -22,6 +22,23 @@ final class Caps {
 
     private Caps() { }
 
+    /**
+     * How many audio channels this device wants from the server: 2 (stereo, the default), 6 (5.1) or 8 (7.1). Settings, Playback has Surround Sound per
+     * device (auto, off, 5.1, 7.1, kept in the app's preferences by the page). Auto asks the audio output what it can do, 6 or more means surround
+     */
+    static int wantChannels(Context c) {
+        String s = c.getSharedPreferences("kino", Context.MODE_PRIVATE).getString("surround", "auto");
+        if ("off".equals(s)) return 2;
+        if ("6".equals(s)) return 6;
+        if ("8".equals(s)) return 8;
+        try {
+            int n = androidx.media3.exoplayer.audio.AudioCapabilities.getCapabilities(c).getMaxChannelCount();
+            return n >= 8 ? 8 : n >= 6 ? 6 : 2;
+        } catch (Throwable ignored) {
+            return 2;
+        }
+    }
+
     static synchronized String json(Context c) {
         if (cached != null) return cached;
         JSONObject o = new JSONObject();
