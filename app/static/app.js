@@ -6027,7 +6027,7 @@
     }
     const f = t && t.files.find((x) => x.id === fid);
     $("#pSub").textContent = info.stream ? [info.season != null ? epLabel(info.season, info.episode) : "", nice(info.ep_name || ""), ...(info.badges || [])].filter(Boolean).join("  ")
-      : t && t.kind === "series" && f ? `${epLabel(f.season, f.episode)}${f.ep_name ? "  " + nice(f.ep_name) : ""}` : (info.badges || []).join("  ");
+      : t && t.kind === "series" && f ? [`${epLabel(f.season, f.episode)}${f.ep_name ? "  " + nice(f.ep_name) : ""}`, ...(info.badges || [])].join("  ") : (info.badges || []).join("  ");
     buildMenus();
     setupDeviceButtons();
     const start = opts.from != null ? opts.from : (info.stream && info.resume) || 0;
@@ -6105,6 +6105,8 @@
       pl.decision = r.decision || (vt ? "transcode" : "copy"); pl.decisionWhy = r.why || "";
       // What is being sent, "Converted · 5.1" or "Converted · Stereo"
       if (r.sound) loadNote(`Converted · ${r.sound === "stereo" ? "Stereo" : r.sound}`);
+      // What is really being sent stays in the header (the badges only say what the file has): "5.1 sound" while it plays
+      const ps = $("#pSub"); if (ps && r.sound && r.sound !== "stereo" && !ps.textContent.includes("sound")) ps.textContent = `${ps.textContent}  ${r.sound} sound`.trim();
       if (pl.cookieless) r.url = location.origin + r.url;  // for AirPlay, a link that works without this page's login
     } catch (e) {
       if (my !== PLAY_N || !pl.info || mine !== pl.hlsSeq) return;
