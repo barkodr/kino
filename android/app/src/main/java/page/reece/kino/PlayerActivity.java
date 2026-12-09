@@ -1690,6 +1690,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     }
     // Buffering watch: when this source keeps stopping to load it offers the next one, or moves on by itself
     private long bufStart, lastSeekAt, stallAskedAt, playedAt;
+    // Keep Waiting is final for this source: no more buffering card until another source plays or the player is opened again
+    private boolean stallDismissed;
     private int sameRetries;
     private final java.util.ArrayDeque<long[]> stalls = new java.util.ArrayDeque<>();
 
@@ -1710,8 +1712,10 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             return;
         }
         if (loading || card != null || errorShown || !sourceCanMoveOn() || playedAt == 0) return;
-        if (now - stallAskedAt < 180000 || now - lastSeekAt < 10000) return;
+        if (stallDismissed || now - stallAskedAt < 180000 || now - lastSeekAt < 10000) return;
         while (!stalls.isEmpty() && now - stalls.peekFirst()[0] > 90000) stalls.pollFirst();
+        // Not stuck right now and the last stop was a while ago: it is playing fine, so no card
+        if (bufStart == 0 && (stalls.isEmpty() || now - stalls.peekLast()[0] > 30000)) return;
         long total = 0;
         for (long[] x : stalls) total += x[1];
         long cur = bufStart > 0 ? now - bufStart : 0;
@@ -1722,7 +1726,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         LinearLayout c = dialog("This source keeps buffering", "Another source might play smoother. Kino can switch and carry on from " + clock(pos()) + ".");
         TextView next = pill("Next Source", true), keep = pill("Keep Waiting", false);
         next.setOnClickListener(v -> { closeDialog(); moveOn("Switched sources", pos(), false); });
-        keep.setOnClickListener(v -> { closeDialog(); stalls.clear(); });
+        keep.setOnClickListener(v -> { closeDialog(); stalls.clear(); stallDismissed = true; });
         buttons(c, next, keep);
     }
 

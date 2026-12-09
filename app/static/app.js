@@ -5482,6 +5482,8 @@
   // the file gives them, cause plenty of files have untagged tracks just called "English" or "ENG 5.1"
   const LANG_CODES = { English: ["en", "eng"], German: ["de", "ger", "deu"], French: ["fr", "fre", "fra"], Spanish: ["es", "spa"], Italian: ["it", "ita"], Dutch: ["nl", "dut", "nld"], Polish: ["pl", "pol"], Portuguese: ["pt", "por"], Russian: ["ru", "rus"], Japanese: ["ja", "jpn"], Korean: ["ko", "kor"], Chinese: ["zh", "chi", "zho"], Swedish: ["sv", "swe"], Danish: ["da", "dan"], Norwegian: ["no", "nor"], Finnish: ["fi", "fin"], Turkish: ["tr", "tur"], Arabic: ["ar", "ara"], Hindi: ["hi", "hin"] };
   // A device that asked for surround takes the track with the most channels among the ones that fit (never a commentary one), stereo devices keep the old pick
+  // A source that has surround sound: its probed tracks say so, or (not looked at yet) its title does
+  const hasSurround = (info) => !!(info.sound_hint && !/stereo|mono/i.test(info.sound_hint)) || (info.audio || []).some((a) => (a.channels || 0) >= 3) || (info.badges || []).some((b) => /^[3-7]\.[01]/.test(b));
   function surroundPick(info, pool) {
     if (wantChannels() < 6) return null;
     const ok = (pool || info.audio || []).filter((x) => !/comment/i.test(x.label || ""));
@@ -5919,7 +5921,7 @@
     if (!$("#plLogo").textContent.trim() && !$("#plLogo img")) loadLogo(info.art, info.show || info.name);
     pl.cookieless = false;
     pl.info = info; pl.cues = null; pl.subId = null; pl.upNextShown = false; pl.introSkipped = false; pl.fakeAsked = false; pl.greenChecked = false; pl.frameAt = 0;
-    pl.playedAt = 0; pl.stalls = []; pl.bufStart = 0; pl.lastSeek = 0; pl.stallAskedAt = 0; pl.sameRetries = 0; pl.hlsRestarts = []; pl.ad = 0; pl.openAt = Date.now(); pl.startLogged = false;
+    pl.playedAt = 0; pl.stalls = []; pl.bufStart = 0; pl.lastSeek = 0; pl.stallAskedAt = 0; pl.stallDismissed = false; pl.sameRetries = 0; pl.hlsRestarts = []; pl.ad = 0; pl.openAt = Date.now(); pl.startLogged = false;
     pl.vtTried = false; pl.decision = ""; pl.decisionWhy = ""; pl.firstFrameAt = 0; pl.infoLogged = false;
     pl.title = opts.title || null;
     const prefs = info.prefs || {};
@@ -5932,7 +5934,7 @@
     $("#pTitle").textContent = t ? t.name : info.name;
     nowPlaying(info, t);
     if (info.stream && info.src) {
-      $("#pSub").textContent = [info.season != null ? epLabel(info.season, info.episode) : "", nice(info.ep_name || "")].filter(Boolean).join("  ");
+      $("#pSub").textContent = [info.season != null ? epLabel(info.season, info.episode) : "", nice(info.ep_name || ""), ...(info.badges || [])].filter(Boolean).join("  ");
       buildMenus();
       setupDeviceButtons();
       // The same as the app's player: an addon's source gets its link on the server first, while this loading screen says so
@@ -5942,8 +5944,12 @@
         if (p) { closePlayer(true, true); prepFailed(fid, opts.from, p); return; }
       }
       // A source whose picture this screen can't show (known from an earlier look, or it showed no picture here before): the server converts it
-      if (info.convert && (!videoOk(info.video) || vtNeeded(info))) {
-        await startHls(opts.from != null ? opts.from : info.resume || 0, { vt: true });
+      // Also a source with surround sound on a screen that asked for it: played as it is, this browser would do whatever it does with the file's own
+      // sound (an mkv with EAC3 or DTS often comes out as stereo or nothing). Through the server the sound is AAC 5.1, and the picture is copied when
+      // the screen can show it as it is (the server decides), so nothing is re-encoded for it
+      const picture = !videoOk(info.video) || vtNeeded(info);
+      if (info.convert && (picture || (wantChannels() >= 6 && hasSurround(info)))) {
+        await startHls(opts.from != null ? opts.from : info.resume || 0, picture ? { vt: true } : {});
         pl.evStarted = false; pl.subUserSet = false;
         pl.saveT = setInterval(saveProgress, 10000);
         wakeUi();
@@ -6027,7 +6033,7 @@
     }
     const f = t && t.files.find((x) => x.id === fid);
     $("#pSub").textContent = info.stream ? [info.season != null ? epLabel(info.season, info.episode) : "", nice(info.ep_name || ""), ...(info.badges || [])].filter(Boolean).join("  ")
-      : t && t.kind === "series" && f ? `${epLabel(f.season, f.episode)}${f.ep_name ? "  " + nice(f.ep_name) : ""}` : (info.badges || []).join("  ");
+      : t && t.kind === "series" && f ? [`${epLabel(f.season, f.episode)}${f.ep_name ? "  " + nice(f.ep_name) : ""}`, ...(info.badges || [])].join("  ") : (info.badges || []).join("  ");
     buildMenus();
     setupDeviceButtons();
     const start = opts.from != null ? opts.from : (info.stream && info.resume) || 0;
@@ -6105,6 +6111,8 @@
       pl.decision = r.decision || (vt ? "transcode" : "copy"); pl.decisionWhy = r.why || "";
       // What is being sent, "Converted · 5.1" or "Converted · Stereo"
       if (r.sound) loadNote(`Converted · ${r.sound === "stereo" ? "Stereo" : r.sound}`);
+      // What is really being sent stays in the header (the badges only say what the file has): "5.1 sound" while it plays
+      const ps = $("#pSub"); if (ps && r.sound && r.sound !== "stereo" && !ps.textContent.includes("sound")) ps.textContent = `${ps.textContent}  ${r.sound} sound`.trim();
       if (pl.cookieless) r.url = location.origin + r.url;  // for AirPlay, a link that works without this page's login
     } catch (e) {
       if (my !== PLAY_N || !pl.info || mine !== pl.hlsSeq) return;
@@ -6492,7 +6500,7 @@
     $("#pAudio").hidden = !!(info.live || info.recording) && info.audio.length < 2;
     // Audio tracks, then Audio Sync: resync on the spot, or shift the sound earlier or later if a file is out
     const ads = [[-1, "1s Earlier"], [-0.5, "0.5s Earlier"], [-0.25, "0.25s Earlier"], [0, "In Sync"], [0.25, "0.25s Later"], [0.5, "0.5s Later"], [1, "1s Later"]];
-    $("#mAudio").innerHTML = (info.audio.length > 1 ? info.audio.map((a) => `<button data-a="${a.n}"><span class="chk">${a.n === pl.audio ? ic("check") : ""}</span>${esc(a.label)}</button>`).join("") + `<div class="menu-sep"></div>` : "")
+    $("#mAudio").innerHTML = (info.audio.length === 1 ? `<div class="menu-label">${esc(info.audio[0].label)}</div><div class="menu-sep"></div>` : "") + (info.audio.length > 1 ? info.audio.map((a) => `<button data-a="${a.n}"><span class="chk">${a.n === pl.audio ? ic("check") : ""}</span>${esc(a.label)}</button>`).join("") + `<div class="menu-sep"></div>` : "")
       + `<div class="menu-label">Audio Sync</div><button data-resync="1"><span class="chk"></span>Resync Now</button>`
       + (info.live || info.recording ? "" : ads.map(([v, l]) => `<button data-ad="${v}"><span class="chk">${v === (pl.ad || 0) ? ic("check") : ""}</span>Sound ${l}</button>`).join(""));
     $("#pSubs").innerHTML = ic("cc");
@@ -6860,9 +6868,12 @@
     if (!info || pl.el.hidden || !info.stream) return;
     const now = Date.now();
     if (!pl.playedAt && pos() > 5 && !pl.v.paused) pl.playedAt = now;
-    if (!pl.playedAt || now - pl.stallAskedAt < 180000 || now - (pl.lastSeek || 0) < 10000 || !moreSources(info.id)) return;
+    // Keep Waiting is final for this source: it never asks again until another source plays or the player is opened again
+    if (!pl.playedAt || pl.stallDismissed || now - pl.stallAskedAt < 180000 || now - (pl.lastSeek || 0) < 10000 || !moreSources(info.id)) return;
     pl.stalls = pl.stalls.filter((x) => now - x[0] < 90000);
     const cur = pl.bufStart && !pl.v.paused && now - (pl.advAt || 0) > 1500 ? now - pl.bufStart : 0;
+    // It has stopped being a problem: not stuck right now and the last stop was a while ago, the video is playing fine, so no card
+    if (!cur && (!pl.stalls.length || now - pl.stalls[pl.stalls.length - 1][0] > 30000)) return;
     if (cur < 10000 && pl.stalls.reduce((a, x) => a + x[1], 0) + cur < 15000 && pl.stalls.length + (cur >= 1200 ? 1 : 0) < 3) return;
     pl.stallAskedAt = now;
     const at = pos();
@@ -6872,8 +6883,13 @@
       <div class="actions"><button class="btn primary small" id="stNext">Next Source</button><button class="btn secondary small" id="stKeep">Keep Waiting</button></div></div>`;
     box.hidden = false;
     $("#stNext").onclick = () => { box.hidden = true; nextSource(info.id, pos(), "Switched sources"); };
-    $("#stKeep").onclick = () => { box.hidden = true; pl.stalls = []; };
+    $("#stKeep").onclick = () => { box.hidden = true; pl.stalls = []; pl.stallDismissed = true; };
     $("#stNext").focus();
+    // Playing smoothly again for ten seconds: the card goes away by itself, it was only a bad patch
+    const gone = setInterval(() => {
+      if (box.hidden || !$("#stNext")) { clearInterval(gone); return; }
+      if (!pl.v.paused && !pl.bufStart && Date.now() - (pl.advAt || 0) < 1500 && Date.now() - pl.stallAskedAt > 10000 && (!pl.stalls.length || Date.now() - pl.stalls[pl.stalls.length - 1][0] > 10000)) { box.hidden = true; clearInterval(gone); }
+    }, 2000);
   }, 1000);
   // Sound but no picture: some TVs' web video plays the audio of a film and shows one frozen frame. Six seconds into a film the page looks at how many
   // pictures were really shown, and if there were none (or next to none) it hands the film over to the app's own player, from the same spot. Not for a
