@@ -280,7 +280,7 @@
     const opt = { method: method || (body !== undefined ? "POST" : "GET"), headers: { "X-Kino": "1" }, credentials: "same-origin" };
     if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
     // Starting a stream, asking addons and making a backup can take a while, so those get longer
-    const slow = /^\/api\/(play\/|streams\/|admin\/(backups|stress))/.test(url);
+    const slow = /^\/api\/(play\/|streams\/|file\/|prepare\/|admin\/(backups|stress))/.test(url);
     const ac = new AbortController(), tm = setTimeout(() => ac.abort(), slow ? 90000 : 20000);
     if (sig) { if (sig.aborted) ac.abort(); else sig.addEventListener("abort", () => ac.abort(), { once: true }); }
     opt.signal = ac.signal;
@@ -4850,11 +4850,12 @@
 
   async function pageServer() {
     app.innerHTML = topbar("server") + `<main class="page admin-page"><h1 class="large-title">Server</h1><div id="srvBody"><div class="card skel" style="height:220px"></div></div>
-      <div id="stress"></div><div id="srvErrors"></div><div id="playLog"></div><div id="backups"></div><div id="appLog"></div><div id="storageReview"></div></main>`;
+      <div id="stress"></div><div id="srvErrors"></div><div id="handoffLog"></div><div id="playLog"></div><div id="backups"></div><div id="appLog"></div><div id="storageReview"></div></main>`;
     wireTopbar();
     startPoll(drawServer, 3000);
     drawStress();
     drawSrvErrors();
+    drawHandoffLog();
     drawPlayLog();
     drawBackups();
     drawAppLog();
@@ -4938,6 +4939,21 @@
       <p class="secondary set-hint">When videos stopped to load, started slowly or broke off, from the players and from the server. Kept for 2 weeks.</p>
       <p class="set-hint">${sumLine ? `<b>Last 24 hours</b><br>${sumLine}` : "No stops to load in the last 24 hours."}${r.top.length ? `<br>Most stops: ${r.top.map((x) => `${esc(x.name || "?")} (${x.n}, ${Math.round(x.s || 0)} s)`).join(", ")}` : ""}</p>
       <div class="list">${items.map((x) => `<div class="li"><span class="grow" style="white-space:normal;overflow-wrap:anywhere"><b>${esc(PLOG_NAMES[x.kind] || x.kind)}${x.secs != null ? ` ${x.secs < 10 ? x.secs.toFixed(1) : Math.round(x.secs)} s` : ""}</b> ${esc(x.name || "")}<br><span class="secondary">${esc(detail(x))}</span></span><span class="r">${esc(when(x.at))}</span></div>`).join("")}</div></section>`;
+  }
+
+  // Every step of moving on to the next episode in order (the page's and the app player's), with a button that copies it as text to send on
+  async function drawHandoffLog() {
+    const r = await api("/api/admin/playlog/handoff").catch(() => null);
+    const box = $("#handoffLog");
+    if (!r || !box) return;
+    const line = (x) => { const d = x.data || {}; const { stage, app, tv, ...rest } = d; const t = new Date(x.at * 1000);
+      return `${t.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${t.toLocaleTimeString()}  ${x.platform || ""}  ${stage || "?"}  ${x.media || ""}  ${Object.entries(rest).map(([k, v]) => `${k}=${v}`).join(" ")}${app ? `  app ${app}` : ""}`; };
+    const text = r.items.slice(-120).map(line).join("\n");
+    box.innerHTML = `<section class="card backups"><div class="sr-head"><div><h2 class="set-title">Next Episode Log</h2>
+      <p class="secondary set-hint">Every step of moving on to the next episode, from the page and the app's player, newest last. Press Copy and send it on.</p></div>
+      <button class="btn secondary small" id="hoCopy">Copy</button></div>
+      <pre class="note" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:340px;overflow:auto">${r.items.length ? esc(text) : "Nothing yet. Play an episode and go on to the next one."}</pre></section>`;
+    $("#hoCopy").onclick = async () => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch (_) { toast("Couldn't copy, select the text instead", 4000); } };
   }
 
   // What the tv apps reported, mainly the page crashing or being closed by android for memory
@@ -5512,6 +5528,7 @@
     NATIVE = { fid, info, opts };
     pl.title = t || null;
     const n = info.next;
+    warmNext(fid, n);
     // The page can be let go while the player is open (a TV low on memory), what is needed to move on to the next episode afterwards is kept
     // The pictures the loading screen is showing right now come first, so the app's player opens on the very same screen
     const shown = LOAD.on ? LOAD.art || {} : {};
@@ -5590,6 +5607,8 @@
   }
   window.kinoNativeDone = (r) => {
     const cur = NATIVE; NATIVE = null; NATIVE_BUSY = 0;
+    // Everything the player says as it closes goes in the log first, so what happened next can be read in order
+    hlog("native_done", r ? { fid: r.fid, ended: !!r.ended, goNext: !!r.goNext, chain: !!r.chain, chainEnd: !!r.chainEnd, why: r.why || "", pos: Math.round(r.pos || 0), dur: Math.round(r.dur || 0), err: r.error || "", cancelled: !!r.cancelled, hadNative: !!cur, hasNext: !!(cur ? cur.info.next : r.next) } : { empty: true });
     if (!r) { splashOff(); return; }
     let keptStart = null;
     try { keptStart = JSON.parse(sessionStorage.getItem("kino-native") || "null"); } catch (_) {}
@@ -5659,7 +5678,7 @@
     // The player says it ran to the end (or moved on to the next episode): that one is finished
     // The player sends its last place itself as it closes (from the credits, so not always counted as finished). The mark goes a moment after it,
     // when they went at the same time the place could land last and the episode came back as half watched
-    const marked = r.ended && r.fid && !String(r.fid).startsWith("s") ? new Promise((ok) => setTimeout(ok, 800)).then(() => api("/api/watched", { file_id: r.fid, watched: true })).catch(() => {}) : Promise.resolve();
+    const marked = r.ended && r.fid ? new Promise((ok) => setTimeout(ok, 800)).then(() => api("/api/watched", { file_id: r.fid, watched: true })).catch(() => {}) : Promise.resolve();
     // goNext is Play Now on its up next card, that one moves on even with autoplay off. chain means the player is still up on its loading
     // screen waiting for it, so the next episode starts in there and the page behind never shows
     if (r.ended && n && (auto || r.goNext)) { hlog("chain_start", { from: r.fid, inPlace: !!r.chain, reloaded: !cur }); return nextFrom(n, cur ? cur.opts.title : null, r.titleId, !!r.chain); }
@@ -5721,6 +5740,22 @@
       if (inPlace && !me.dropped) { try { window.KinoAndroid.nextFailed(); } catch (_) {} }
       if (me.dropped && ME.profile) setTimeout(softRoute, 300);
     }
+  }
+  // The next episode's sources (and the file's details, which probes it) are looked up a while after an episode starts, so pressing Next only has
+  // to open what is already known. Before, all of it started after the press and a slow addon or a cold Storage Box file meant a long wait
+  let WARMED = "";
+  function warmNext(fid, n) {
+    if (!n || OFFLINE || WARMED === fid) return;
+    WARMED = fid;
+    setTimeout(async () => {
+      try {
+        if (n.video_id) {
+          const r = await api(`/api/streams/series/${encodeURIComponent(n.video_id)}`);
+          hlog("warm_next", { ep: n.video_id, n: r.streams.length });
+          if (r.streams.length) await api(`/api/file/${r.streams[0].id}`);
+        } else if (n.id) { await api(`/api/file/${n.id}`); hlog("warm_next", { ep: n.id }); }
+      } catch (e) { hlog("warm_next", { ep: n.video_id || n.id, fail: e.message }); }
+    }, 25000);
   }
   // What happened moving from one episode to the next, into the playback log (Server, Playback) so a next episode that didnt start can be traced
   function hlog(stage, data) {
