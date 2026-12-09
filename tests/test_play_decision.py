@@ -295,6 +295,8 @@ def test_play_start_sends_surround_to_a_screen_that_asked(fid, monkeypatch):
             r = await c.post(f"/api/play/{fid}", json={"t": 0, "audio": 1, "caps": GTV4K, "ch": 6})
             a = seen[-1]
             assert r.json()["sound"] == "5.1" and a[a.index("-ac") + 1] == "6" and a[a.index("-b:a") + 1] == "384k"
+            # The whole length is sent, a converted stream is made as it plays so the player can't know it from the stream itself
+            assert r.json()["duration"] == 60
             assert a[a.index("-af") + 1].endswith("aformat=channel_layouts=5.1") and "aresample=async=1000" in a[a.index("-af") + 1]
             # A screen asking for 8 gets 5.1 from a 5.1 track, never an invented 7.1
             r = await c.post(f"/api/play/{fid}", json={"t": 0, "audio": 1, "caps": GTV4K, "ch": 8})
@@ -357,7 +359,7 @@ def test_sound_look_reads_what_the_file_really_has(monkeypatch):
     kino.db()
     sid = "s_test_look"
     kino.db().q("INSERT OR REPLACE INTO streams (id, kind, video_id, name, label, url) VALUES (?,?,?,?,?,?)", (sid, "movie", "tt0000011", "Dunkirk", "Dunkirk 2017", "https://example.com/d.mkv"))
-    got = {"audio": [{"n": 0, "codec": "eac3", "channels": 6, "layout": "5.1(side)", "lang": "eng", "default": True}], "video": V("h264", 1080) | {"width": 1920}, "subs": []}
+    got = {"duration": 3600, "audio": [{"n": 0, "codec": "eac3", "channels": 6, "layout": "5.1(side)", "lang": "eng", "default": True}], "video": V("h264", 1080) | {"width": 1920}, "subs": []}
 
     async def fake(r):
         return "https://example.com/d.mkv", {}, got
@@ -370,7 +372,7 @@ def test_sound_look_reads_what_the_file_really_has(monkeypatch):
         finally:
             await c.aclose()
     j = asyncio.run(go())
-    assert j["looked"] and "5.1" in j["badges"] and j["audio"][0]["channels"] == 6 and j["audio"][0]["label"].endswith("EAC3 5.1")
+    assert j["looked"] and j["duration"] == 3600 and "5.1" in j["badges"] and j["audio"][0]["channels"] == 6 and j["audio"][0]["label"].endswith("EAC3 5.1")
 
     async def broken(r):
         raise RuntimeError("no")
