@@ -189,3 +189,38 @@ def test_watchdog_writes_its_status_when_a_remount_hangs(tmp_path, monkeypatch):
     w.main()
     st = json.loads(w.STATUS.read_text())
     assert st["ok"] is False and st["remounts"] == 1 and st["last_error"]
+
+
+def test_an_addon_episode_can_be_marked_watched(fid):
+    """Moving on from an addon episode at its credits left it half watched (the mark was refused for stream ids), so Play offered it again"""
+    sid = "s_test_watch"
+    kino.db().q("INSERT OR REPLACE INTO streams (id, kind, video_id, name, url) VALUES (?,?,?,?,?)", (sid, "series", "tt0000009:1:1", "x", "https://example.com/a.mp4"))
+
+    async def go():
+        c = await client()
+        await c.post("/api/progress", json={"file_id": sid, "pos": 1500, "dur": 3000})
+        r = await c.post("/api/watched", json={"file_id": sid, "watched": True})
+        bad = await c.post("/api/watched", json={"file_id": "s_nope", "watched": True})
+        await c.aclose()
+        return r.status_code, bad.status_code
+    ok, bad = asyncio.run(go())
+    assert ok == 200 and bad == 404
+    row = kino.db().q("SELECT watched FROM watch WHERE file_id = ?", (sid,))
+    assert row and row[0]["watched"] == 1
+
+
+def test_the_next_episode_log_reads_back_whatever_was_sent(fid):
+    big = {"stage": "chain_start", "caps": "x" * 2000, "why": "y" * 500}
+    assert json.loads(kino.playlog_json(big))["stage"] == "chain_start"
+    assert json.loads(kino.playlog_json({"stage": "a" * 5000, "k": [1] * 2000}))
+    kino.playlog("handoff", "s_test_watch", "addon", "TV app", None, None, {"stage": "player_waiting", "app": "5.9"})
+    kino.db().q("INSERT INTO playlog (at, kind, data) VALUES (?, 'handoff', ?)", (time.time(), '{"broken'))   # a row cut off by the old limit
+
+    async def go():
+        c = await client()
+        r = await c.get("/api/admin/playlog/handoff")
+        await c.aclose()
+        return r.status_code
+    # Needs the admin login, which this client doesn't have: refused, not a crash
+    assert asyncio.run(go()) in (401, 403)
+    assert kino.playlog_loads('{"broken')["raw"]

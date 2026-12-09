@@ -6122,7 +6122,9 @@ async def watched(request: Request, p=Depends(current_profile)):
             raise HTTPException(404, "Unknown title")
         fids = t["files"]
     else:
-        fids = [x for x in [str(b.get("file_id"))] if x in LIB["files"]]
+        # An addon episode (a stream id) counts too: it used to be refused, so an episode played from the addons and moved on from
+        # at its credits stayed half watched and Play offered it again
+        fids = [x for x in [str(b.get("file_id"))] if x in LIB["files"] or (x.startswith("s") and db().q("SELECT 1 FROM streams WHERE id = ?", (x,)))]
         if not fids:
             raise HTTPException(404, "Unknown file")
     set_watched(p["id"], fids, bool(b.get("watched")))
@@ -10185,12 +10187,24 @@ def ua_platform(ua):
     return "Other"
 
 
+def playlog_json(data):
+    """The event's details as JSON that always reads back: cut off at 600 characters it was broken JSON, and one such row made the whole log fail to load"""
+    if not data:
+        return None
+    out = json.dumps(data)
+    if len(out) <= 600:
+        return out
+    d = {k: (v[:80] if isinstance(v, str) else v) for k, v in data.items() if k != "caps"}
+    out = json.dumps(d)
+    return out if len(out) <= 900 else json.dumps({"stage": str(d.get("stage") or "")[:40], "why": "details too long"})
+
+
 def playlog(kind, media=None, src=None, platform=None, profile_id=None, secs=None, data=None, at=None):
     """One row in the playback log, never lets a problem here get in the way of playing"""
     try:
         db().q("INSERT INTO playlog (at, profile_id, media, src, platform, kind, secs, data) VALUES (?,?,?,?,?,?,?,?)",
                (at or time.time(), profile_id, (media or "")[:80] or None, src, platform, kind,
-                None if secs is None else round(float(secs), 2), json.dumps(data)[:600] if data else None))
+                None if secs is None else round(float(secs), 2), playlog_json(data)))
         PLAYLOG_N[0] += 1
         if PLAYLOG_N[0] % 200 == 1:
             db().q("DELETE FROM playlog WHERE at < ? OR id <= (SELECT MAX(id) FROM playlog) - ?", (time.time() - PLAYLOG_DAYS * 86400, PLAYLOG_MAX))
@@ -10235,6 +10249,22 @@ def playlog_name(mid):
     return mid
 
 
+def playlog_loads(x):
+    try:
+        return json.loads(x) if x else None
+    except ValueError:
+        return {"raw": str(x)[:200]}
+
+
+@app.get("/api/admin/playlog/handoff")
+async def playlog_handoff(admin=Depends(require_admin), limit: int = 200):
+    """Every step of moving on to the next episode, oldest first, with the player's own steps, for the Next Episode log on the Server page"""
+    rows = db().q("SELECT * FROM playlog WHERE kind = 'handoff' ORDER BY id DESC LIMIT ?", (max(1, min(limit, 1000)),))
+    names = {r["id"]: r["name"] for r in db().q("SELECT id, name FROM profiles")}
+    return {"items": [{"at": r["at"], "media": r["media"], "src": r["src"], "platform": r["platform"], "profile": names.get(r["profile_id"]),
+                       "name": playlog_name(r["media"]) if r["media"] else None, "data": playlog_loads(r["data"])} for r in reversed(rows)]}
+
+
 @app.get("/api/admin/playlog")
 async def playlog_get(admin=Depends(require_admin)):
     since = time.time() - 86400
@@ -10242,7 +10272,7 @@ async def playlog_get(admin=Depends(require_admin)):
     day = db().q("SELECT kind, platform, src, COUNT(*) n, SUM(secs) s FROM playlog WHERE at > ? GROUP BY kind, platform, src", (since,))
     names = {r["id"]: r["name"] for r in db().q("SELECT id, name FROM profiles")}
     top = db().q("SELECT media, COUNT(*) n, SUM(secs) s FROM playlog WHERE at > ? AND kind = 'stall' GROUP BY media ORDER BY s DESC LIMIT 5", (since,))
-    return {"items": [{**dict(r), "data": json.loads(r["data"]) if r["data"] else None, "name": playlog_name(r["media"]) if r["media"] else None,
+    return {"items": [{**dict(r), "data": playlog_loads(r["data"]), "name": playlog_name(r["media"]) if r["media"] else None,
                        "profile": names.get(r["profile_id"])} for r in rows],
             "day": [dict(r) for r in day], "top": [{**dict(r), "name": playlog_name(r["media"])} for r in top]}
 

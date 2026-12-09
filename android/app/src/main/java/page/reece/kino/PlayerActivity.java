@@ -1072,6 +1072,21 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         return d;
     }
 
+    /** One step of moving on to the next episode, in the server's Next Episode log (the page's steps are there too), so what this side did can be read */
+    private void hev(String stage, String why) {
+        slog("handoff " + stage + (why == null ? "" : " " + why));
+        final String f = fid, st = stage, w = why;
+        final double p = eng != null ? pos() : 0;
+        new Thread(() -> {
+            try {
+                JSONObject d = new JSONObject().put("stage", "player_" + st).put("app", BuildConfig.VERSION_NAME).put("pos", Math.round(p));
+                if (w != null) d.put("why", w);
+                JSONObject e = new JSONObject().put("kind", "handoff").put("media", f).put("data", d);
+                post("/api/playlog", new JSONObject().put("events", new JSONArray().put(e)).toString());
+            } catch (Exception ignored) { }
+        }).start();
+    }
+
     /** One playlog event for the server (kinds the server knows: play_info, no_picture). Never in the way of playing */
     private void plog(String kind, String why) {
         if (live) return;
@@ -1945,6 +1960,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         // The page should answer in a few seconds (an addon episode has its sources looked up first). If it never does this closes like before
         h.postDelayed(() -> endChain("timeout"), 120000);
         android.util.Log.i("Kino", "next episode: waiting for the page");
+        hev("waiting", ep);
         m.playerChained(r);
         return true;
     }
@@ -1962,6 +1978,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     boolean playNextHere(String json) {
         if (waiting != this || isFinishing()) return false;
         waiting = null;
+        hev("next_arrived", null);
         nextJson = json;
         carryLines = linesJson();
         carryPressAt = pressAt;
@@ -1986,6 +2003,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         if (waiting != this) return;
         waiting = null;
         android.util.Log.i("Kino", "next episode: stopped waiting, " + why);
+        hev("stopped_waiting", why);
         if ("back".equals(why)) MainActivity.chainBackAt = System.currentTimeMillis();
         h.removeCallbacksAndMessages(null);
         try { setResult(RESULT_OK, new Intent().putExtra("result", new JSONObject().put("fid", fid).put("ended", true).put("chainEnd", true).put("why", why).put("live", false).toString())); }
