@@ -228,3 +228,101 @@ def test_android_player_user_agent_counts_as_the_app():
     app_ua = "Mozilla/5.0 (Linux; Android 14; gtv) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36 KinoAndroid/5.3 KinoTV"
     assert kino.ua_family("stagefright/1.2 (Linux;Android 14)") == kino.ua_family(app_ua) == "kinoapp/android"
     assert kino.ua_family("Mozilla/5.0 (Windows NT 10.0) Chrome/120") == "chrome/windows"
+
+
+# ---- surround sound
+@pytest.mark.parametrize("channels,layout,label", [(2, "stereo", "stereo"), (1, "mono", "mono"), (3, "3.0", "3.0"), (4, "quad", "4.0"), (4, "4.0", "4.0"), (5, "5.0(side)", "5.0"),
+                                                   (6, "5.1", "5.1"), (6, "5.1(side)", "5.1"), (6, None, "5.1"), (7, "6.1", "6.1"), (8, "7.1", "7.1"), (8, "7.1(wide)", "7.1"), (8, None, "7.1")])
+def test_layout_label(channels, layout, label):
+    assert kino.layout_label(channels, layout) == label
+
+
+def test_badges_and_audio_menu_name_the_real_layout():
+    base = {"video": {"width": 1920}, "subs": []}
+    for ch, lay, want in [(6, "5.1(side)", "5.1"), (8, "7.1", "7.1"), (4, "quad", "4.0"), (5, "5.0", "5.0"), (7, "6.1", "6.1")]:
+        assert want in kino.badges({**base, "audio": [{"n": 0, "default": True, "channels": ch, "layout": lay}]})
+    assert not {"4.0", "5.1", "7.1"} & set(kino.badges({**base, "audio": [{"n": 0, "default": True, "channels": 2}]}))
+    atmos = kino.badges({**base, "audio": [{"n": 0, "default": True, "channels": 8, "profile": "Dolby TrueHD + Dolby Atmos"}]})
+    assert "Dolby Atmos" in atmos
+    assert kino.audio_label({"title": None, "codec": "eac3", "channels": 6, "layout": "5.1(side)"}, "English") == "English EAC3 5.1"
+    assert kino.audio_label({"codec": "aac", "channels": 2}, "English") == "English AAC Stereo"
+    assert kino.audio_label({"codec": "truehd", "channels": 8, "profile": "Dolby TrueHD + Dolby Atmos"}, "English") == "English TRUEHD 7.1 Atmos"
+
+
+def test_what_the_screen_asks_for():
+    assert kino.want_channels({}) == 2 and kino.want_channels({"ch": 6}) == 6 and kino.want_channels({"ch": 8}) == 8
+    assert kino.want_channels({"ch": 3}) == 2 and kino.want_channels({"ch": "x"}) == 2 and kino.want_channels({"ch": [6]}) == 2
+    assert kino.want_channels({}, {"ch": 6}) == 6
+
+
+@pytest.mark.parametrize("want,channels,sound", [(2, 6, "stereo"), (2, 8, "stereo"), (6, 2, "stereo"), (6, 1, "stereo"), (6, 6, "5.1"), (6, 8, "5.1"), (6, 4, "5.1"),
+                                                (6, 3, "5.1"), (6, 5, "5.1"), (8, 8, "7.1"), (8, 6, "5.1"), (8, 2, "stereo")])
+def test_audio_out_keeps_surround_only_where_it_is_wanted(want, channels, sound):
+    got, args, lay = kino.audio_out({"channels": channels}, want)
+    assert got == sound
+    if sound == "stereo":
+        assert args[args.index("-ac") + 1] == "2" and lay is None
+    else:
+        assert args[args.index("-ac") + 1] == ("8" if sound == "7.1" else "6") and lay == f"aformat=channel_layouts={sound}"
+    assert kino.audio_out(None, 6)[0] == "stereo"
+
+
+def test_play_start_sends_surround_to_a_screen_that_asked(fid, monkeypatch):
+    """A 5.1 track is converted to AAC 5.1 for a screen asking for 6 channels and to stereo for everyone else (the default)"""
+    seen = []
+
+    async def fake_probe(_f):
+        return {"duration": 60, "container": "matroska,webm", "video": V("h264", 1080, 8),
+                "audio": [{"n": 0, "codec": "eac3", "channels": 2, "layout": "stereo", "lang": "eng"}, {"n": 1, "codec": "eac3", "channels": 6, "layout": "5.1(side)", "lang": "eng"}], "subs": [], "chapters": []}
+
+    class P:
+        returncode = None
+
+    async def fake_exec(*args, **kw):
+        seen.append(list(args))
+        Path(args[-1]).write_text("#EXTM3U\n#EXTINF:6,\nseg00000.m4s\n")
+        return P()
+    monkeypatch.setattr(kino, "get_probe", fake_probe)
+    monkeypatch.setattr(kino.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(kino, "kill_session", lambda sid: kino.SESS.pop(sid, None))
+
+    async def go():
+        c = await client()
+        try:
+            r = await c.post(f"/api/play/{fid}", json={"t": 0, "audio": 1, "caps": GTV4K})
+            a = seen[-1]
+            assert r.json()["sound"] == "stereo" and a[a.index("-ac") + 1] == "2" and "aformat" not in a[a.index("-af") + 1]
+            r = await c.post(f"/api/play/{fid}", json={"t": 0, "audio": 1, "caps": GTV4K, "ch": 6})
+            a = seen[-1]
+            assert r.json()["sound"] == "5.1" and a[a.index("-ac") + 1] == "6" and a[a.index("-b:a") + 1] == "384k"
+            assert a[a.index("-af") + 1].endswith("aformat=channel_layouts=5.1") and "aresample=async=1000" in a[a.index("-af") + 1]
+            # A screen asking for 8 gets 5.1 from a 5.1 track, never an invented 7.1
+            r = await c.post(f"/api/play/{fid}", json={"t": 0, "audio": 1, "caps": GTV4K, "ch": 8})
+            assert r.json()["sound"] == "5.1"
+            # The stereo track stays stereo whatever was asked
+            r = await c.post(f"/api/play/{fid}", json={"t": 0, "audio": 0, "caps": GTV4K, "ch": 6})
+            assert r.json()["sound"] == "stereo"
+            rows = kino.db().q("SELECT data FROM playlog WHERE kind = 'hls_start' ORDER BY id DESC LIMIT 1")
+            assert json.loads(rows[0]["data"])["sound"] == "stereo"
+        finally:
+            for sid in list(kino.SESS):
+                kino.SESS.pop(sid, None)
+            await c.aclose()
+    asyncio.run(go())
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+@pytest.mark.parametrize("src_layout,want,channels_out", [("5.1", 6, 6), ("5.1(side)", 6, 6), ("quad", 6, 6), ("5.0", 6, 6), ("7.1", 8, 8), ("7.1", 6, 6), ("stereo", 6, 2)])
+def test_the_real_stream_has_the_channels_asked_for(tmp_path, src_layout, want, channels_out):
+    """What a Windows test does by hand: the converted stream's init segment, read by ffprobe, has 6 channels for a 5.1 film"""
+    src = tmp_path / "in.mka"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=3", "-af", f"aformat=channel_layouts={src_layout}", "-c:a", "flac", str(src)], check=True)
+    ch = int(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0", str(src)], capture_output=True, text=True).stdout.strip())
+    sound, aargs, alay = kino.audio_out({"channels": ch}, want)
+    out = tmp_path / "o"
+    out.mkdir()
+    af = "aresample=48000,aresample=async=1000:first_pts=0" + ("," + alay if alay else "")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), *aargs, "-af", af, "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event", "-hls_segment_type", "fmp4",
+                    "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", str(out / "seg%05d.m4s"), str(out / "index.m3u8")], check=True)
+    got = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=channels", "-of", "csv=p=0", str(out / "init.mp4")], capture_output=True, text=True).stdout.strip()
+    assert int(got) == channels_out

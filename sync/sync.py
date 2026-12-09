@@ -104,6 +104,43 @@ def res_of(text):
     return 0
 
 
+# What a release name says about its sound (a copy of audio_hint in app/app.py, this script runs on its own, tests keep the two the same).
+# Used to pick between copies in the same resolution: surround beats stereo, never at the cost of resolution
+AUDIO_CODEC_RX = (r"(?:(?<![a-z0-9])(?:dd\+|dd|aac|pcm)|ddp|eac3|e-ac-3|ac3|ac-3|dts(?:[ ._-]?(?:hd|x|es))?(?:[ ._-]?(?:ma|hra))?|truehd|true-hd|flac|opus|lpcm|atmos)")
+AUDIO_CH_RE = re.compile(rf"{AUDIO_CODEC_RX}[ ._-]*([2-8])[ ._]?([01])(?![0-9])", re.I)
+AUDIO_STANDALONE_RE = re.compile(r"(?<![0-9])(?<![0-9]\.)([567])\.1(?!\d|\.\d)")
+AUDIO_SURROUND_WORDS = re.compile(r"(?<![a-z0-9])(?:ddp|dd\+|eac3|e-ac-3|ac3|ac-3|dts|truehd|true-hd|atmos)(?![a-z])", re.I)
+
+
+def audio_hint(name):
+    """What a release name says about its sound, as a channel count: 2, 4, 5, 6, 7 or 8, or None when it says nothing. Only a hint, once the file
+    has been probed ffprobe's answer is what counts. '5.1' on its own, 'DDP5.1', 'DDP51', 'AAC2.0', 'DTS-HD MA 7.1', 'TrueHD Atmos', 'quad'"""
+    n = str(name or "")
+    m = AUDIO_CH_RE.search(n)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        ch = a + b
+        if 1 <= ch <= 8 and a in (2, 3, 4, 5, 6, 7):
+            return ch
+    m = AUDIO_STANDALONE_RE.search(n)
+    if m:
+        return int(m.group(1)) + 1
+    if re.search(r"(?<![a-z0-9])quad(?![a-z])", n, re.I):
+        return 4
+    # A surround codec with no number: usually 5.1 (Atmos on TrueHD is 7.1 underneath)
+    if re.search(r"truehd|true-hd", n, re.I) and re.search(r"atmos", n, re.I):
+        return 8
+    if AUDIO_SURROUND_WORDS.search(n) or re.search(r"(?<![a-z0-9])dts[ ._-]?(?:hd|x|es|ma)", n, re.I):
+        return 6
+    return None
+
+
+def audio_rank(name):
+    """0 for stereo or unknown, 1 for a name that says surround. Only breaks ties between copies in the same resolution"""
+    h = audio_hint(name)
+    return 1 if h and h >= 3 else 0
+
+
 def media_key(name):
     # Same film or same episode gives the same key, whatever the release or quality
     if not guessit:
@@ -889,7 +926,10 @@ def main():
         if not mk:
             continue
         cur = best.get(mk)
-        if cur is None or (res, -size) > (cur[7], -cur[3].get("size", 0)):
+        # Resolution first, then surround over stereo (from the names), then the smaller file
+        rank = audio_rank(f"{c[3].get('_item') or ''} {c[3].get('name') or ''}")
+        cur_rank = audio_rank(f"{cur[3].get('_item') or ''} {cur[3].get('name') or ''}") if cur else 0
+        if cur is None or (res, rank, -size) > (cur[7], cur_rank, -cur[3].get("size", 0)):
             best[mk] = c
     todo, skipped, keep_items = [], [], set()
     for c in cands:

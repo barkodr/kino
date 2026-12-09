@@ -617,6 +617,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
         // What this device's video decoders can do (5.4), see Caps. The page sends it to the server, which converts what this device can't show
         @JavascriptInterface public String videoCaps() { return Caps.json(MainActivity.this); }
+        // Surround sound (5.5): the page's Settings, Playback choice (auto, off, 6 for 5.1, 8 for 7.1) is kept here for the app's player, which asks the server itself
+        @JavascriptInterface public void setSurround(String v) { if ("auto".equals(v) || "off".equals(v) || "6".equals(v) || "8".equals(v)) getSharedPreferences("kino", MODE_PRIVATE).edit().putString("surround", v).apply(); }
+        @JavascriptInterface public int audioChannels() { return Caps.wantChannels(MainActivity.this); }
 
         // Downloads the newer app from the server and opens androids installer for it
         @JavascriptInterface

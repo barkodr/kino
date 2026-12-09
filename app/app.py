@@ -1263,6 +1263,100 @@ def mp4_faststart(path):
     return None
 
 
+# ---------------------------------------------------------------- surround sound
+# Which sources carry more than stereo, what layout it is, and what a screen asks for. A layout is the plain label ("5.1"), from ffprobe's channel_layout
+# when it said one and from the channel count otherwise (a probe made before the layout was kept only has the count)
+LAYOUT_BY_CH = {1: "mono", 2: "stereo", 3: "3.0", 4: "4.0", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}
+LAYOUT_ALIAS = {"quad": "4.0", "quad(side)": "4.0", "hexagonal": "6.0", "octagonal": "7.0", "2.1": "2.1", "3.1": "3.1", "surround": "4.0", "downmix": "stereo"}
+SURROUND_CH = (2, 6, 8)   # what a screen can ask for: stereo, 5.1 or 7.1
+
+
+def layout_label(channels, layout=None):
+    """'5.1', '7.1', '4.0', 'stereo', 'mono' ... for a track. ffprobe's own layout wins ('5.1(side)' is still 5.1), the count is the fallback"""
+    ch = int(channels or 0)
+    lay = str(layout or "").strip().lower()
+    if lay in LAYOUT_ALIAS:
+        return LAYOUT_ALIAS[lay]
+    m = re.match(r"^(\d)\.(\d)(?:\(.*\))?$", lay)
+    if m and int(m.group(1)) + int(m.group(2)) == ch:
+        return f"{m.group(1)}.{m.group(2)}"
+    return LAYOUT_BY_CH.get(ch, f"{ch}ch" if ch else "")
+
+
+def is_surround(a):
+    """A track with three or more channels (3.0, 4.0, quad, 4.1, 5.0, 5.1, 6.1, 7.1, Atmos)"""
+    return int((a or {}).get("channels") or 0) >= 3
+
+
+def audio_label(x, lang_name_=None):
+    """The audio menu's name for a track: 'English EAC3 5.1', not '6ch'"""
+    ch = int(x.get("channels") or 0)
+    lab = layout_label(ch, x.get("layout")) if ch else ""
+    if ch and lab in ("stereo", "mono", f"{ch}ch"):
+        lab = f"{ch}ch" if lab == f"{ch}ch" else lab.capitalize()
+    atmos = "atmos" in f"{x.get('profile') or ''} {x.get('title') or ''}".lower()
+    return " ".join(str(y) for y in (x.get("title") or lang_name_, str(x.get("codec") or "").upper(), lab, "Atmos" if atmos else "") if y)
+
+
+AUDIO_CODEC_RX = (r"(?:(?<![a-z0-9])(?:dd\+|dd|aac|pcm)|ddp|eac3|e-ac-3|ac3|ac-3|dts(?:[ ._-]?(?:hd|x|es))?(?:[ ._-]?(?:ma|hra))?|truehd|true-hd|flac|opus|lpcm|atmos)")
+AUDIO_CH_RE = re.compile(rf"{AUDIO_CODEC_RX}[ ._-]*([2-8])[ ._]?([01])(?![0-9])", re.I)
+AUDIO_STANDALONE_RE = re.compile(r"(?<![0-9])(?<![0-9]\.)([567])\.1(?!\d|\.\d)")
+AUDIO_SURROUND_WORDS = re.compile(r"(?<![a-z0-9])(?:ddp|dd\+|eac3|e-ac-3|ac3|ac-3|dts|truehd|true-hd|atmos)(?![a-z])", re.I)
+
+
+def audio_hint(name):
+    """What a release name says about its sound, as a channel count: 2, 4, 5, 6, 7 or 8, or None when it says nothing. Only a hint, once the file
+    has been probed ffprobe's answer is what counts. '5.1' on its own, 'DDP5.1', 'DDP51', 'AAC2.0', 'DTS-HD MA 7.1', 'TrueHD Atmos', 'quad'"""
+    n = str(name or "")
+    m = AUDIO_CH_RE.search(n)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        ch = a + b
+        if 1 <= ch <= 8 and a in (2, 3, 4, 5, 6, 7):
+            return ch
+    m = AUDIO_STANDALONE_RE.search(n)
+    if m:
+        return int(m.group(1)) + 1
+    if re.search(r"(?<![a-z0-9])quad(?![a-z])", n, re.I):
+        return 4
+    # A surround codec with no number: usually 5.1 (Atmos on TrueHD is 7.1 underneath)
+    if re.search(r"truehd|true-hd", n, re.I) and re.search(r"atmos", n, re.I):
+        return 8
+    if AUDIO_SURROUND_WORDS.search(n) or re.search(r"(?<![a-z0-9])dts[ ._-]?(?:hd|x|es|ma)", n, re.I):
+        return 6
+    return None
+
+
+def audio_rank(name):
+    """0 for stereo or unknown, 1 for a name that says surround. Only breaks ties between copies in the same resolution"""
+    h = audio_hint(name)
+    return 1 if h and h >= 3 else 0
+
+
+def want_channels(body, caps=None):
+    """How many channels the screen asked for in a play request: 2, 6 or 8. Anything else (or nothing, an old page or app) is stereo"""
+    for src in (body, caps):
+        try:
+            v = int((src or {}).get("ch") or 0)
+        except (TypeError, ValueError, OverflowError):
+            v = 0
+        if v in SURROUND_CH:
+            return v
+    return 2
+
+
+def audio_out(track, want):
+    """How the converted stream's sound is made: ('stereo'|'5.1'|'7.1', ffmpeg args). A track with 3+ channels keeps its surround on a screen that
+    asked for it, mapped into the right 5.1 speakers (4.0 and 5.0 sources included, rears stay rears). 7.1 only when the screen asked for 8 and the
+    track has 8. Everything else is stereo like it always was"""
+    ch = int((track or {}).get("channels") or 0)
+    if want >= 6 and ch >= 3:
+        if want >= 8 and ch >= 8:
+            return "7.1", ["-c:a", "aac", "-b:a", "512k", "-ac", "8"], "aformat=channel_layouts=7.1"
+        return "5.1", ["-c:a", "aac", "-b:a", "384k", "-ac", "6"], "aformat=channel_layouts=5.1"
+    return "stereo", ["-c:a", "aac", "-ac", "2", "-b:a", "192k"], None
+
+
 # ---------------------------------------------------------------- what a screen can decode, and what the server does about it
 # A screen tells Kino what its video decoders can do (the app asks Android's MediaCodecList, a browser its MediaSource). caps maps a codec key to
 # the biggest picture height it decodes smoothly, 0 for none: avc, avc10 (High 10), hevc, hevc10 (Main 10), av1, av110, vp9, vp910, mpeg2,
@@ -1291,6 +1385,9 @@ def parse_caps(raw):
     if not any(out.get(k) for k in ("avc", "hevc", "av1", "vp9")):
         return None  # nothing at all decodes, that is a broken report rather than a screen
     out["src"] = str(raw.get("src") or "")[:12]
+    # The sound the screen wants (2, 6 or 8 channels), next to what it decodes
+    if raw.get("ch") in SURROUND_CH:
+        out["ch"] = raw["ch"]
     return out
 
 
@@ -1425,7 +1522,7 @@ def run_probe(path, headers=None):
                      "pix_fmt": s.get("pix_fmt"), "bits": pix_bits(s.get("pix_fmt"), s.get("bits_per_raw_sample"), s.get("profile")),
                      "level": s.get("level"), "tag": s.get("codec_tag_string")}
         elif t == "audio":
-            audio.append({"n": a_i, "codec": s.get("codec_name"), "channels": s.get("channels"),
+            audio.append({"n": a_i, "codec": s.get("codec_name"), "channels": s.get("channels"), "layout": s.get("channel_layout"),
                           "profile": s.get("profile"), "lang": tags.get("language"), "title": tags.get("title"),
                           "default": (s.get("disposition") or {}).get("default") == 1})
             a_i += 1
@@ -1476,8 +1573,8 @@ def badges(p):
     if a:
         if "atmos" in str(a.get("profile") or "").lower() or "atmos" in str(a.get("title") or "").lower():
             out.append("Dolby Atmos")
-        elif (a.get("channels") or 0) >= 6:
-            out.append("5.1" if a["channels"] < 8 else "7.1")
+        elif is_surround(a):
+            out.append(layout_label(a["channels"], a.get("layout")))
     if p.get("subs"):
         out.append("CC")
     return out
@@ -6265,9 +6362,8 @@ async def file_info(fid: str, request: Request, p=Depends(current_profile)):
     dl = f"/api/dl/{fid}?u={owner}&exp={exp}&sig={sign(fid, owner, exp)}"
     row = watch_row(p["id"], fid, "pos, watched")
     return {"id": fid, "name": f["name"], "size": f["size"], "duration": pr["duration"], "video": v,
-            "audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "",
-                       "label": " ".join(str(y) for y in (x.get("title") or lang_name(x.get("lang")),
-                                                          x.get("codec", "").upper(), f"{x.get('channels')}ch") if y)}
+            "audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "", "channels": x.get("channels"), "layout": layout_label(x.get("channels"), x.get("layout")),
+                       "label": audio_label(x, lang_name(x.get("lang")))}
                       for x in pr["audio"]],
             "default_audio": a["n"] if a else 0, "direct": direct, "subs": subs, "badges": badges(pr), "vdesc": vdesc(v), "faststart": pr.get("faststart"),
             "download": dl, "resume": row[0]["pos"] if row and not row[0]["watched"] else 0,
@@ -6502,6 +6598,12 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
     # first_pts 0 puts silence in front if the sound starts a bit after the picture (and cuts it if it starts before), a few
     # files have the sound starting late even without skipping. 48000 first so everything after it is in a known unit
     afilter = "aresample=48000,aresample=async=1000:first_pts=0" + (f",asetpts=PTS{ad:+.3f}/TB" if ad else "")
+    # Surround: a screen that asked for 5.1 or 7.1 (the page's Surround sound setting, the app's audio output) keeps a track's surround, everything
+    # else stays stereo. The layout filter goes last so the timing filters above work on the track as it is
+    track = next((x for x in pr.get("audio") or [] if x.get("n") == a), None)
+    sound, aargs, alay = audio_out(track, want_channels(body, caps))
+    if alay:
+        afilter += "," + alay
 
     sid = secrets.token_hex(8)
     out = HLS_DIR / sid
@@ -6523,7 +6625,7 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
         if in_hdrs:
             args += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in in_hdrs.items())]
     args += ["-i", f["path"], "-map", "0:v:0", "-map", f"0:a:{a}?", *vargs,
-             "-c:a", "aac", "-ac", "2", "-b:a", "192k", "-af", afilter, "-sn", "-dn", "-max_muxing_queue_size", "2048",
+             *aargs, "-af", afilter, "-sn", "-dn", "-max_muxing_queue_size", "2048",
              "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event", "-hls_segment_type", "fmp4",
              "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", str(out / "seg%05d.m4s"),
              str(out / "index.m3u8")]
@@ -6552,8 +6654,8 @@ async def play_start(fid: str, request: Request, p=Depends(current_profile)):
     # How long the converted stream took to get its first piece out, slow ones are the Storage Box (or a far away source) answering slowly
     playlog("hls_start", fid, media_src(fid), ua_platform(request.headers.get("user-agent")), p["id"], time.time() - started,
             {"at": round(t), "copy": vargs[:2] == ["-c:v", "copy"], "probe": round(probe_s, 2), "mode": dec["mode"], "why": dec["why"][:80] or None,
-             "codec": vdesc(v), "caps": (caps or {}).get("src") or None, "vt": bool(body.get("vt")) or None})
-    return {"sid": sid, "url": f"/api/hls/{sid}/index.m3u8", "offset": offset, "decision": dec["mode"], "why": dec["why"], "video": vdesc(v)}
+             "codec": vdesc(v), "caps": (caps or {}).get("src") or None, "vt": bool(body.get("vt")) or None, "sound": sound})
+    return {"sid": sid, "url": f"/api/hls/{sid}/index.m3u8", "offset": offset, "decision": dec["mode"], "why": dec["why"], "video": vdesc(v), "sound": sound}
 
 
 async def video_start(path, t):
@@ -8859,6 +8961,16 @@ def suspect_reasons(text, height, size, minutes, kind, young=0):
     return why
 
 
+def audio_hint_label(text):
+    """What a source's title says about its sound for the Sources list: '5.1', '7.1 Atmos', 'Stereo', or '' when it says nothing. Only a hint"""
+    ch = audio_hint(text)
+    if not ch:
+        return ""
+    lab = layout_label(ch)
+    atmos = bool(re.search(r"atmos", text, re.I))
+    return lab.capitalize() if lab in ("stereo", "mono") else lab + (" Atmos" if atmos else "")
+
+
 def stream_facts(st, url, label):
     """Pulls quality, format and size out of what the addon sends so the sources list can show them neatly"""
     text = f"{label} {Path(urlparse(url).path).name}"
@@ -8882,7 +8994,9 @@ def stream_facts(st, url, label):
     name = lines[0] if lines else (str(st.get("name") or "").strip() or Path(urlparse(url).path).stem)
     q = "4K" if height >= 2160 else f"{height}p" if height else "SD"
     seeders, peers = torrent_stats(st)
-    return {"label": name[:120], "quality": q, "height": height, "format": fmt, "plays": plays, "seeders": seeders, "peers": peers,
+    bh = st.get("behaviorHints") if isinstance(st.get("behaviorHints"), dict) else {}
+    sound = audio_hint_label(f"{text} {bh.get('filename') or ''} {st.get('title') or ''} {st.get('description') or ''}")
+    return {"label": name[:120], "quality": q, "sound": sound, "height": height, "format": fmt, "plays": plays, "seeders": seeders, "peers": peers,
             "bytes": int(size) if isinstance(size, (int, float)) else None, "file": Path(urlparse(url).path).name[:120]}
 
 
@@ -8983,8 +9097,8 @@ async def stream_file_info(sid, p, request):
         if on and on["outro"] and dur and dur * 0.6 < on["outro"] < dur - 5:
             common["credits"] = on["outro"]
         return {"id": sid, "stream": True, "name": r["name"], "src": None, "direct": False, "video": pr.get("video") or {},
-                "audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "",
-                           "label": " ".join(str(y) for y in (x.get("title") or lang_name(x.get("lang")), x.get("codec", "").upper(), f"{x.get('channels')}ch") if y)}
+                "audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "", "channels": x.get("channels"), "layout": layout_label(x.get("channels"), x.get("layout")),
+                           "label": audio_label(x, lang_name(x.get("lang")))}
                           for x in pr["audio"]],
                 "default_audio": a["n"] if a else 0, "subs": [], "badges": badges(pr), "duration": pr.get("duration"), "vdesc": vdesc(pr.get("video")),
                 "download": None if is_hls(r["url"]) else f"/api/rstream/{sid}?dl=1", **common}
@@ -10604,7 +10718,8 @@ async def tb_files():
                         g = await asyncio.to_thread(tb_guess, f"{it.get('name', '')}/{Path(str(f.get('name') or name)).name}")
                         out.append({"kind": kind, "item": it.get("id"), "file": f.get("id"), "name": Path(name).name,
                                     "size": f.get("size") or 0, "title": norm(g.get("title") or ""), "year": g.get("year"),
-                                    "season": first(g.get("season")), "episode": first(g.get("episode"))})
+                                    "season": first(g.get("season")), "episode": first(g.get("episode")),
+                                    "audio": audio_rank(f"{it.get('name', '')} {name}"), "res": g.get("screen_size") or ""})
         TB_CACHE.update(at=time.time(), files=out)
         return out
 
@@ -10633,6 +10748,8 @@ async def tb_matches(kind, vid, meta):
         elif (f["season"], f["episode"]) != se:
             continue
         hits.append(f)
+    # Several copies in the account: the better picture first, and at the same resolution the one with surround sound
+    hits.sort(key=lambda f: (-int(re.sub(r"\D", "", str(f.get("res") or "")) or 0), -(f.get("audio") or 0), f.get("size") or 0))
     return hits
 
 
@@ -11897,7 +12014,7 @@ async def offline_options(fid: str, p=Depends(current_profile)):
         out.append({"quality": q, "height": th, "est_bytes": est, "mode": mode, "note": note})
     meta = (meta_for(t) or {}) if t else {}
     ep = next((x for x in meta.get("videos", []) if x.get("season") == f["season"] and x.get("episode") == f["episode"]), {}) if f["season"] is not None else {}
-    audio = [{"n": a["n"], "label": " ".join(str(y) for y in (a.get("title") or (lang_name(a.get("lang")) if a.get("lang") else ""), a.get("codec", "").upper(), f"{a.get('channels')}ch") if y), "default": bool(a.get("default"))} for a in pr["audio"]]
+    audio = [{"n": a["n"], "label": audio_label(a, lang_name(a.get("lang")) if a.get("lang") else ""), "default": bool(a.get("default"))} for a in pr["audio"]]
     subs = [{"id": s["id"], "label": s["label"]} for s in f["ext_subs"]]
     for s in pr["subs"]:
         if s["codec"] in TEXT_SUB_CODECS:
@@ -13851,6 +13968,9 @@ async def live_play_inner(cid: str, request: Request, p):
     return RedirectResponse(f"/api/hls/{sid}/index.m3u8", status_code=302)
 
 
+LIVE_SOUND = {}   # a live stream's address -> the layout of its sound as last probed (4.0, 5.1 ...), small and only in memory
+
+
 async def live_ffmpeg(url, headers, request, p):
     headers, proxy = relay_split(headers)
     owner = f"p{p['id']}"
@@ -13864,15 +13984,25 @@ async def live_ffmpeg(url, headers, request, p):
         raise HTTPException(429, f"This profile is already watching on {PROFILE_DEVICES} devices. Stop one of them, or use another profile")
     if len(SESS) >= MAX_FFMPEG:
         raise HTTPException(429, "Too many people are watching right now, try again in a minute")
-    vcodec = None
+    vcodec, atrack = None, None
     try:
-        pr = await asyncio.wait_for(asyncio.create_subprocess_exec("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
-                                                                   "-of", "csv=p=0", *ffnet(proxy), *(["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())] if headers else []), url,
+        pr = await asyncio.wait_for(asyncio.create_subprocess_exec("ffprobe", "-v", "error", "-show_entries", "stream=codec_name,codec_type,channels,channel_layout",
+                                                                   "-of", "json", *ffnet(proxy), *(["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())] if headers else []), url,
                                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL), 3)
         out_, _ = await asyncio.wait_for(pr.communicate(), 10)
-        vcodec = out_.decode().strip().split("\n")[0] or None
+        streams = json.loads(out_.decode() or "{}").get("streams") or []
+        vcodec = next((x.get("codec_name") for x in streams if x.get("codec_type") == "video"), None)
+        atrack = next((x for x in streams if x.get("codec_type") == "audio"), None)
     except Exception:
         pass
+    # The channel's sound: 5.1 or 7.1 stays surround for a screen that asked for it (?ch=6 or 8 on the channel's address), stereo otherwise
+    sound, aargs, alay = audio_out(atrack, want_channels({"ch": request.query_params.get("ch")}))
+    if sound == "stereo":
+        aargs = ["-c:a", "aac", "-ac", "2", "-b:a", "160k"]
+    if atrack:
+        if len(LIVE_SOUND) > 500:
+            LIVE_SOUND.clear()
+        LIVE_SOUND[url.split("?")[0][-120:]] = layout_label(atrack.get("channels"), atrack.get("channel_layout"))
     vargs = ["-c:v", "copy"] if vcodec in (None, "h264", "hevc") else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-vf", "scale=-2:'min(720,ih)'", "-pix_fmt", "yuv420p", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0"]
     sid = secrets.token_hex(8)
     out = HLS_DIR / sid
@@ -13882,7 +14012,7 @@ async def live_ffmpeg(url, headers, request, p):
         args += ["-readrate", "1"]  # real time, a source that sends faster than live (a recording) would run away from the player
     if headers:
         args += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
-    args += [*ffnet(proxy), "-i", url, "-map", "0:v:0?", "-map", "0:a:0?", *vargs, "-c:a", "aac", "-ac", "2", "-b:a", "160k", "-sn", "-dn",
+    args += [*ffnet(proxy), "-i", url, "-map", "0:v:0?", "-map", "0:a:0?", *vargs, *aargs, *(["-af", alay] if alay else []), "-sn", "-dn",
              "-f", "hls", "-hls_time", "2", "-hls_list_size", "12", "-hls_flags", "delete_segments+independent_segments+omit_endlist",
              "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", str(out / "seg%05d.m4s"), str(out / "index.m3u8")]
     errlog = open(out / "ffmpeg.log", "wb")
