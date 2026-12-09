@@ -3064,7 +3064,7 @@
           <button class="round-btn sm" data-close aria-label="Close">${ic("close")}</button></div>
         <div class="src-list">${box._r.streams.map((s, i) => {
           const p = s.progress && !s.progress.watched && s.progress.dur ? s.progress.pos / s.progress.dur : 0;
-          const meta = [s.format, s.bytes ? bytes(s.bytes) : "", s.seeders != null && !(s.tb && s.tb.cached) ? `${s.seeders} seeder${s.seeders === 1 ? "" : "s"}` : "", s.peers != null && !(s.tb && s.tb.cached) ? `${s.peers} peer${s.peers === 1 ? "" : "s"}` : "", s.addon, s.tier].filter(Boolean);
+          const meta = [s.format, s.sound ? `Sound ${s.sound}` : "", s.bytes ? bytes(s.bytes) : "", s.seeders != null && !(s.tb && s.tb.cached) ? `${s.seeders} seeder${s.seeders === 1 ? "" : "s"}` : "", s.peers != null && !(s.tb && s.tb.cached) ? `${s.peers} peer${s.peers === 1 ? "" : "s"}` : "", s.addon, s.tier].filter(Boolean);
           return `<button class="src ${i === 0 ? "best" : ""} ${s.health === "dead" ? "dead" : ""}" data-src="${i}">
             <span class="src-q ${s.height >= 720 ? "hd" : ""}">${esc(s.quality)}</span>
             <span class="src-body"><b>${esc(nice(s.label))}</b>

@@ -123,3 +123,11 @@ def test_sync_reads_names_like_the_server():
     for name, want in AUDIO_HINTS:
         assert ns["audio_hint"](name) == want == k.audio_hint(name)
         assert ns["audio_rank"](name) == k.audio_rank(name)
+
+
+def test_sources_list_shows_the_sound_a_title_says():
+    f = k.stream_facts({"title": "Movie 2020 1080p BluRay\n👤 12 💾 8 GB ⚙️ x\nDTS-HD MA 7.1"}, "https://x.test/a.mkv", "Movie 2020 1080p BluRay DTS-HD MA 7.1")
+    assert f["sound"] == "7.1"
+    assert k.stream_facts({}, "https://x.test/Movie.DDP5.1.Atmos.mkv", "Movie")["sound"] == "5.1 Atmos"
+    assert k.stream_facts({}, "https://x.test/Movie.AAC2.0.mkv", "Movie")["sound"] == "Stereo"
+    assert k.stream_facts({}, "https://x.test/Movie.mkv", "Movie")["sound"] == ""

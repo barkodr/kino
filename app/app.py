@@ -8961,6 +8961,16 @@ def suspect_reasons(text, height, size, minutes, kind, young=0):
     return why
 
 
+def audio_hint_label(text):
+    """What a source's title says about its sound for the Sources list: '5.1', '7.1 Atmos', 'Stereo', or '' when it says nothing. Only a hint"""
+    ch = audio_hint(text)
+    if not ch:
+        return ""
+    lab = layout_label(ch)
+    atmos = bool(re.search(r"atmos", text, re.I))
+    return lab.capitalize() if lab in ("stereo", "mono") else lab + (" Atmos" if atmos else "")
+
+
 def stream_facts(st, url, label):
     """Pulls quality, format and size out of what the addon sends so the sources list can show them neatly"""
     text = f"{label} {Path(urlparse(url).path).name}"
@@ -8984,7 +8994,9 @@ def stream_facts(st, url, label):
     name = lines[0] if lines else (str(st.get("name") or "").strip() or Path(urlparse(url).path).stem)
     q = "4K" if height >= 2160 else f"{height}p" if height else "SD"
     seeders, peers = torrent_stats(st)
-    return {"label": name[:120], "quality": q, "height": height, "format": fmt, "plays": plays, "seeders": seeders, "peers": peers,
+    bh = st.get("behaviorHints") if isinstance(st.get("behaviorHints"), dict) else {}
+    sound = audio_hint_label(f"{text} {bh.get('filename') or ''} {st.get('title') or ''} {st.get('description') or ''}")
+    return {"label": name[:120], "quality": q, "sound": sound, "height": height, "format": fmt, "plays": plays, "seeders": seeders, "peers": peers,
             "bytes": int(size) if isinstance(size, (int, float)) else None, "file": Path(urlparse(url).path).name[:120]}
 
 
