@@ -5482,6 +5482,8 @@
   // the file gives them, cause plenty of files have untagged tracks just called "English" or "ENG 5.1"
   const LANG_CODES = { English: ["en", "eng"], German: ["de", "ger", "deu"], French: ["fr", "fre", "fra"], Spanish: ["es", "spa"], Italian: ["it", "ita"], Dutch: ["nl", "dut", "nld"], Polish: ["pl", "pol"], Portuguese: ["pt", "por"], Russian: ["ru", "rus"], Japanese: ["ja", "jpn"], Korean: ["ko", "kor"], Chinese: ["zh", "chi", "zho"], Swedish: ["sv", "swe"], Danish: ["da", "dan"], Norwegian: ["no", "nor"], Finnish: ["fi", "fin"], Turkish: ["tr", "tur"], Arabic: ["ar", "ara"], Hindi: ["hi", "hin"] };
   // A device that asked for surround takes the track with the most channels among the ones that fit (never a commentary one), stereo devices keep the old pick
+  // A source that has surround sound: its probed tracks say so, or (not looked at yet) its title does
+  const hasSurround = (info) => !!(info.sound_hint && !/stereo|mono/i.test(info.sound_hint)) || (info.audio || []).some((a) => (a.channels || 0) >= 3) || (info.badges || []).some((b) => /^[3-7]\.[01]/.test(b));
   function surroundPick(info, pool) {
     if (wantChannels() < 6) return null;
     const ok = (pool || info.audio || []).filter((x) => !/comment/i.test(x.label || ""));
@@ -5942,8 +5944,12 @@
         if (p) { closePlayer(true, true); prepFailed(fid, opts.from, p); return; }
       }
       // A source whose picture this screen can't show (known from an earlier look, or it showed no picture here before): the server converts it
-      if (info.convert && (!videoOk(info.video) || vtNeeded(info))) {
-        await startHls(opts.from != null ? opts.from : info.resume || 0, { vt: true });
+      // Also a source with surround sound on a screen that asked for it: played as it is, this browser would do whatever it does with the file's own
+      // sound (an mkv with EAC3 or DTS often comes out as stereo or nothing). Through the server the sound is AAC 5.1, and the picture is copied when
+      // the screen can show it as it is (the server decides), so nothing is re-encoded for it
+      const picture = !videoOk(info.video) || vtNeeded(info);
+      if (info.convert && (picture || (wantChannels() >= 6 && hasSurround(info)))) {
+        await startHls(opts.from != null ? opts.from : info.resume || 0, picture ? { vt: true } : {});
         pl.evStarted = false; pl.subUserSet = false;
         pl.saveT = setInterval(saveProgress, 10000);
         wakeUi();
