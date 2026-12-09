@@ -9107,9 +9107,18 @@ async def stream_file_info(sid, p, request):
     # What is in it, when the server's converter has looked before (it is not looked at here, that would hold up every start). convert: the
     # server can convert this source when the screen shows no picture from it (servers before this said 400 to that)
     known = db().q("SELECT data FROM probe WHERE path = ?", (r["url"],))
-    kv = (json.loads(known[0]["data"]).get("video") if known else None) or {"codec": None}
+    kd = json.loads(known[0]["data"]) if known else {}
+    kv = kd.get("video") or {"codec": None}
+    # The sound: what the file really has when it has been looked at before (its tracks and layout, the badges), else what the source's title says
+    # (only a hint, the player shows it as a badge too so there is something to see before the first look)
+    ka = kd.get("audio") or []
+    kd_a = next((x for x in ka if x.get("default")), ka[0] if ka else None)
+    hint = "" if ka else audio_hint_label(f"{r['label'] or ''} {Path(urlparse(r['url']).path).name}")
     return {"id": sid, "stream": True, "name": r["name"], "src": f"/api/rstream/{sid}", "cdn": cdn, "direct": True, "convert": True,
-            "video": kv, "vdesc": vdesc(kv), "audio": [], "default_audio": 0, "subs": [], "badges": [],
+            "video": kv, "vdesc": vdesc(kv),
+            "audio": [{"n": x["n"], "lang": lang_name(x["lang"]) if x.get("lang") else "", "channels": x.get("channels"), "layout": layout_label(x.get("channels"), x.get("layout")),
+                       "label": audio_label(x, lang_name(x.get("lang")))} for x in ka[:1] if len(ka) == 1],   # one track: named in the Audio menu. More than one is picked from by the converter, not here
+            "default_audio": kd_a["n"] if kd_a else 0, "subs": [], "badges": badges(kd) if kv.get("codec") and ka else ([hint] if hint else []), "sound_hint": hint or None,
             "download": f"/api/rstream/{sid}?dl=1", "resume": w[0]["pos"] if w and not w[0]["watched"] else 0,
             "season": cur["season"] if cur else None, "episode": cur["episode"] if cur else None,
             "ep_name": cur.get("name") if cur else None, "show_id": show_of(r["video_id"]) if cur else None,

@@ -326,3 +326,27 @@ def test_the_real_stream_has_the_channels_asked_for(tmp_path, src_layout, want, 
                     "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", str(out / "seg%05d.m4s"), str(out / "index.m3u8")], check=True)
     got = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=channels", "-of", "csv=p=0", str(out / "init.mp4")], capture_output=True, text=True).stdout.strip()
     assert int(got) == channels_out
+
+
+def test_an_addon_source_shows_its_sound_in_the_player(monkeypatch):
+    """The player header said nothing for an addon source that had not been probed, a 5.1 source looked like any other. Now the source's title gives
+    a hint badge, and once probed the real layout is the badge"""
+    kino.db()
+    sid = "s_test_sound"
+    kino.db().q("INSERT OR REPLACE INTO streams (id, kind, video_id, name, label, url) VALUES (?,?,?,?,?,?)",
+                (sid, "movie", "tt0000010", "Dunkirk", "Dunkirk 2017 1080p BluRay DD5.1 x264", "https://example.com/Dunkirk.2017.mkv"))
+
+    async def go():
+        c = await client()
+        try:
+            r = await c.get(f"/api/file/{sid}")
+            return r.status_code, r.json()
+        finally:
+            await c.aclose()
+    code, j = asyncio.run(go())
+    if code == 200:
+        assert j["badges"] == ["5.1"] and j["sound_hint"] == "5.1"
+        kino.db().q("INSERT OR REPLACE INTO probe VALUES (?,?,?,?)", ("https://example.com/Dunkirk.2017.mkv", 0, 0, json.dumps(
+            {"duration": 60, "video": V("h264", 1080, 8) | {"width": 1920}, "audio": [{"n": 0, "codec": "eac3", "channels": 6, "layout": "5.1(side)", "lang": "eng", "default": True}], "subs": []})))
+        code, j = asyncio.run(go())
+        assert j["badges"][-1] == "5.1" and j["sound_hint"] is None and j["audio"][0]["label"].endswith("EAC3 5.1")

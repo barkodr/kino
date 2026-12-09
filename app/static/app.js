@@ -5932,7 +5932,7 @@
     $("#pTitle").textContent = t ? t.name : info.name;
     nowPlaying(info, t);
     if (info.stream && info.src) {
-      $("#pSub").textContent = [info.season != null ? epLabel(info.season, info.episode) : "", nice(info.ep_name || "")].filter(Boolean).join("  ");
+      $("#pSub").textContent = [info.season != null ? epLabel(info.season, info.episode) : "", nice(info.ep_name || ""), ...(info.badges || [])].filter(Boolean).join("  ");
       buildMenus();
       setupDeviceButtons();
       // The same as the app's player: an addon's source gets its link on the server first, while this loading screen says so
@@ -6494,7 +6494,7 @@
     $("#pAudio").hidden = !!(info.live || info.recording) && info.audio.length < 2;
     // Audio tracks, then Audio Sync: resync on the spot, or shift the sound earlier or later if a file is out
     const ads = [[-1, "1s Earlier"], [-0.5, "0.5s Earlier"], [-0.25, "0.25s Earlier"], [0, "In Sync"], [0.25, "0.25s Later"], [0.5, "0.5s Later"], [1, "1s Later"]];
-    $("#mAudio").innerHTML = (info.audio.length > 1 ? info.audio.map((a) => `<button data-a="${a.n}"><span class="chk">${a.n === pl.audio ? ic("check") : ""}</span>${esc(a.label)}</button>`).join("") + `<div class="menu-sep"></div>` : "")
+    $("#mAudio").innerHTML = (info.audio.length === 1 ? `<div class="menu-label">${esc(info.audio[0].label)}</div><div class="menu-sep"></div>` : "") + (info.audio.length > 1 ? info.audio.map((a) => `<button data-a="${a.n}"><span class="chk">${a.n === pl.audio ? ic("check") : ""}</span>${esc(a.label)}</button>`).join("") + `<div class="menu-sep"></div>` : "")
       + `<div class="menu-label">Audio Sync</div><button data-resync="1"><span class="chk"></span>Resync Now</button>`
       + (info.live || info.recording ? "" : ads.map(([v, l]) => `<button data-ad="${v}"><span class="chk">${v === (pl.ad || 0) ? ic("check") : ""}</span>Sound ${l}</button>`).join(""));
     $("#pSubs").innerHTML = ic("cc");
