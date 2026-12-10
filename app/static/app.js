@@ -21,6 +21,7 @@
     search: "M10 3a7 7 0 015.6 11.2l4.6 4.6-1.4 1.4-4.6-4.6A7 7 0 1110 3zm0 2a5 5 0 100 10 5 5 0 000-10z",
     refresh: "M12 5V2L8 6l4 4V7a5 5 0 11-5 5H5a7 7 0 107-7z",
     check: "M9 16.2l-3.5-3.5L4 14.2l5 5 11-11-1.5-1.4z",
+    list: "M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z",
     plus: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
     link: "M3.9 12c0-1.7 1.4-3.1 3.1-3.1h4V7H7c-2.8 0-5 2.2-5 5s2.2 5 5 5h4v-1.9H7c-1.7 0-3.1-1.4-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.7 0 3.1 1.4 3.1 3.1s-1.4 3.1-3.1 3.1h-4V17h4c2.8 0 5-2.2 5-5s-2.2-5-5-5z",
     up: "M2 10h4v11H2zm6 11h9.2c.9 0 1.6-.6 1.9-1.4l2.6-7.2c.3-1-.4-2.1-1.5-2.1H14l.9-4.5c.2-.9-.2-1.8-1-2.2L13 3 8 9v12z",
@@ -2891,11 +2892,14 @@
     (r.lines || []).forEach((l, i) => { if (l.state !== "todo") loadPhase(i + 1, l.text); });
     if (r.note) loadNote(r.note);
   }
-  // Starts it and waits for it to be ready, failed or cancelled. Null when this press was replaced by a newer one (Back, another card)
-  async function play2Run(spec, tok) {
-    let r = await api("/api/play2", spec);
+  // The play that is playing now: the server keeps it for 10 minutes, so a broken source (nextSource) is moved on there and the next episode starts on
+  // it. PLAY2_ID is the one still being started (what Back cancels)
+  let PLAY2_CUR = null;
+  // Sources the server got ready for this play, so the player's own prepare step knows there is nothing left to wait for
+  const PREPARED = new Map();
+  // Waits for a play call's view to be ready, failed or cancelled. Null when this press was replaced by a newer one (Back, another card)
+  async function play2Poll(r, tok) {
     PLAY2_ID = r.id;
-    hlog("play2_start", { spec: spec.file || spec.id, id: r.id });
     for (;;) {
       if (tok != null && tok !== PLAY_N) { if (PLAY2_ID === r.id) play2Cancel(); return null; }
       play2Lines(r);
@@ -2905,17 +2909,30 @@
     if (PLAY2_ID === r.id) PLAY2_ID = null;
     if (r.state === "cancelled") return null;
     hlog("play2_" + r.state, { id: r.id, secs: r.secs, why: r.error || "" });
+    if (r.state === "ready") { PLAY2_CUR = r.id; PREPARED.set(r.ready.fid, Date.now()); }
     return r;
   }
-  async function playEpisode(vid, v, kind = "series", opts = {}) {
-    // Pressed on a page: the loading screen goes up straight away while the server looks the sources up
+  async function play2Run(spec, tok) {
+    const r = await api("/api/play2", spec);
+    hlog("play2_start", { spec: spec.file || spec.id, id: r.id });
+    return play2Poll(r, tok);
+  }
+  // What the page keeps of the sources a play found: list is where the automatic moves go (no German or French unless picked, no dead ones), all is
+  // everything for the Sources menu, play says what it is (kind and id) so a page that lost the play can ask again
+  function setSources(rd, opts, keep) {
+    SOURCES = { list: liveSources(rd.sources), all: rd.sources, play: rd.play || null, tried: keep ? keep.tried : new Set(), skips: 0, inPlace: !!opts.inPlace };
+  }
+  // The one way a start happens for anything online: a title and id (the episode, the film) or a source by name. The server does the whole start
+  // (POST /api/play2) and this only shows what it says on the loading screen, then opens the player with what comes back
+  async function play2Start(spec, step, opts, again) {
+    // Pressed on a page: the loading screen goes up straight away while the server works
     const fresh = !opts.chain && !opts.inPlace;
-    const tok = fresh ? splashUp(opts.art, opts.name, v && v.season != null ? `Finding ${epLabel(v.season, v.episode)}` : "Finding a source", 1) : opts.tok;
-    if (fresh) startWatch(() => playEpisode(vid, v, kind, { ...opts }), true, null);
+    const tok = fresh ? splashUp(opts.art, opts.name, step.text, step.phase) : opts.tok;
+    if (fresh) startWatch(again, true, null);
     const fail = (msg, ms) => { if (fresh && tok === PLAY_N) splashOff(); toast(msg, ms); return false; };
     let r;
-    try { r = await play2Run({ kind, id: vid, from: 0 }, tok); }
-    catch (e) { if (tok != null && tok !== PLAY_N) return null; hlog("lookup_fail", { ep: vid, why: e.message }); return fail(e.message, 5000); }
+    try { r = await play2Run(spec, tok); }
+    catch (e) { if (tok != null && tok !== PLAY_N) return null; hlog("lookup_fail", { ep: spec.file || spec.id, why: e.message }); return fail(e.message, 5000); }
     if (r === null || (tok != null && tok !== PLAY_N)) return null;
     if (r.state === "failed") {
       // Nothing to play or not out yet: a short message. Everything else (every source tried, too slow, busy): the error box with Try Again and Report Error
@@ -2924,9 +2941,17 @@
       return fail(r.error, 6000);
     }
     const rd = r.ready;
-    SOURCES = { list: liveSources(rd.sources), tried: new Set(), skips: 0, busyHosts: new Set(), busy: false, inPlace: !!opts.inPlace };
-    const ok = await playFile(rd.fid, { from: rd.from || 0, title: opts.title || undefined, chain: opts.chain || fresh, inPlace: opts.inPlace, art: opts.art, name: opts.name, info: rd.info });
+    setSources(rd, opts);
+    const ok = await playFile(rd.fid, { ...opts, from: rd.from || 0, chain: opts.chain || fresh, info: rd.info });
     return ok !== false;
+  }
+  function playEpisode(vid, v, kind = "series", opts = {}) {
+    return play2Start({ kind, id: vid, from: 0 }, { text: v && v.season != null ? `Finding ${epLabel(v.season, v.episode)}` : "Finding a source", phase: 1 }, opts, () => playEpisode(vid, v, kind, { ...opts }));
+  }
+  // A source by name (the Sources list on the title page and in the player, a card that knows its stream): it plays first, the server keeps the rest
+  // of the list for when it breaks
+  function playSource(sid, opts = {}) {
+    return play2Start({ file: sid, from: opts.from || 0 }, { text: "Getting the file ready", phase: 2 }, opts, () => playSource(sid, { ...opts }));
   }
 
   // What to say about a film that is too new to have a real HD copy yet (the server works the window out from the kind of film)
@@ -2942,62 +2967,54 @@
   const sourcesFrom = (streams, chosen) => liveSources(chosen && chosen.alt ? streams.filter((x) => x.lang === chosen.lang) : streams);
   const liveSources = (list0) => { const list = list0.filter((x) => !x.alt).length ? list0.filter((x) => !x.alt || list0.every((y) => y.alt)) : list0; const ok = list.filter((x) => x.health !== "dead" && !(x.suspect && x.suspect.length) && !x.slow); return ok.length ? ok : list.filter((x) => x.health !== "dead").length ? list.filter((x) => x.health !== "dead") : list; };
   const moreSources = (fid) => !!(SOURCES && SOURCES.list.some((x) => x.id !== fid && !SOURCES.tried.has(x.id)));
+  // A source broke (or would not get ready): the server marks it, remembers the ones tried, waits when a host is busy and gets the next source ready from
+  // this position (POST /api/play2/{id}/source-failed). This only starts that and returns whether there is somewhere to go
   function nextSource(fid, from, why, loud) {
-    // The server says if the source's host was just busy (429, too many requests), that isnt the source being broken so it isnt held against it,
-    // and sources on that host wait while others are tried
-    api(`/api/streams/${fid}/bad`, { why: why || "" }).then((r) => {
-      // The account's own daily limit, every source fails the same way: stop the run through the list and say so
-      if (r && r.limit) { clearTimeout(SOURCES && SOURCES.timer); PLAY_N++; if (pl.info) loadHide(); else splashOff(); hlog("gave_up", { why: "daily limit" }); toast(r.limit, 12000); return; }
-      if (r && r.busy && SOURCES) { SOURCES.busyHosts.add(r.host); SOURCES.busy = true; } }).catch(() => {});
     if (!SOURCES || !SOURCES.list.some((x) => x.id === fid)) {
       // The player gave up on a source and there is no list to carry on from: say so, instead of dropping back to the page without a word
+      if (!SOURCES) api(`/api/streams/${fid}/bad`, { why: why || "" }).catch(() => {});
       if (loud) toast("That source didn't play and there's no other one to try. Pick one from the Sources list.", 7000);
       return false;
     }
     // The debrid account has used its whole day of bandwidth, every source from it fails the same way, so say so once and stop
     if (/daily bandwidth/i.test(why || "")) { toast(why, 12000); return false; }
     SOURCES.tried.add(fid);
-    SOURCES.skips = (SOURCES.skips || 0) + 1;
-    if (/busy|429|too many/i.test(why || "")) { SOURCES.busy = true; const h = (SOURCES.list.find((x) => x.id === fid) || {}).host; if (h) SOURCES.busyHosts.add(h); }
-    const untried = SOURCES.list.filter((x) => !SOURCES.tried.has(x.id));
-    // Every source goes through the same debrid account, so when it says "too many requests" the rest would only hit the same wait. Kino waits as long
-    // as it asked and then starts again from the best source, instead of working through the whole list
-    const asked = Number((/needs (\d+) seconds/.exec(why || "") || [])[1] || 0);
-    if (SOURCES.busy && asked && SOURCES.list.length > 1 && (SOURCES.rounds || 0) < 2 && !untried.some((x) => !SOURCES.busyHosts.has(x.host) && x.addon !== (SOURCES.list.find((y) => y.id === fid) || {}).addon)) {
-      SOURCES.rounds = (SOURCES.rounds || 0) + 1;
-      const secs = Math.min(75, Math.max(10, asked + 3)), tok2 = PLAY_N, first = SOURCES.list[0];
-      SOURCES.tried = new Set(); SOURCES.skips = 0; SOURCES.busyHosts = new Set(); SOURCES.busy = false;
-      let left2 = secs;
-      const tick = () => {
-        if (PLAY_N !== tok2) return;
-        if (left2 <= 0) { playFile(first.id, { from: from || 0, chain: true, inPlace: SOURCES.inPlace }); return; }
-        if (LOAD.on) loadNote(`TorBox says too many requests, waiting ${left2}s and then trying again`);
-        left2--; SOURCES.timer = setTimeout(tick, 1000);
-      };
-      toast("TorBox is limiting how fast files can be opened. Kino waits as long as it asks, then tries again", 6000);
-      tick();
-      return true;
-    }
-    // Sources on a host that is busy come last
-    const n = untried.find((x) => !SOURCES.busyHosts.has(x.host)) || untried[0];
-    if (!n || SOURCES.skips > 14) {
-      toast(!n && SOURCES.busy ? "The source servers are busy right now (too many requests). Give it a minute and try again." : n ? "A lot of the sources aren't working right now. Try again in a bit, or pick one from the Sources list yourself." : "None of the sources for this would play. Try again later, or another player from the player's menu.", 7000);
-      return false;
-    }
-    // Only the first skip says so in a toast, the ones after it show on the loading screen so a run of dead sources isnt a run of popups
-    const left = untried.length - 1;
-    const note = `${SOURCES.busy ? "That source is busy" : why || "That source didn't work"}, trying ${n.addon ? `one from ${n.addon}` : "another one"}`;
-    // The loading screen says it on its line when its up, no toast over it
-    if (SOURCES.skips === 1 && !LOAD.on) toast(note, 4000);
-    // A dead source answers in a blink, so each try waits a second at least (longer when a host is busy, hitting it again just makes it worse).
-    // The loading screen stays up and its line says what is happening
-    const tok = PLAY_N, gap = SOURCES.busyHosts.has(n.host) ? 4000 : SOURCES.busy ? 2000 : 1000, wait = Math.max(0, gap - (Date.now() - (SOURCES.lastAt || 0)));
-    SOURCES.lastAt = Date.now() + wait;
-    if (LOAD.on) loadNote(SOURCES.skips > 1 ? `${note} (${left} left)` : note);
-    hlog("next_source", { from: fid, to: n.id, why: why || "" });
-    const go = () => { if (PLAY_N !== tok) return; playFile(n.id, { from: from || 0, note: SOURCES.skips > 1 ? `${note} (${left} left)` : "", chain: true, inPlace: SOURCES.inPlace }); };
-    if (wait) SOURCES.timer = setTimeout(go, wait); else go();
+    if (SOURCES.list.length < 2) { api(`/api/streams/${fid}/bad`, { why: why || "" }).catch(() => {}); toast("None of the sources for this would play. Try again later, or another player from the player's menu.", 7000); return false; }
+    moveSource(fid, from, why);
     return true;
+  }
+  async function moveSource(fid, from, why) {
+    const tok = PLAY_N, keep = SOURCES, inPlace = !!(SOURCES && SOURCES.inPlace);
+    hlog("next_source", { from: fid, why: why || "" });
+    // The loading screen carries it (up already when the start was still going, brought up when a source broke while playing)
+    if (!LOAD.on) {
+      const t = pl.title, i = pl.info || (NATIVE && NATIVE.info) || {};
+      splashUp(t ? { background: t.background, logo: t.logo } : i.art, t ? t.name : i.show || i.name || "", "Getting the file ready", 2);
+    }
+    let r;
+    try {
+      // The play is still on the server: it moves on from there. A page that lost it (reloaded, or the server restarted) asks again for the same title
+      // and says which sources were tried
+      if (PLAY2_CUR) {
+        try { r = await api(`/api/play2/${PLAY2_CUR}/source-failed`, { fid, pos: from || 0, why: why || "" }); }
+        catch (e) { if (e.status !== 404) throw e; PLAY2_CUR = null; }
+      }
+      if (!r) {
+        if (!keep || !keep.play) throw new Error("That source didn't play and there's no other one to try. Pick one from the Sources list.");
+        r = await api("/api/play2", { ...keep.play, from: from || 0, exclude: [...keep.tried] });
+      }
+      r = await play2Poll(r, tok);
+    } catch (e) { if (tok !== PLAY_N) return; r = { state: "failed", error: e.message, retry: true }; }
+    if (r === null || tok !== PLAY_N) return;
+    if (r.state === "failed") {
+      // The account's own limit (or nothing left that will play): said once, the run through the list stops
+      if (!r.retry) { PLAY_N++; if (pl.info) loadHide(); else splashOff(); hlog("gave_up", { why: r.error }); toast(r.error, 12000); return; }
+      startGiveUp("source move failed", "", r.error);
+      return;
+    }
+    const rd = r.ready;
+    setSources(rd, { inPlace }, keep);
+    playFile(rd.fid, { from: from || rd.from || 0, chain: true, inPlace, info: rd.info });
   }
 
   async function saveEpisode(vid, t) {
@@ -3075,7 +3092,7 @@
       </div>
       ${r.too_new ? `<div class="note pd-note">${ic("info")} ${esc(tooNewText(r.too_new, dayOf))}</div>` : r.fresh ? `<div class="note pd-note">${ic("info")} This only just came out. Some sources can be camera recordings or fakes until it is properly released, the better ones are tried first.</div>` : ""}
       ${res ? `<div class="progress thin" style="max-width:280px;margin-top:16px"><i style="width:${(res.pos / res.dur) * 100}%"></i></div><div class="note">${clock(res.dur - res.pos)} left</div>` : ""}`;
-    const play = (s) => { SOURCES = { list: sourcesFrom(box._r.streams, s), tried: new Set(), skips: 0, busyHosts: new Set(), busy: false }; playFile(s.id, { from: s.progress && !s.progress.watched ? s.progress.pos : 0 }); };
+    const play = (s) => playSource(s.id, { from: s.progress && !s.progress.watched ? s.progress.pos : 0, art: { background: t.background, logo: t.logo }, name: t.name });
     $("#pdPlay").onclick = async () => {
       // The addon put first in Settings hadn't answered when this list was made, so Play waits for the full list (a few seconds at most) instead of
       // starting a source from another addon
@@ -3182,8 +3199,7 @@
       $$("[data-str]", list).forEach((b) => (b.onclick = () => {
         const x = streams[Number(b.dataset.str)];
         sh.close();
-        SOURCES = { list: sourcesFrom(streams, x), tried: new Set(), skips: 0, busyHosts: new Set(), busy: false };
-        playFile(x.id, { from: x.progress && !x.progress.watched ? x.progress.pos : 0 });
+        playSource(x.id, { from: x.progress && !x.progress.watched ? x.progress.pos : 0 });
       }));
       if (TV) { const f = $("[data-own], [data-str]", list); if (f && !list.contains(document.activeElement)) f.focus({ preventScroll: true }); }
     };
@@ -5293,11 +5309,25 @@
   function showMsg(title, text, actions = "") {
     loadHide();
     const m = $("#pMsg");
-    m.innerHTML = `<h3>${esc(title)}</h3><p>${esc(text)}</p><div class="actions" style="justify-content:center">${actions}<button class="btn secondary small" id="errReport">Report Error</button></div>`;
+    const rb_ = `<button class="btn secondary small" id="errReport">Report Error</button>`;
+    m.innerHTML = `<h3>${esc(title)}</h3><p>${esc(text)}</p><div class="actions" style="justify-content:center">${actions.includes("{report}") ? actions.replace("{report}", rb_) : actions + rb_}</div>`;
     m.hidden = false;
     spinner(false);
     const rb = $("#errReport", m);
     if (rb) rb.onclick = () => reportError(title, text, rb);
+  }
+  // The one error box for a play that did not start or stopped (docs/player-spec.md, Errors): This didn't start before the first picture, Playback stopped
+  // after it, one plain line with the reason, then Try Again, Next Source (when another source can be tried), Report Error and Back
+  const plainReason = (t, fallback) => String(t || fallback || "").replace(/\s*(Try again|Pick another|Try another)[^.]*\.?$/i, "").replace(/[,.]?\s*(try|pick) another source\.?$/i, "").replace(/\.?\s*$/, ".");
+  function errorBox(reason, { again, next, stopped } = {}) {
+    const title = (stopped === undefined ? !!pl.firstFrameAt : stopped) ? "Playback stopped" : "This didn't start";
+    showMsg(title, plainReason(reason, "The source took too long to answer"),
+      `${again ? `<button class="btn primary small" id="erAgain">Try Again</button>` : ""}${next ? `<button class="btn secondary small" id="erNext">Next Source</button>` : ""}{report}<button class="btn secondary small" id="erBack">Back</button>`);
+    const m = $("#pMsg");
+    if (again) $("#erAgain", m).onclick = () => { m.hidden = true; again(); };
+    if (next) $("#erNext", m).onclick = () => { m.hidden = true; next(); };
+    $("#erBack", m).onclick = () => closePlayer();
+    ($("#erAgain", m) || $("#erNext", m) || $("#erBack", m)).focus();
   }
   const spinner = (on) => ($("#playerSpinner").hidden = !on);
 
@@ -5416,7 +5446,6 @@
     // Whatever was still on its way stands down (it checks the press number), then one more go
     PLAY_N++;
     prepCancel();
-    if (SOURCES && SOURCES.timer) { clearTimeout(SOURCES.timer); SOURCES.timer = null; }
     NATIVE_BUSY = 0;
     if (START.fid && moreSources(START.fid)) {
       hlog("start_retry", { how: "next source", fid: START.fid });
@@ -5436,23 +5465,17 @@
     hlog("start_gave_up", { why, step, fid: START.fid });
     PLAY_N++;
     prepCancel();
-    if (SOURCES && SOURCES.timer) { clearTimeout(SOURCES.timer); SOURCES.timer = null; }
     CHAIN = null; NATIVE_BUSY = 0;
     try { sessionStorage.removeItem("kino-next"); sessionStorage.removeItem("kino-native"); } catch (_) {}
     // The app's player still sat on its loading screen waiting for this: it closes too, the page says why
     try { if (ANDROID && typeof window.KinoAndroid.nextWaiting === "function" && window.KinoAndroid.nextWaiting()) window.KinoAndroid.nextFailed(); } catch (_) {}
     if (pl.el.hidden) { pl.el.hidden = false; document.body.style.overflow = "hidden"; }
-    showMsg("This didn't start", `${text ? String(text).replace(/[,.]?\s*(try|pick) another source\.?$/i, "").replace(/\.?$/, ".") : "The source took too long to answer."} Try again, or pick another source from the title page.`,
-      `<button class="btn primary small" id="stAgain">Try Again</button><button class="btn secondary small" id="stClose">Back</button>`);
-    $("#stAgain").onclick = () => {
-      if (!again) { closePlayer(); return; }
-      $("#pMsg").hidden = true;
-      splashUp(null, "", "");
-      START.retrying = false;
-      again();
-    };
-    $("#stClose").onclick = () => closePlayer();
-    $("#stAgain").focus();
+    const nf = START.fid, nfrom = START.from, nxt = nf && moreSources(nf);
+    errorBox(text || "The source took too long to answer.", {
+      stopped: false,
+      again: () => { if (!again) { closePlayer(); return; } splashUp(null, "", ""); START.retrying = false; again(); },
+      next: nxt ? () => { splashUp(null, "", "Getting the file ready", 2); nextSource(nf, nfrom, "Skipped"); } : null,
+    });
   }
   // The server is told to stop getting a file ready that nobody wants any more (Back, a retry, giving up)
   let PREP_SID = null;
@@ -5467,6 +5490,8 @@
   // older and has no such thing: the player then asks the source itself like before), {error, next} when it can't be had, or false when the press
   // was cancelled meanwhile
   async function prepareSource(fid, tok) {
+    // The server got this one ready as part of the play call a moment ago
+    if (Date.now() - (PREPARED.get(fid) || 0) < 300000) return null;
     PREP_SID = fid;
     let fails = 0;
     for (;;) {
@@ -5960,6 +5985,8 @@
   let PLAY_N = 0;
   let RELOADED = false;  // the app reloaded this page after the player, so theres no back history to go by
   async function playFile(fid, opts = {}) {
+    // An online source is started by the server (the play call), then comes back here with what the player needs
+    if (String(fid).startsWith("s") && !opts.info && !opts.offlineInfo) return playSource(fid, opts);
     if (!opts.web && useNative()) return nativePlay(fid, opts);
     pl.opts = opts;
     // Each press gets a number, anything still loading from an earlier press stops when it sees a newer one
@@ -5987,7 +6014,7 @@
       if (my !== PLAY_N) return;
       // A source that wont even open moves on to the next one by itself (that was a dead end before, with only a message)
       if (SOURCES && SOURCES.list.some((x) => x.id === fid) && moreSources(fid) && nextSource(fid, opts.from, /busy|429/i.test(e.message) ? "That source is busy" : "That source didn't open")) return;
-      loadHide(); showMsg("Can't play this file", e.message); return;
+      loadHide(); errorBox(e.message, { stopped: false, again: () => { splashUp(null, "", ""); playFile(fid, { ...opts, chain: true }); } }); return;
     }
     if (my !== PLAY_N || pl.el.hidden) return;
     loadArt(info.art, (opts.title && opts.title.name) || info.show || info.name);
@@ -6104,7 +6131,7 @@
         // Asks the server what went wrong, so a blocked redirect says where it was going instead of a vague message
         let why = "The source may be slow, or this browser can't play its format. Try another source or save it to the Library.";
         try { const r = await fetch(info.src, { headers: { Range: "bytes=0-0" }, credentials: "same-origin" }); if (!r.ok) { const j = await r.json().catch(() => null); if (j && j.detail) why = j.detail; } } catch (_) {}
-        showMsg("This copy won't play here", why, info.download ? `<a class="btn secondary small" href="${esc(info.download)}">${ic("download")} Download instead</a>` : "");
+        errorBox(why, { again: () => playFile(info.id, { ...(pl.opts || {}), from: pos(), chain: true }), next: info.stream && moreSources(info.id) ? () => { splashUp(null, "", "Getting the file ready", 2); nextSource(info.id, pos(), "That source didn't play"); } : null });
       }, { once: true });
       pl.v.play().catch(() => {});
       pl.v.playbackRate = pl.rate;
@@ -6209,7 +6236,8 @@
     } catch (e) {
       if (my !== PLAY_N || !pl.info || mine !== pl.hlsSeq) return;
       loadHide();
-      showMsg("Playback couldn't start", e.message, pl.info.download ? `<a class="btn secondary small" href="${esc(pl.info.download)}&save=1">${ic("download")} Download instead</a>` : "");
+      const inf = pl.info;
+      errorBox(e.message, { again: () => startHls(t, o), next: inf.stream && moreSources(inf.id) ? () => { splashUp(null, "", "Getting the file ready", 2); nextSource(inf.id, t, "That source didn't play"); } : null });
       return;
     }
     if (pl.el.hidden || my !== PLAY_N || mine !== pl.hlsSeq) { api(`/api/play/${r.sid}/stop`, {}).catch(() => {}); return; }
@@ -6247,8 +6275,8 @@
         if (!d.fatal) return;
         if (d.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError();
         else if (!hlsRestart()) {
-          showMsg("Playback stopped", "The stream was interrupted. Try again, or download the file instead.", `<button class="btn primary small" id="retry">Try Again</button>`);
-          $("#retry").onclick = () => startHls(pos());
+          const inf = pl.info;
+          errorBox("The stream was interrupted.", { stopped: true, again: () => startHls(pos()), next: inf && inf.stream && moreSources(inf.id) ? () => { splashUp(null, "", "Getting the file ready", 2); nextSource(inf.id, pos(), "That source stopped"); } : null });
         }
       });
       h.loadSource(r.url);
@@ -6399,7 +6427,6 @@
     if (!keepOpen) {
       // Closed on purpose: a source that was waiting its turn in the skip chain must not open the player again (it did, dragging you back in)
       PLAY_N++;
-      if (SOURCES && SOURCES.timer) { clearTimeout(SOURCES.timer); SOURCES.timer = null; }
       // Back on a loading screen: nothing that was on its way starts later, and a page that reloads doesnt pick the next episode up again
       stopWatch(); CHAIN = null; NATIVE_BUSY = 0;
       prepCancel();
@@ -6585,6 +6612,32 @@
   // Live channels and recordings have no subtitle, audio track or speed menus to show, so the buttons stay out of the way
   function liveChrome() { ["#pSubs", "#pAudio", "#pSpeed"].forEach((b) => ($(b).hidden = true)); hideMenus(); }
 
+  // Sources: the list the play found (the same rows as the title page's list), the playing one ticked, German and French ones under their own heading.
+  // Only for an online source that has others. Picking one starts it from here through the same play call as everything else
+  function buildSourcesMenu(info) {
+    const btn = $("#pSources"), menu = $("#mSources");
+    const all = (SOURCES && (SOURCES.all || SOURCES.list)) || [];
+    const on = !!(info && info.stream && !info.live && all.length > 1 && all.some((x) => x.id === info.id));
+    btn.hidden = !on;
+    if (!on) { menu.innerHTML = ""; return; }
+    btn.innerHTML = ic("list");
+    menu.innerHTML = all.map((x, i) => {
+      const head = x.alt && !(all[i - 1] || {}).alt ? `<div class="menu-label">German and French</div>` : "";
+      const extra = [x.lang && x.lang !== "en" ? LANG_NAME[x.lang] : "", x.sound ? `Sound ${x.sound}` : "", x.addon, x.health === "dead" ? "not answering" : ""].filter(Boolean).join(" · ");
+      return `${head}<button data-ps="${esc(x.id)}" class="sub-row"><span class="chk">${x.id === info.id ? ic("check") : ""}</span><span class="sub-name"><span class="sub-lbl">${esc(x.quality || "")} ${esc(nice(x.label || ""))}</span>${extra ? `<span class="sub-extra">${esc(extra)}</span>` : ""}</span></button>`;
+    }).join("");
+    $$("[data-ps]", menu).forEach((b) => (b.onclick = () => {
+      hideMenus();
+      if (b.dataset.ps === info.id) return;
+      const t = pl.title, art = t ? { background: t.background, logo: t.logo } : info.art, name = t ? t.name : info.show || info.name, from = pos();
+      // The play picked from here goes on from this position, the loading screen covers the switch. If it does not start, the one that was playing carries on
+      pl.hold = true; pl.v.pause();
+      const tok = splashUp(art, name, "Getting the file ready", 2);
+      playSource(b.dataset.ps, { from, chain: true, tok, title: t || undefined, art, name }).then((ok) => {
+        if (ok === false && tok === PLAY_N && pl.info === info) { loadHide(); pl.hold = false; pl.v.play().catch(() => {}); }
+      });
+    }));
+  }
   function buildMenus() {
     const info = pl.info;
     $("#pSpeed").hidden = false;
@@ -6608,6 +6661,7 @@
         return `<button data-s="${s.id}" class="sub-row"><span class="chk">${s.id === pl.subId ? ic("check") : ""}</span><span class="sub-name"><span class="sub-lbl">${esc(s.label)}</span>${extra ? `<span class="sub-extra">${esc(extra)}</span>` : ""}</span></button>`; }).join("") + (pl.subId ? subMenuExtras() : "");
     $("#mSpeed").innerHTML = [0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => `<button data-r="${r}"><span class="chk">${r === pl.rate ? ic("check") : ""}</span>${r === 1 ? "Normal" : r + "×"}</button>`).join("");
     $("#pSpeed").innerHTML = ic("speed") + (pl.rate === 1 ? "" : `<span class="rate-badge">${pl.rate}×</span>`);
+    buildSourcesMenu(info);
     $("#mAudio").querySelectorAll("[data-ch]").forEach((b) => (b.onclick = () => {
       pl.ch = Number(b.dataset.ch); hideMenus(); buildMenus();
       startHls(pos());  // The sound is made on the server, so it needs a fresh stream
@@ -6640,7 +6694,7 @@
     }));
     $("#mSpeed").querySelectorAll("[data-r]").forEach((b) => (b.onclick = () => { pl.rate = Number(b.dataset.r); pl.v.playbackRate = pl.rate; hideMenus(); buildMenus(); }));
     const ad = $("#pAdminIntro");
-    ad.hidden = !(info.is_admin && info.season != null && !info.stream);
+    ad.hidden = TV || !(info.is_admin && info.season != null && !info.stream);
     $("#mIntro").innerHTML = `<button data-intro="start">Intro Starts Here</button><button data-intro="end">Intro Ends Here</button>
       ${info.intro && info.intro.source === "marked" ? `<button data-intro="clear">Clear Marked Intro</button>` : ""}`;
     $$("#mIntro [data-intro]").forEach((b) => (b.onclick = () => markIntro(b.dataset.intro)));
@@ -6782,7 +6836,7 @@
     let left = 10;
     box.innerHTML = `<div class="un-thumb">${n.thumbnail ? `<img src="${img(n.thumbnail, 0, 480)}" alt="" data-fallback="hide">` : ""}${auto ? `<svg class="un-ring" viewBox="0 0 36 36"><circle cx="18" cy="18" r="16" /></svg>` : ""}</div>
       <div class="un-body"><div class="lbl">Next episode${auto ? ` in <b id="unLeft">${left}</b>` : ""}</div><div class="nm">${esc(epLabel(n.season, n.episode))}${n.name ? "  " + esc(nice(n.name)) : ""}</div>
-      <div class="actions"><button class="btn primary small" id="unPlay">${ic("play")} Play Now</button><button class="btn secondary small" id="unHide">${auto ? "Cancel" : "Hide"}</button></div></div>`;
+      <div class="actions"><button class="btn primary small" id="unPlay">${ic("play")} Play Now</button><button class="btn secondary small" id="unHide">Cancel</button></div></div>`;
     box.hidden = false;
     sfx("up-next", { force: true });  // one of the two sounds allowed while a video plays, and very quiet
     if (TV && !$(".player .menu:not([hidden])")) $("#unPlay").focus({ preventScroll: true });
@@ -7111,7 +7165,7 @@
   $("#pMute").onclick = () => { v.muted = !v.muted; $("#pMute").innerHTML = ic(v.muted ? "mute" : "vol"); };
   $("#pVol").oninput = (e) => { v.volume = Number(e.target.value); v.muted = v.volume === 0; $("#pMute").innerHTML = ic(v.muted ? "mute" : "vol"); };
   const menuBtn = (btn, menu) => ($(btn).onclick = (e) => { e.stopPropagation(); const m = $(menu); const was = m.hidden; hideMenus(); m.hidden = !was; });
-  menuBtn("#pAudio", "#mAudio"); menuBtn("#pSubs", "#mSubs"); menuBtn("#pSpeed", "#mSpeed"); menuBtn("#pAdminIntro", "#mIntro");
+  menuBtn("#pAudio", "#mAudio"); menuBtn("#pSubs", "#mSubs"); menuBtn("#pSpeed", "#mSpeed"); menuBtn("#pSources", "#mSources"); menuBtn("#pAdminIntro", "#mIntro");
   $("#pAdminIntro").innerHTML = ic("flag");
   // A touch while the controls are faded only wakes them, the pause comes from the next tap (wakeUi runs on pointerdown so this has to look first)
   pl.el.addEventListener("pointerdown", (e) => { pl.wakeTap = e.pointerType === "touch" && pl.el.classList.contains("idle"); }, true);
@@ -7166,7 +7220,15 @@
     if (pl.el.hidden || e.target.tagName === "INPUT" || sheetClose) return;
     // While the loading screen is up only Escape does anything, the shortcuts would act on controls that arent there yet
     if (LOAD.on && e.key !== "Escape") return;
-    const onControl = TV && e.target.closest && e.target.closest(".player-row, .menu, .up-next, .player-top, .skip-intro");
+    // The bar hidden (docs/player-spec.md, Remote and keyboard): Select, Enter and Space are Play and Pause and the bar comes up on Play, Up and Down bring
+    // the bar up on Play, Left and Right already seek and the bar comes up on the timeline. A focus left on a button in the hidden bar must not take the key
+    const hidden = pl.el.classList.contains("idle") && $$(".player .menu").every((m) => m.hidden) && $("#pMsg").hidden && !$(".up-next:not([hidden]) :focus, #skipIntro:focus");
+    const onControl = TV && !hidden && e.target.closest && e.target.closest(".player-row, .menu, .up-next, .player-top, .skip-intro");
+    if (hidden && !(pl.info && pl.info.live)) {
+      if (e.key === "Enter" && !e.repeat) { e.preventDefault(); toggle(); wakeUi(); if (TV) $("#pPlay").focus({ preventScroll: true }); return; }
+      if (TV && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); wakeUi(); $("#pPlay").focus({ preventScroll: true }); return; }
+      if (TV && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); seekTo(pos() + seekStep(e.key === "ArrowLeft" ? -1 : 1)); wakeUi(); scrub.focus({ preventScroll: true }); return; }
+    }
     if ((e.key === " " || e.key === "k") && !onControl) { e.preventDefault(); toggle(); }
     else if (pl.info && pl.info.live && ["PageUp", "PageDown", "ChannelUp", "ChannelDown"].includes(e.key)) { e.preventDefault(); switchLive(e.key === "PageUp" || e.key === "ChannelUp" ? -1 : 1); }
     // Live tv: left and right flick between channels and they are the only keys that do, up and down used to change channel
@@ -7181,7 +7243,12 @@
     else if (e.key === "f") $("#pFull").click();
     else if (e.key === "m") $("#pMute").click();
     else if (e.key === "s" && !$("#skipIntro").hidden) $("#skipIntro").click();
-    else if (e.key === "Escape" && !document.fullscreenElement) closePlayer();
+    else if (e.key === "Escape" && !document.fullscreenElement) {
+      // An open menu closes first, then the bar goes (while it is playing), then the player closes
+      if ($$(".player .menu").some((m) => !m.hidden)) hideMenus();
+      else if (!hidden && !v.paused && pl.info && !pl.info.live) pl.el.classList.add("idle");
+      else closePlayer();
+    }
   });
   window.addEventListener("pagehide", () => saveProgress(true));
   // A phone putting the page away doesnt always fire pagehide, so the place is saved when it goes into the background too
@@ -7463,6 +7530,8 @@
     if (menu) { hideMenus(); return true; }
     if (sheetClose) { closeSheet(); return true; }
     if (!$("#pStill").hidden) { $("#stillYes").click(); return true; }
+    // The bar shown while it plays goes first, then the player closes (the remote's Back, same as Escape)
+    if (!pl.el.hidden && !LOAD.on && $("#pMsg").hidden && pl.info && !pl.info.live && !pl.v.paused && !pl.el.classList.contains("idle")) { pl.el.classList.add("idle"); return true; }
     if (!pl.el.hidden) { closePlayer(); return true; }
     const am = $("#avatarMenu");
     if (am && !am.hidden) { am.hidden = true; $("#side").classList.remove("pinned"); $("#avatarBtn").focus(); return true; }
