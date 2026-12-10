@@ -205,7 +205,7 @@ def video_for(vid):
 VIDEO_SECONDS = 1500
 
 
-def streams_for(kind, vid, base):
+def streams_for(kind, vid, base, langs=(), register=None):
     """Torrentio style sources for one film or episode. The first two are cached on TorBox (instant), the last one isn't (would have to
     download first). Their addresses go through the fake addon's resolve endpoint, like Torrentio's /resolve/torbox/..."""
     t = find(vid.split(":")[0])
@@ -224,6 +224,15 @@ def streams_for(kind, vid, base):
         out.append({"name": f"Torrentio\n{tag} {q}", "title": f"{fname}.{q}.WEB-DL.x264.mp4\n👤 {seeds} 💾 {size} ⚙️ FakeTracker",
                     "url": f"{base}/resolve/torbox/{h}/0/{fname}.{q}.mp4",
                     "behaviorHints": {"bingeGroup": f"torrentio|{q}", "filename": f"{fname}.{q}.WEB-DL.x264.mp4"}})
+    # Extra sources in other languages (torrentio control: {"langs": ["GERMAN", "TRUEFRENCH", "RUS"]}): cached 1080p copies with the language in the name, the
+    # way a real release names it. register(hash, vid) lets the fake TorBox know them so they play like the others
+    for lang in langs:
+        h = h40(vid, "1080p", lang)
+        if register:
+            register(h, vid)
+        out.append({"name": "Torrentio\n[TB+] 1080p", "title": f"{fname}.{lang}.1080p.WEB-DL.x264.mp4\n👤 90 💾 2.0 GB ⚙️ FakeTracker",
+                    "url": f"{base}/resolve/torbox/{h}/0/{fname}.{lang}.1080p.mp4",
+                    "behaviorHints": {"bingeGroup": f"torrentio|{lang}", "filename": f"{fname}.{lang}.1080p.WEB-DL.x264.mp4"}})
     return out
 
 

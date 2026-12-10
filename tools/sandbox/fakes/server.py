@@ -29,7 +29,8 @@ import world  # noqa: E402
 DEFAULTS = {
     # mode: normal | slow | error | empty. seconds: how long slow waits. only: a list of ids it applies to (empty means all)
     "cinemeta": {"mode": "normal", "seconds": 0, "only": []},
-    "torrentio": {"mode": "normal", "seconds": 0, "only": []},
+    # langs: extra cached sources named in other languages ("GERMAN", "TRUEFRENCH", "RUS", ...), for the Sources list and English Sources Only
+    "torrentio": {"mode": "normal", "seconds": 0, "only": [], "langs": []},
     "tmdb": {"mode": "normal", "seconds": 0, "only": []},
     # mode: instant | slow | fail_once | rate_limited | never_ready. seconds: slow wait, or retry-after for rate_limited.
     # fails: how many requestdl calls fail (fail_once, sets 1 if not given) or get 429 (rate_limited, 0 = all of them) before it works.
@@ -243,7 +244,8 @@ def addon_app():
         if b == "empty":
             return {"streams": []}
         base = f"http://127.0.0.1:{PORTS['addon']}/torrentio"
-        return {"streams": world.streams_for(kind, vid, base)}
+        return {"streams": world.streams_for(kind, vid, base, W.cfg["torrentio"].get("langs") or [],
+                                             lambda h, v: ALL_HASHES.setdefault(h, {"vid": v, "q": "1080p", "cached": True}))}
 
     @app.get("/tmdb/manifest.json")
     async def m_manifest():

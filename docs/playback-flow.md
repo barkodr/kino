@@ -1,173 +1,135 @@
 # Playback start: from OK to the first picture
 
-How Kino gets from a press of OK (a Continue Watching card, the next episode, Play on a title page) to a moving picture, in the page and in
-the Android app's own player. Written for PR "one loading screen" (app 5.3). Code references are to `app/static/app.js`, `app/app.py` and
-`android/app/src/main/java/page/reece/kino/`.
+How Kino gets from a press (a Continue Watching card, the next episode, Play on a title page) to a moving picture, on every device. Part of the
+player rebuild (`player-rebuild.md`, the look and controls are in `player-spec.md`). Code references are to `app/static/app.js`, `app/app.py` and
+`android/app/src/main/java/page/reece/kino/`. The old flow (the page and the app's player each stringing the lookups together and handing the
+next episode to each other through the app bridge) is gone; what it got wrong is at the end.
 
 ## What should happen (the rules)
 
-1. **One loading screen** from the press of OK to the first frame. It looks the same in the page and in the app's player (the artwork blurred,
-   the logo pulsing, the lines under it) and the native player opens with the page's lines and seconds, so nothing jumps.
-2. **Three steps, only forward**: `Finding S2, E1` (or `Finding a source`), `Getting the file ready`, `Starting`. Everything else (a busy
-   source, the next source, converting, the speed) is a note on the current line, never a new line or a new screen. A step that is already
-   done is never shown again.
-3. **After 15 seconds** a quiet line says `Still working, this one is taking a while`. On a TV the screen always says `Press Back to cancel`
+1. **One loading screen** from the press to the first frame, part of the player. It looks the same on every device (the artwork blurred, the logo
+   pulsing, the lines under it). The player opens first, the lookups happen behind it.
+2. **The server does the start.** `POST /api/play2` finds the sources, picks one, gets its file ready and says when. The page and the Android
+   player only show its steps and open what comes back. One implementation, so one set of behaviours (busy hosts, a source that is still
+   downloading, a dead source) on every device.
+3. **Three steps, only forward**: `Finding S2, E1` (or `Finding a source`), `Getting the file ready`, `Starting`. Everything else (a busy
+   source, the next source, converting, sound) is a quiet note on the current line, never a new line or screen. A step that is done is never
+   shown again (`loadPhase` only goes forward).
+4. **After 15 seconds** a quiet line: `Still working, this one is taking a while`. On a TV the screen always says `Press Back to cancel`
    (phones and computers have the close button).
-4. **One budget** for the whole start: 120 s from the press (`START_BUDGET_MS`). Inside it the server waits up to 75 s for a debrid source's
-   link (`PLAY_PREPARE_SECS`, each ask of the source up to 60 s, `PLAY_FIRST_ANSWER_SECS`). The app's player gets what is left (at least 30 s).
-5. **The native start timeout is reset by progress**: only 35 s with no bytes coming in counts as stuck. A slow but alive start is never killed.
-6. **Busy (429) and passing errors are tried again** with a wait (Retry-After, or 2, 4, 8 s) inside the budget. A source that says it is still
-   downloading (its status video) moves on to the next source at once. When nothing is left: one message.
-7. **Failures end with one message**: `This didn't start`, the reason, `Try Again` and `Back`. Never a silent return to Home, never a black
-   screen. Every way the app's player can close before its first frame tells the page why (`startFailed`, `cancelled`, `sourceFailed`).
-8. **Back during loading cancels everywhere**: the server's job is cancelled (`/api/prepare/{sid}/cancel`), the app's player closes, the
-   page's loading screen goes and the remote is back on the card it came from.
-9. **A second OK during loading does nothing** (the page takes no keys while its loading screen is up, the app's player ignores OK and the
-   arrows until its first frame).
-10. **The next episode** (from the up next card or from Continue Watching, S1 to S2 included) goes through the same path and the same three
-    steps. While the app's player waits for it, it shows the page's lines.
+5. **One budget** for the whole start: 120 s (`PLAY_BUDGET_SECS`, the server owns it). Inside it the server waits up to 75 s for a debrid
+   source's link (`PLAY_PREPARE_SECS`, each ask up to 60 s, `PLAY_FIRST_ANSWER_SECS`). A slow source on one step for a minute is fine: the page
+   counts every answer of the server as progress, so its own "nothing new for 30 s" watchdog does not cancel it.
+6. **Busy (429) and passing errors are tried again** with a wait (the host's Retry-After, or 2, 4, 8 s) inside the budget; a host that says
+   too many requests is waited for as long as it asks, twice at most, then the list is tried from the start. A source that says it is still
+   downloading (its status video) moves to the next source at once.
+7. **Language.** English Sources Only (on by default) takes out sources in other languages than English, German and French. German and French
+   ones are kept apart (`alt`): never picked by themselves (not the first source, not the next source), only when the user picks one in the
+   Sources list or the profile's Audio Language is that language. The server orders and filters, the page only shows (`source_language`).
+8. **Failures end with one message**: `This didn't start`, the reason, `Try Again`, `Report Error`, `Back` (a source that can be swapped also has
+   `Next Source`). Never a silent return to Home, never a black screen. `nothing to play` and `not out yet` are a short message instead.
+9. **Back cancels everywhere, once**: the page sends one `DELETE /api/play2/{id}` (the server stops the job and the source's file getting
+   ready), the loader and the player go, the remote is back on the card it came from. After `ready` there is nothing left to cancel (the job
+   is done), so Back during `Starting` sends none.
+10. **A second OK during loading does nothing** (the page takes no keys while its loading screen is up).
+11. **The next episode** (the up next card, the end of an episode, Continue Watching, S1 to S2 included) is the same call on the same player:
+    `POST /api/play2/{id}/next`, the player stays open on its loader, the server starts the next episode. No hand over to another screen.
+12. **Report Error** in the error box sends one report to `POST /api/error-report` (what was playing, the stage and message, the page's last 40
+    steps and the profile's last playback log rows). The admin reads them on the Server page, Error Reports, with a Copy button. Addresses are cut
+    to their host and anything key-like is removed (`scrub`).
 
-## The flow, step by step (app on a TV, an addon episode from Continue Watching)
+## The call
+
+```
+POST   /api/play2                       {kind: "series"|"movie", id: "tt1:2:3", from: 0, lang?: "de"|"fr"}  or  {file: "<library file or stream id>", from: 0}
+GET    /api/play2/{id}?wait=8&v=N       the view, waits up to 8 s for news (v is the last version seen)
+POST   /api/play2/{id}/next             the next episode on the same play
+POST   /api/play2/{id}/source-failed    {fid, pos, why}: mark the source, get the next one ready from pos
+DELETE /api/play2/{id}                  cancel
+```
+
+The view: `{id, state: working|ready|failed|cancelled, step: 1..3, lines: [{text, state: done|now|todo}], note, error, retry, secs, v, ready}`.
+`ready` is `{fid, from, info, sources, next}`: what to open, where to start (the sources' own progress when the caller gave none), what
+`/api/file/{id}` returns, the whole source list (for the Sources menu) and the next episode. Every step is a `play2_*` event in the playback log.
+
+The server's order of work (`play2_run`): `streams_for` (sources, language rules, health) -> `pick_sources` (the profile's language, no `alt`,
+dead, fake and slow ones last) -> for each source: `file_info`, then `play2_prepare` (the same job `/api/prepare` runs, `prep_run`) until one is
+ready -> `ready`. A source that fails is marked (`mark_stream_bad`, unless its host was just busy) and the next one is tried.
+
+## The flow, step by step (a card on Home, an addon episode, web player)
 
 | # | Where | What happens | What the screen says |
 |---|---|---|---|
-| 1 | page | OK on the card: `playCont(c)` (app.js, Home's `[data-cont]` handler). Next episode or resume of an addon episode has `c.play_vid`, so `playEpisode(vid, ...)`; a stream already known has `c.play`, so `playFile(c.play, ...)` | the loading screen comes up at once: `Finding S2, E1` (`splashUp(..., 1)`) |
-| 2 | page | `startWatch(...)` arms the start watchdog and remembers the card (`START.focus`) | |
-| 3 | page -> server | `GET /api/streams/series/{vid}`: the addons' sources, sorted. `SOURCES` keeps the list for moving on | |
-| 4 | page | `playFile(first source, {from: resume})`, in the app `nativePlay(fid, opts)` | `Getting the file ready` |
-| 5 | page -> server | `GET /api/file/{sid}`: what the player needs (resume point, next episode, art, prefs). A TorBox copy from the account is probed here (`tb_probe`) | |
-| 6 | page -> server | NEW: `POST /api/prepare/{sid}` (every 8 s until done). The server asks the addon's address (`pd_open(..., first_wait)`), which is where TorBox creates the torrent and hands over a link (Torrentio's resolve, then `requestdl`). 429 and errors are tried again with a wait, all inside 75 s. The link it led to is kept in `RESOLVED` for 10 minutes | notes on the line: `the source is getting the file`, `the source is busy (too many requests), trying again in 5 s`. After 15 s: `Still working, this one is taking a while` |
-| 7 | page -> server | `GET /api/addon-subs/{sid}` (at most 2.5 s) | |
-| 8 | page -> app | `KinoAndroid.playNative(json)` with the new fields `loader` (the lines, their seconds, the time since the press) and `startBudget` (what is left of the 120 s). The page's loading screen stays up behind | `Starting` |
-| 9 | app | `MainActivity.Bridge.playNative`: a second open within 2.5 s is dropped only while a player is really open (`playerUp`), then `PlayerActivity` starts | |
-| 10 | app | `PlayerActivity.onCreate`: the same loading screen, with the page's lines carried on (`setLines`) and `Starting` | `Finding S2, E1 · Getting the file ready · Starting` with their seconds |
-| 11 | app -> server | ExoPlayer asks `GET /api/rstream/{sid}`. The link is already known (`RESOLVED`), so bytes come at once | note: `Direct play · 2.4 Mbps` |
-| 12 | app | first frame: `loaded()`, the loading screen fades, `MainActivity.nativeEvent` calls `window.kinoNativeEvent({type: "first_frame"})` and the page takes its own loading screen down behind | the video |
-| 13 | app -> page | when the player closes: `onActivityResult` -> `window.kinoNativeDone(result)` (or, on a low memory TV where the page was let go, the page reloads and picks the result up with `takeResult`) | |
+| 1 | page | OK or a tap on the card: `playCont` -> `playEpisode(vid, ...)`. The loading screen is up at once (`splashUp`), the start watchdog is armed (`startWatch`) | `Finding S2, E1` |
+| 2 | page -> server | `POST /api/play2` (`play2Run`), then `GET /api/play2/{id}?wait=8&v=N` in a loop. Every answer refreshes the watchdog | |
+| 3 | server | `streams_for`: the addons' sources, sorted, filtered by language | `Finding ...` |
+| 4 | server | `file_info(sid)`, then `play2_prepare(sid)`: the addon's address is asked (`pd_open`), TorBox makes the torrent and hands over a link, kept in `RESOLVED` for 10 minutes. 429 and errors wait and retry inside the budget | `Getting the file ready`, notes: `the source is getting the file` (after 6 s), `the source is busy (too many requests), trying again in 5 s` |
+| 5 | server | a source that will not get ready is marked and the next one is tried (`That source didn't work, trying another one`) | note |
+| 6 | server -> page | `state: ready` with `ready.info`, `ready.sources`, `ready.next` | `Starting` |
+| 7 | page | `playFile(ready.fid, {info})` opens the video from what came back (no second `/api/file`): direct play, or `startHls` for a converted stream (`POST /api/play/{sid}`) | note `Direct play · H264` or `converting the video for this screen` |
+| 8 | page | first frame: the loading screen fades, the controls are usable | the video |
 
-Low memory TVs (under 2.2 GB, like a Chromecast with Google TV and the `gtv` emulator, 2 GB) let the page go 1.5 s after the player opens
-(`MainActivity.parkSoon`): the WebView loads `about:blank` and loads the page again when the player closes. Anything the page was still
-doing is lost then, which is why the result and the next episode are kept in `sessionStorage` (`kino-native`, `kino-next`, `kino-src`).
+Back at 1 to 5: `DELETE /api/play2/{id}`, the loader and the player go, focus is back on the card. A failure at 3 to 5 with nothing left to try:
+`state: failed`, `retry: true`, the error box (Try Again, Report Error, Back). Nothing to play or not out yet: `retry: false`, a short message.
 
 ### The next episode
 
-The player's up next card (or the end of an episode) calls `startChain()`: the player stays up on its loading screen (now `Finding S2, E6`)
-and hands the end to the page (`playerChained` -> `kinoNativeDone({chain: true})`). The page runs `nextFrom(n, ..., inPlace)`, which is the
-same `playEpisode` -> `nativePlay` path as above; its lines are sent to the waiting player as they change (`KinoAndroid.nextLines`), and
-`playNative` restarts the player in place (`playNextHere` -> `recreate()`), which opens with the same lines.
+The end of an episode (or the up next card) calls `playNext(n)` -> `playEpisode(n.video_id, ..., {chain: true})`: the player keeps its element
+and shows the loader again (`Finding S2, E6`), the server's steps come in as above, and the player opens the next episode when it is `ready`.
+There is one loader, the same one, and the player never closes in between. While the server is working the page does not hold anything the
+server cannot rebuild: a reload loses the page's state, the job just finishes or runs out on the server.
 
-## Every loading word, before and after
+### When a source breaks while playing
 
-| Before (main at 1377b8d) | Where | After |
+The page still moves to the next source itself (`nextSource` over `SOURCES`, built from `ready.sources`, German and French excluded unless picked).
+The server's `source-failed` call (mark, next source, same position) exists and is tested; the clients move to it as part of the rebuild.
+
+## Status of each device
+
+| Device | Start | Next episode | Loader | Controls |
+|---|---|---|---|---|
+| Web (PC, Mac app, iPhone, iPad, mobile web) | `/api/play2` | `/api/play2` on the same player | the player's own loader | the web layout (the reference) |
+| Android app (TV, Fire TV, phone, tablet) | the page asks `/api/play2` and hands `ready.info` to the app's player (`playNative`); the rebuild moves this to the player itself | the old relay (`startChain`, `kinoNativeDone`, `nextFrom`) until the rebuild lands | the page's loader, then the app's own: two screens until the rebuild | the app's own controls, being rebuilt to the web layout |
+
+See `player-spec.md` (Status) for what is built where.
+
+## Every loading word
+
+| Words | Where | Notes |
 |---|---|---|
-| `Finding S2, E1`, `Finding a source`, `Finding your best source` | page | the same, step 1 |
-| `Getting the file ready` | page | the same, step 2 |
-| `Connecting to the source` | page, web player | `Starting` (step 3) |
-| `Still waiting, the source may be getting it ready` (a new line after 6 s) | page, web player | note `the source may still be getting it ready`, and the 15 s hint |
-| `That source didn't work, trying one from X (2 left)` (a new line) | page | a note on the current step |
-| `TorBox says too many requests, waiting 12s and then trying again` (a new line every second) | page | a note |
-| `Taking a while, trying again`, `Trying again` | page watchdog | a note / nothing (a new start shows its own steps) |
-| `Direct play`, `Converting the video for this screen`, `Starting the stream`, `Buffering` | page, web player | `Starting` with a note (`Direct play · H264`, `converting the video for this screen`, `buffering`) |
-| `Direct play  ·  2.4 Mbps`, `Direct play  ·  buffering`, `Direct play with the Android player` | app player, a different screen | a note on `Starting`, the page's lines above it |
-| `Kino is converting it for this TV`, `Buffering`, `This TV can't play the file as it is`, `This TV can't play the sound in this file`, `No picture from this file, Kino is converting it` | app player, during the start | notes on `Starting` (after the first picture they are still new lines: a seek or a reconnect is a new loading screen) |
-| `S2, E6  Name` (waiting for the next episode) | app player | `Finding S2, E6`, then the page's lines |
-| `This won't play here` / `This video won't play in the Kino player (it took too long to start). Another player might manage it.` / Try Android Player, Open in VLC, Web Player | app player, after 20 s | gone for the start: the page's message. Still there for errors after the first picture, and for a page older than 5.3 |
-| `This didn't start` / `The source took too long to answer. Try again, or pick another source from the title page.` / Try Again, Close | page watchdog | `This didn't start` / the reason / Try Again, Back |
-| nothing (closed back to Home) | page, after a failed source with nothing left | `This didn't start` with the reason |
-| (none) | | `Still working, this one is taking a while` (after 15 s, both), `Press Back to cancel` (TV, both) |
+| `Finding S2, E1`, `Finding a source` | step 1 | the same on every device |
+| `Getting the file ready` | step 2 | notes: `the source is getting the file`, `the source is busy (too many requests), trying again in 5 s`, `TorBox says too many requests, waiting 12 s and then trying again`, `That source didn't work, trying another one` |
+| `Starting` | step 3 | notes: `Direct play · H264`, `converting the video for this screen`, `Converted · 5.1`, `buffering` |
+| `Still working, this one is taking a while` | after 15 s | quiet line |
+| `Press Back to cancel` | TV, always | quiet line |
+| `This didn't start` / the reason / Try Again, Report Error, Back | the one error box | the reason is the server's message |
 
-## What the user saw, before and after (emulator, real app)
+## What the old flow got wrong (why it was rebuilt)
 
-Before, TorBox taking 20 s (baseline in tools/sandbox/README.md, and the runs below):
-
-```
-0 s    page: [Harbor Lights] Getting the file ready                    (the page's loading screen)
-~2 s   app:  Harbor Lights / Direct play · 2.4 Mbps                     (a second loading screen, other words)
-20 s   app:  This won't play here ... (it took too long to start)       (TorBox gave the link at 20.0 s, 0.5 s too late)
-```
-
-or, from a card with more sources (Night Shift), on a 2 GB TV: `Direct play · buffering` on black, then at about 23 s back on Home with no
-word (the player gave the source up at 20 s, the page had been let go and reloaded, and a failed source with nothing it could move on to
-ended in `splashOff()` and a redraw of Home, see "Root causes").
-
-After, TorBox taking 45 s:
-
-```
-0 s    page: Finding S2, E5
-~1 s   page: Finding S2, E5 | Getting the file ready · the source is getting the file
-15 s   page: ... || Still working, this one is taking a while
-~46 s  page: ... | Starting                                            (the link is ready)
-~47 s  app:  Finding S2, E5 | Getting the file ready | Starting · Direct play · 2.4 Mbps    (the same screen, the same seconds)
-~49 s  the video
-```
-
-## Root causes
-
-1. **The native player gave up at 20 s** (`armStartStall(20000)` in `startDirect`, 40 s for the converted stream). The server waits up to 25 s
-   for a debrid source's first answer (`pd_open`, the comment said 15) and TorBox can take a minute. With 20 s the link came 0.5 s after the
-   player had given up (fake log: resolve at 62.2 s, link at 82.2 s; the player's error showed at about 20 s). The `lastData` rule (wait while
-   bytes come) never helped, because no bytes come before the link.
-2. **Two loading screens with different words**: the page showed `Finding ... / Getting the file ready`, then the native player opened its own
-   screen and started from scratch with `Direct play · ...`. Nothing was carried over.
-3. **The wait for TorBox happened inside the native player** (ExoPlayer's first request to `/api/rstream` was held by the server while TorBox
-   worked), where nothing could say what was going on, retry a 429 with a wait, or move on cleanly.
-4. **A failed start could end in silence**: `kinoNativeDone` with `sourceFailed` when `nextSource` had nothing to move on to fell through to
-   `splashOff()` and a redraw (only a toast, easy to miss, and none when the list was gone after a reload). On a 2 GB TV the page is let go
-   while the player is open, so after a failed start it loads again first, then lands on Home.
-5. **A second OK on the native loading screen paused the player** before its first frame (`dispatchKeyEvent`: OK is play/pause), so it
-   could sit there "loaded" but not playing.
-6. **A quick second handover was dropped**: `playNative` ignored any open within 2.5 s of the last one, even when that player had already
-   closed (a source that failed at once and the next one). The page had stopped its watchdog at the handover, so its loading screen stayed for good.
-
-7. **The page was let go after the player had already closed**: on a 2 GB TV `parkSoon()` loads `about:blank` 1.5 s after the player opens.
-   When the player closed inside those 1.5 s (Back on its loading screen, a source that failed at once) the page went blank afterwards and
-   nothing brought it back: a black screen with no words. Seen on the emulator (Back 1.3 s after OK: the page's focus was on the body of
-   `about:blank`, the recording's last frame was black, mean brightness 0). Now it only lets the page go while the player is still open.
-8. **The monthly Kino Wrapped offer came up over the loading screen** (it loads after Home, and Play was pressed meanwhile). It took the remote,
-   and Back closed the offer instead of cancelling the start. It now checks again that no player is up before it shows.
-
-The "sandbox in use for 15 minutes" variant (black, then Home at about 23 s, no message) was not reproduced as such in these runs: 15 plays
-in a row (ten-in-a-row plus the cases before it) all started, so leaked sessions, the device limit (`PROFILE_DEVICES`, only for the converted
-stream) or memory did not show. What the code and the runs do show is how it can happen on a 2 GB device: the player gives up at 20 s (1), it
-closes with `sourceFailed`, the page has been let go and loads again, and the result ends in `splashOff()` with only a toast (4), or the page
-goes blank after a quick close (7). All three are fixed.
+1. Two loading screens with different words (the page's, then the app player's) and a Back on the first one landed on the second.
+2. The wait for TorBox happened inside the native player, where nothing could say what was going on, retry a 429 or move on cleanly.
+3. The page and the app each kept their own idea of what was happening for the next episode (`CHAIN`, `kino-next`, `kino-native`, `nextWaiting`,
+   `endChain`, `playNextHere`), so a reload, a timeout or a Back in the wrong moment left them disagreeing.
+4. A failed start could end in silence (a redraw of Home, only a toast).
+5. The same decisions (which source, when to move on, when to wait) were written twice, in JavaScript and in Java, and fixed twice.
+6. A watchdog on the page cancelled a slow source that was fine (30 s with nothing new): the server answering now counts as progress and owns the
+   time limit.
 
 ## Compatibility
 
-- **Old app (5.2) with the new page**: the page gets the link ready before it hands over, so the old player starts at once and its 20 s limit
-  is no longer reached for slow TorBox starts. The new intent fields are ignored. `kinoNativeEvent`, `nextLines` and `playerOpen` are
-  feature detected (`typeof ... === "function"`). Its error box is still there for real failures.
-- **New app (5.3) with an old page/server**: `loader` and `startBudget` are missing, so the player starts with `Starting`, uses a 90 s budget
-  and keeps its own error box (it only closes with `startFailed` when the page sent `startBudget`, which old pages don't).
-- **Server**: `/api/prepare` is new. A page that gets 404 or 405 from it (an older server) skips it, the player then asks the source itself.
+- The page and the server come together (the server serves the page), so the page needs no fallback to the old calls. `/api/streams`,
+  `/api/file`, `/api/prepare` and `/api/play` are still there, `/api/play2` is built on them.
+- **Older Android apps** (before the rebuilt player) keep working with the new page for now (they take `ready.info` through `playNative` like
+  they took `/api/file` before). They have to be updated when the rebuilt player ships: the server will answer their play calls with a message and
+  the download link instead of failing silently.
 
-## Tests
+## How it is tested
 
-`tools/sandbox/play_matrix.sh` runs `start_matrix.py` in the browser and on the emulator and prints the table. The same cases run as pytest
-scenarios in `scenarios/test_g_start.py`. See tools/sandbox/README.md.
-
-Results, 1 Dec 2026. Before: the code before this change (main at 1377b8d plus the sandbox), app 5.2. After: this branch, app 5.3. Seconds are
-from the press of OK to the first frame. The emulator is the `gtv` AVD (2 GB, so the page is let go while the player is open). For the old
-app on the emulator the outcome was read from the screen recording (it logs nothing), with a 70 s cap.
-
-| Case | Browser before | Browser after | Emulator before (app 5.2) | Emulator after (app 5.3) |
-|---|---|---|---|---|
-| instant | plays 5.8 s, words: `... Connecting to the source` | plays 2.8 s | (harness: the press did not register) | plays 4.2 s |
-| slow 12 s | plays 19.4 s, 4 lines incl. `Still waiting ...` | plays 15.4 s | plays, then `This source keeps buffering` box | plays 16.6 s |
-| slow 20 s (resume) | plays 23.4 s | plays 22.0 s | **`This won't play here (it took too long to start)` over the video** | plays 23.1 s |
-| slow 20 s (next episode) | plays 28.0 s | plays 25.2 s | **the same error box** | plays 24.6 s |
-| slow 45 s | **message `This copy won't play here ... taking too long`** | plays 49.6 s | **`Direct play · buffering` on black at 85 s** | plays 49.9 s |
-| fail once | plays 4.2 s | plays 3.6 s | (not run) | plays 4.3 s |
-| 429 twice | plays 10.8 s | plays 6.9 s | plays | plays 8.5 s |
-| never ready | message, 5 lines of `That source didn't work ...` | message `This didn't start` with Try Again, Back | **`Direct play · buffering`, no message at 85 s** | message `This didn't start`, Try Again, Back |
-| deep resume 20:00 | plays 9.3 s | plays 3.1 s | (not run) | plays 3.6 s |
-| S1 to S2 from Continue Watching | plays 5.6 s | plays 3.1 s | (not run) | plays 3.3 s |
-| long list, S7E13 | plays 13.7 s | plays 12.3 s | (not run) | plays 12.2 s |
-| double OK | plays, **`Finding S2, E5` twice (a second start)** | plays 10.1 s, one start | plays, `Finding` twice | plays 11.1 s, one start |
-| Back while Finding | ok | ok, focus on the card | (not run) | ok, focus on the card |
-| Back while Getting the file ready | ok | ok, focus on the card | (not run) | ok, focus on the card |
-| Back while Starting | (no Starting step) | ok, focus on the card | (no Starting step) | ok, focus on the card (before the fix of cause 7: black page) |
-| 10 plays in a row | **1 of 10 did not play** (Coastline, not looked into) | 10 of 10 | (not run) | 10 of 10 |
-
-Every after case: the words are only the three steps, in order, the native player's lines start with the page's, no black screen without
-words for more than 2 s (screen recording, 2 frames a second), and the picture moves at the end.
+- `tests/test_play2.py`: the call with the lookups faked (first English source, a source that will not get ready, nothing plays, German and French
+  only when asked for, the next episode and a broken source on one play, cancel and the owner check).
+- `tests/test_addon_protocol.py`, `tests/test_name_parse.py`: the language split and `source_language`.
+- `tools/sandbox/scenarios/test_g_start.py` and `test_b_play.py`: the whole start in the browser for every TorBox behaviour (instant, slow, fail
+  once, 429, never ready, deep resume, long lists, Back at each step). `test_j_play2.py`: Back cancels once at every step on a phone, a laptop and
+  a TV, the next episode keeps the player open, a reload in the middle of a start, a source that breaks while playing, Report Error, the Sources
+  list by language, paging with a filter on a TV, Select with the controls hidden. The same cases run on the emulator (the real app) with
+  `KINO_SANDBOX_EMULATOR=1`.

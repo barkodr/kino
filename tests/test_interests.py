@@ -339,6 +339,7 @@ def catalog(k, stub, movies=160, series=80):
            "catalogs": [{"type": t, "id": "top", "name": "Popular", "extra": [{"name": "skip"}]} for t in ("movie", "series")]}
     add_addon(k, stub.base + "/cinemeta", man)
     year = int(time.strftime("%Y"))
+    urls = []
     for kind, n, pre in (("movie", movies, 3), ("series", series, 4)):
         items = []
         for i in range(n):
@@ -349,7 +350,12 @@ def catalog(k, stub, movies=160, series=80):
                           "releaseInfo": str(year - i % 15), "imdbRating": f"{6 + (i % 30) / 10:.1f}"})
         stub.set(f"/cinemeta/catalog/{kind}/top.json", {"metas": items})
         stub.set(f"/cinemeta/catalog/{kind}/top/skip={n}.json", {"metas": []})
+        urls += [m["background"] for m in items]
     run(k.refresh_catalogs())
+    # Home leaves out a catalog title whose banner check had not answered within BANNER_WAIT (3 s). 240 checks against the local TLS stub take longer than
+    # that on a busy machine, the personal rows then came out too short and test_home_order_full failed now and then (in the full run, never alone). The
+    # pictures are asked about here with all the time they need, so Home finds every answer already known
+    run(k.banner_check(urls, wait=120))
 
 
 def personal_rows(h):

@@ -122,3 +122,26 @@ report can be pasted to be looked at. It never contains passwords, tokens or add
 - The page is where the web player lives (PC, Mac, iPhone, iPad, mobile web). The Android app has its own player drawn to this spec and talks to
   the server by itself, so a page that was let go does not matter.
 - Anything added to the player is added here first.
+
+## Status (what is built where)
+
+Updated with the QA pass (see `tools/sandbox/scenarios/test_j_play2.py`). "Web" is the page (PC, Mac app, iPhone, iPad, mobile web); "Android" is the
+app's own player (TV, Fire TV, phone, tablet).
+
+| Part of the spec | Web | Android |
+|---|---|---|
+| The loader (artwork, logo, three steps, 15 s line, Back to cancel) | built, the player's own `#pLoad` | built, but the page draws its own loader first and the app's player a second one (the rebuild removes the page's) |
+| The server's play call (`/api/play2`), the steps and notes from the server | built, `playEpisode` uses it | the page asks it and hands `ready.info` to the player; the player does not call it yet |
+| Back cancels once (`DELETE /api/play2/{id}`) | built (a Back after `ready` sends none, there is nothing to cancel) | the old cancel through the bridge |
+| The next episode on the same player | built (`playNext` -> `playEpisode`, the player element stays) | the old relay (`startChain`, `nextFrom`) |
+| The control bar and its order | the reference | the app's own bar, to be rebuilt to match (Sources, Sound Output, VLC link, mark intro are missing) |
+| Subtitles menu: one line per caption, source underneath, fixed width | built | the app's own menu, to match |
+| Audio menu: Sound Output, tracks, Audio Sync | built | tracks and Audio Sync, no Sound Output (the Surround Sound setting applies) |
+| Sources menu with German and French apart | built | not in the app's player menu |
+| Select with the controls hidden is Play and Pause | built on the web TV player (checked by `test_select_with_the_controls_hidden_is_play_and_pause_on_a_tv`) | built (app 5.8, fading controls count as hidden) |
+| Error box: Try Again, Report Error, Back | built (`showMsg` adds Report Error to every message) | built for "This won't play here" only |
+| Error Reports on the Server page | built | (the same table) |
+| English Sources Only, German and French not played by themselves | built (server and page) | the page's source list drives it |
+
+Checked by the sandbox scenarios on a phone, a laptop and a TV (see `docs/playback-flow.md`, How it is tested): Back at each step, the next episode,
+a reload in the middle of a start, a source that breaks while playing, Report Error, the Sources list by language, paging with a filter, Select.
