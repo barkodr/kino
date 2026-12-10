@@ -133,21 +133,30 @@ def test_sources_list_shows_the_sound_a_title_says():
     assert k.stream_facts({}, "https://x.test/Movie.mkv", "Movie")["sound"] == ""
 
 
-NOT_ENGLISH = [
-    ("Movie.2020.1080p.BluRay.RUS.x264-GRP", True), ("Movie 2020 1080p TRUEFRENCH BluRay", True), ("Movie.2020.GERMAN.DL.1080p", True), ("Movie.2020.ITA.1080p.WEB", True),
-    ("Movie.2020.1080p.Hindi.WEB-DL", True), ("Movie 2020 1080p 🇷🇺 WEB", True), ("Movie.2020.VOSTFR.1080p", True),
-    ("Movie.2020.1080p.MULTi.TRUEFRENCH.BluRay", False), ("Movie.2020.1080p.GERMAN.ENG.DUAL", False), ("Movie 2020 1080p 🇬🇧 🇫🇷 WEB", False),
-    ("Movie.2020.1080p.BluRay.x264-GRP", False), ("Movie.2020.1080p.DUAL.Audio.Hindi.English", False),
+LANGUAGES = [
+    ("Movie.2020.1080p.BluRay.RUS.x264-GRP", "other"), ("Movie.2020.1080p.Hindi.WEB-DL", "other"), ("Movie.2020.ITA.1080p.WEB", "other"), ("Movie 2020 1080p 🇷🇺 WEB", "other"),
+    ("Movie 2020 1080p TRUEFRENCH BluRay", "fr"), ("Movie.2020.VOSTFR.1080p", "fr"), ("Movie 2020 1080p 🇫🇷 WEB", "fr"),
+    ("Movie.2020.GERMAN.DL.1080p", "de"), ("Film 2020 1080p 🇩🇪 WEB", "de"), ("Movie.2020.GERMAN.FRENCH.1080p", "de"),
+    ("Movie.2020.GERMAN.RUS.1080p", "other"),
+    ("Movie.2020.1080p.MULTi.TRUEFRENCH.BluRay", "en"), ("Movie.2020.1080p.GERMAN.ENG.DUAL", "en"), ("Movie 2020 1080p 🇬🇧 🇫🇷 WEB", "en"),
+    ("Movie.2020.1080p.DUAL.Audio.Hindi.English", "en"), ("Movie.2020.1080p.BluRay.x264-GRP", ""),
 ]
 
 
-@pytest.mark.parametrize("text,want", NOT_ENGLISH)
-def test_source_not_english_from_the_name(text, want):
-    assert k.source_not_english(text) is want
+@pytest.mark.parametrize("text,want", LANGUAGES)
+def test_source_language_from_the_name(text, want):
+    assert k.source_language(text) == want
 
 
-def test_source_not_english_ignores_the_title_and_trusts_the_tracks():
-    assert k.source_not_english("Dan.in.Real.Life.2007.1080p.BluRay", None, "Dan in Real Life") is False
-    assert k.source_not_english("Movie.2020.RUS", [{"lang": "eng"}, {"lang": "rus"}]) is False   # the tracks say English is in it
-    assert k.source_not_english("Movie.2020.1080p", [{"lang": "rus"}]) is True                  # the tracks say there is none
-    assert k.source_not_english("Movie.2020.1080p", [{"lang": "rus"}, {"lang": None}]) is False  # a track with no language, can't say
+def test_only_other_languages_are_hidden():
+    assert k.source_not_english("Movie.2020.RUS") is True
+    assert k.source_not_english("Movie.2020.GERMAN") is False and k.source_not_english("Movie.2020.TRUEFRENCH") is False
+
+
+def test_source_language_ignores_the_title_and_trusts_the_tracks():
+    assert k.source_language("Dan.in.Real.Life.2007.1080p.BluRay", None, "Dan in Real Life") == ""
+    assert k.source_language("Movie.2020.RUS", [{"lang": "eng"}, {"lang": "rus"}]) == "en"     # English is in it
+    assert k.source_language("Movie.2020.1080p", [{"lang": "rus"}]) == "other"
+    assert k.source_language("Movie.2020.1080p", [{"lang": "ger"}, {"lang": "rus"}]) == "de"
+    assert k.source_language("Movie.2020.1080p", [{"lang": "fre"}]) == "fr"
+    assert k.source_language("Movie.2020.1080p", [{"lang": "rus"}, {"lang": None}]) == ""        # a track with no language, can't say
