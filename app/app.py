@@ -4381,6 +4381,9 @@ def drop_lib_dupes(out):
     return [s_ for s_ in out if not s_.get("imdb") or best[(s_.get("kind"), s_["imdb"])] is s_]
 
 
+BROWSE_SCAN = {}   # filter -> how far the catalogs were read for it and what passed, so the next page carries on from there
+
+
 async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, src="", sort="added", q="", season=""):
     """Movies or TV Shows: the addon catalogs (Cinemeta first) in there own order, a page at a time with the filters applied. The Library used
     to come first, now it is only listed when asked for (src=lib), a title the Library has shows in its place in the catalog. Catalogs that can
@@ -4451,9 +4454,18 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
         if g0:
             # Only catalogs that know the genre, or ones that dont filter at all
             cats = [(a, c) for a, c in cats if not catalog_genres(c) or g0 in catalog_genres(c)]
-        offs = {i: 0 for i in range(len(cats))}
-        live = set(offs)
-        seen, seen_t = set(), DupSet()
+        # The scan carries on where the last page stopped (kept 10 minutes per filter): a filter that few titles pass (a genre plus a decade) used to
+        # start again from the first catalog page for every page and stop at the same place after 40 rounds, so the list ended after the first page
+        # or two even though the catalogs went on, and the grid never loaded more
+        skey = (kind, tuple(genres), decade, minr, bool(p.get("kids")), tuple(sorted(f"{a['m'].get('id')}:{c.get('id')}" for a, c in cats)))
+        st = BROWSE_SCAN.get(skey)
+        if st is None or skip == 0 or time.time() - st["at"] > 600:
+            st = {"at": time.time(), "ext": [], "offs": {i: 0 for i in range(len(cats))}, "live": set(range(len(cats))), "seen": set(), "seen_t": DupSet()}
+            if len(BROWSE_SCAN) > 40:
+                BROWSE_SCAN.clear()
+            BROWSE_SCAN[skey] = st
+        st["at"] = time.time()
+        ext, offs, live, seen, seen_t = st["ext"], st["offs"], st["live"], st["seen"], st["seen_t"]
         rounds = 0
         while live and len(ext) < need and rounds < 40:
             rounds += 1
@@ -4484,11 +4496,12 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
             ext += await keep_banners(batch)
         done = not live
         if sort != "added":
-            ext.sort(key=key)
+            ext = sorted(ext, key=key)
     all_ = lib + ext
     items = all_[skip:skip + limit]
     more = len(all_) > skip + limit or not done
-    return {"items": items, "next": skip + len(items) if more and items else None, "library": len(lib) if src == "lib" else None}
+    # A page that found nothing new but the catalogs go on says so with the same skip, the next ask carries the scan further (it used to end here)
+    return {"items": items, "next": skip + len(items) if more and (items or not done) else None, "library": len(lib) if src == "lib" else None}
 
 
 @app.get("/api/browse")
