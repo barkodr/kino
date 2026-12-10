@@ -96,7 +96,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     private TextView title, sub, tNow, tLeft, tTip, subText, toastView, unLeft, plName;
     private ImageView logo, plLogo, plBg;
     private Timeline line;
-    private RoundButton bPlay, bBack, bFwd, bSubs, bAudio, bSpeed, bPlayer, bClose;
+    private RoundButton bPlay, bBack, bFwd, bSubs, bAudio, bSpeed, bPlayer, bClose, bIntro, bSources, bLink;
     private ProgressBar bufSpin;   // the ring in the middle while a picture that was playing stops to load, like the web player has
     private final Runnable showSpin = () -> { if (bufSpin != null && !loading) bufSpin.setVisibility(View.VISIBLE); };
     private TextView skip;
@@ -112,7 +112,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     private long startDeadline;      // when the start budget the page handed over runs out
     static final String START_TAG = "KinoStart";
     static final String STARTING = "Starting";
-    // A waiting next episode keeps its loading screen lines across recreate() (playNextHere), the new screen opens with them
+    // A next episode (or the next source) keeps its loading screen lines across recreate(), the new screen opens with them
     static String carryLines;
     static long carryPressAt;
 
@@ -126,13 +126,15 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     private int upNextLeft = -1;
     private boolean upNextShown;
 
-    // Moving on to the next episode this screen stays up with its loading screen while the page gets the next one ready, then starts
-    // again in place with it. It used to close first, so the title page showed (and on low memory tvs the whole page loaded again in
-    // front of you) before the next episode opened. waiting is the player sat there for it, nextJson what it starts again with and
-    // madeFrom the one it was started again from (so a restore by android plays that, not the first episode again)
-    static PlayerActivity waiting;
-    private String nextJson, madeFrom;
-    private boolean wantNext;
+    // The server's play call (/api/play2) does the start: the sources, the one picked, its file got ready, the next source when one breaks and the next
+    // episode. This screen asks for it by itself (the page only says what to play), shows its steps on the loading screen and starts what comes back.
+    // The first start is applied in place, a next episode or another source starts this screen again with the new info (recreate): nextJson is what
+    // it starts again with and madeFrom the one it was started again from (so a restore by android plays that, not the first episode again)
+    private String nextJson, madeFrom, play2Id;
+    private JSONObject launch, retrySpec;
+    private boolean wantNext, resolving, chaining, launchMode;
+    private volatile int play2Run;
+    private int play2Shown;
 
     // ---------------------------------------------------------------- setup
 
@@ -151,8 +153,12 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         // kino cookie would be sent there with every request
         base = BuildConfig.KINO_URL.replaceAll("/+$", "");
         ua = info.optString("ua");
+        // Opened by the page with only what to play (a spec for /api/play2) and what the loading screen shows: the start happens here, behind the loader
+        launchMode = info.optJSONObject("play2") != null && !info.has("fid");
+        if (launchMode) launch = info;
         fid = info.optString("fid");
-        if (!fid.matches("[\\w.:-]{1,120}")) { finish(); return; }
+        play2Id = info.optString("play2Id", "").isEmpty() ? null : info.optString("play2Id");
+        if (!launchMode && !fid.matches("[\\w.:-]{1,120}")) { finish(); return; }
         live = info.optBoolean("live");
         liveList = info.optJSONArray("channels");
         liveIdx = info.optInt("index", 0);
@@ -172,18 +178,31 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         hideBars();
         long now = System.currentTimeMillis();
         JSONObject ld = info.optJSONObject("loader");
-        pageKnowsStart = info.has("startBudget");
+        pageKnowsStart = true;
         pressAt = ld != null ? now - Math.max(0, ld.optLong("elapsed", 0)) : now;
         if (ld == null && carryLines != null && info.optBoolean("inPlace")) {
             try { ld = new JSONObject().put("lines", new JSONArray(carryLines)); pressAt = carryPressAt; } catch (Exception ignored) { }
         }
         carryLines = null;
-        long budget = info.optLong("startBudget", 90000);
+        long budget = info.optLong("startBudget", 120000);
         startDeadline = now + Math.max(30000, budget);
         buildUi();
+        if (!live && ld != null) setLines(ld.optJSONArray("lines"));
+        if (launchMode) {
+            // Player first: the loading screen is up now and the server is asked what to play. Back from here cancels it (one call)
+            slog("launch");
+            retrySpec = launch.optJSONObject("play2");
+            startPlay2("/api/play2", withFrom(retrySpec, launch.optDouble("from", 0)), false);
+            return;
+        }
+        beginMedia();
+    }
+
+    /** What is left of starting once the info is known: the loading screen's last step, then the engine */
+    private void beginMedia() {
+        resolving = false;
         if (!live) {
-            // The same lines the page had up, then Starting (the page already says it when it hands over)
-            if (ld != null) setLines(ld.optJSONArray("lines"));
+            // The same lines the loading screen had, then Starting
             if (statLines.isEmpty() || !STARTING.equals(statLines.get(statLines.size() - 1).text)) step(STARTING, null);
             slog("open");
         }
@@ -194,6 +213,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         // had got stuck on it (the "Try Android Player" button used to save it for every film after)
         String pick = live || tv ? "exo" : prefs.getString("engine", "exo");
         startEngine(pick.equals("android") ? "android" : "exo", info.optDouble("start", 0));
+        h.removeCallbacks(tick);
         h.post(tick);
         h.postDelayed(saver, 10000);
     }
@@ -432,11 +452,14 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         row.addView(mid, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         LinearLayout right = new LinearLayout(this);
         right.setGravity(Gravity.CENTER_VERTICAL);
+        bIntro = new RoundButton(R.drawable.ic_flag, 46, "Mark Intro");
         bSubs = new RoundButton(R.drawable.ic_cc, 46, "Subtitles");
         bAudio = new RoundButton(R.drawable.ic_audio, 46, "Audio");
         bSpeed = new RoundButton(R.drawable.ic_speed, 46, "Playback Speed");
+        bSources = new RoundButton(R.drawable.ic_sources, 46, "Sources");
         bPlayer = new RoundButton(R.drawable.ic_player, 46, "Player");
-        for (View v : new View[]{bSubs, bAudio, bSpeed, bPlayer}) { right.addView(v); right.addView(space(6)); }
+        bLink = new RoundButton(R.drawable.ic_link, 46, "Copy link for VLC");
+        for (View v : new View[]{bIntro, bSubs, bAudio, bSpeed, bSources, bPlayer, bLink}) { right.addView(v); right.addView(space(6)); }
         row.addView(right, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rl.topMargin = dp(8);
@@ -453,6 +476,9 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             bAudio.setVisibility(View.GONE);
             bSpeed.setVisibility(View.GONE);
             bPlayer.setVisibility(View.GONE);
+            bIntro.setVisibility(View.GONE);
+            bSources.setVisibility(View.GONE);
+            bLink.setVisibility(View.GONE);
             tlRow.setVisibility(View.GONE);
             bBack.setImageResource(R.drawable.ic_chev_l);
             bBack.setContentDescription("Previous channel");
@@ -463,13 +489,17 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         bAudio.setOnClickListener(v -> openMenu("audio"));
         bSpeed.setOnClickListener(v -> openMenu("speed"));
         bPlayer.setOnClickListener(v -> openMenu("player"));
+        bSources.setOnClickListener(v -> openMenu("sources"));
+        bIntro.setOnClickListener(v -> openMenu("intro"));
+        bLink.setOnClickListener(v -> copyLink());
+        refreshButtons();
 
         // Up from the buttons goes to the timeline, down from the timeline goes to play
         line.setNextFocusDownId(View.generateViewId());
         bPlay.setId(View.generateViewId());
         line.setId(View.generateViewId());
         line.setNextFocusDownId(bPlay.getId());
-        for (View v : new View[]{bBack, bPlay, bFwd, bSubs, bAudio, bSpeed, bPlayer}) v.setNextFocusUpId(line.getId());
+        for (View v : new View[]{bBack, bPlay, bFwd, bIntro, bSubs, bAudio, bSpeed, bSources, bPlayer, bLink}) v.setNextFocusUpId(line.getId());
 
         // A tap on the video shows or hides the controls on phones
         video.setOnClickListener(v -> { if (controls.getVisibility() == View.VISIBLE) hideControls(); else showControls(bPlay); });
@@ -709,7 +739,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             l.v.setText(b);
             words.append(words.length() > 0 ? " | " : "").append(l.text).append(l.note.isEmpty() ? "" : " · " + l.note);
         }
-        String hint = loading && !live && now - pressAt > 15000 ? "Still working, this one is taking a while" : "";
+        String hint = loading && !live && !errorShown && now - pressAt > 15000 ? "Still working, this one is taking a while" : "";
         if (hintView != null && !hint.contentEquals(hintView.getText())) { hintView.setText(hint); changed = true; }
         if (changed) {
             String w = words + (hint.isEmpty() ? "" : " || " + hint);
@@ -774,19 +804,14 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         }
     };
 
-    /** The start failed for good before the picture was ever up. A page that knows (5.3) shows the reason with Try Again and Back, an older one
-     *  gets the error box here like before. Never a silent close */
+    /** The start failed for good before the picture was ever up: the player's own box with Try Again, Report Error and Back, never a silent close */
     private void startFailed(String why) {
-        if (started || !pageKnowsStart) { showError("This video won't play in the " + (eng != null && eng.name().equals("android") ? "Android" : "Kino") + " player (" + why + ")"); return; }
         if (leaving) return;
-        leaving = true;
-        slog("close start_failed " + why);
-        try {
-            JSONObject r = new JSONObject().put("fid", fid).put("pos", pos()).put("dur", dur()).put("startFailed", true).put("error", why)
-                    .put("reason", "The player couldn't start it (" + why + ")").put("secs", (System.currentTimeMillis() - pressAt) / 1000.0);
-            setResult(RESULT_OK, new Intent().putExtra("result", r.toString()));
-        } catch (Exception ignored) { }
-        finish();
+        if (started || live || play2Id == null) { showError("This video won't play in the " + (eng != null && eng.name().equals("android") ? "Android" : "Kino") + " player (" + why + ")"); return; }
+        slog("start_failed " + why);
+        double at = eng != null ? pos() : info.optDouble("start", 0);
+        releaseForResolve();
+        showStartFailed("The player couldn't start it (" + why + ")", true, at);
     }
 
     private void loaded() {
@@ -796,6 +821,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         if (!started && !live) {
             started = true;
             slog("first_frame");
+            h.postDelayed(this::warmNext, 25000);
             // The page hears it (5.3 pages listen, older ones have no kinoNativeEvent and nothing happens)
             MainActivity m = MainActivity.current();
             if (m != null) m.nativeEvent("{\"type\":\"first_frame\",\"fid\":" + JSONObject.quote(fid) + ",\"secs\":" + (System.currentTimeMillis() - pressAt) / 1000.0 + "}");
@@ -823,8 +849,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         upNext.setBackground(rounded(0xEB1C1C1E, dp(18)));
         upNext.setPadding(dp(14), dp(14), dp(14), dp(14));
         upNext.setVisibility(View.GONE);
-        JSONObject n = info.optJSONObject("next");
         ImageView th = new ImageView(this);
+        unThumb = th;
         th.setScaleType(ImageView.ScaleType.CENTER_CROP);
         th.setBackground(rounded(0xFF2C2C2E, dp(10)));
         th.setClipToOutline(true);
@@ -835,12 +861,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         unLeft = text(13, 0xB3FFFFFF, false);
         TextView nm = text(16, Color.WHITE, true);
         nm.setMaxLines(2);
-        if (n != null) {
-            String ep = n.isNull("season") ? "" : "S" + n.optInt("season") + ", E" + n.optInt("episode");
-            nm.setText(ep + (n.optString("name").isEmpty() || n.isNull("name") ? "" : "  " + n.optString("name")));
-            String thumb = n.optString("thumbnail");
-            if (!thumb.isEmpty() && !"null".equals(thumb)) loadImage(img(thumb, false, 480), th::setImageBitmap);
-        }
+        unName = nm;
+        fillUpNext();
         body.addView(unLeft);
         body.addView(nm);
         LinearLayout acts = new LinearLayout(this);
@@ -857,6 +879,20 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         ul.setMargins(0, 0, safeX(), safeY() + dp(130));
         upNext.setTranslationY(dp(130));
         root.addView(upNext, ul);
+    }
+
+    private ImageView unThumb;
+    private TextView unName;
+    private int chOverride;   // Sound Output picked in the Audio menu for this video (2, 6 or 8), 0 follows the device
+
+    /** The Up Next card's name and picture, from the next episode the info names (the info arrives after the screen is built) */
+    private void fillUpNext() {
+        JSONObject n = info == null ? null : info.optJSONObject("next");
+        if (n == null || unName == null) return;
+        String ep = n.isNull("season") ? "" : "S" + n.optInt("season") + ", E" + n.optInt("episode");
+        unName.setText(ep + (n.optString("name").isEmpty() || n.isNull("name") ? "" : "  " + n.optString("name")));
+        String thumb = n.optString("thumbnail");
+        if (!thumb.isEmpty() && !"null".equals(thumb)) loadImage(img(thumb, false, 480), unThumb::setImageBitmap);
     }
 
     // ---------------------------------------------------------------- engines
@@ -987,7 +1023,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         new Thread(() -> {
             try {
                 JSONObject body = new JSONObject().put("t", at).put("audio", info.optInt("audioN", 0)).put("hevc", hasDecoder("video/hevc")).put("ad", audioDelay)
-                        .put("caps", new JSONObject(Caps.json(this))).put("ch", Caps.wantChannels(this));
+                        .put("caps", new JSONObject(Caps.json(this))).put("ch", chOverride > 0 ? chOverride : Caps.wantChannels(this));
                 if (vt) body.put("vt", true);
                 JSONObject r = new JSONObject(post("/api/play/" + Uri.encode(fid), body.toString()));
                 runOnUiThread(() -> {
@@ -1140,14 +1176,21 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         return info.optBoolean("isStream") && info.optBoolean("moreSources");
     }
 
-    private void sourceFailed(String msg) {
-        if (leaving) return;
-        leaving = true;
+    /** This source broke: the server gets the next one ready (or says there is none) and the player carries on from here */
+    private void sourceFailed(String msg) { sourceFailed(msg, pos()); }
+
+    private void sourceFailed(String msg, double at) {
+        if (leaving || resolving) return;
+        if (play2Id == null || live) { showError("This video won't play in the " + (eng != null && eng.name().equals("android") ? "Android" : "Kino") + " player (" + msg + ")"); return; }
+        slog("source_failed " + msg);
+        hev("source_failed", msg);
+        if (!loading && at > 0) postProgress(at, dur());
+        retrySpec = currentSpec();
+        releaseForResolve();
+        showLoader();
         try {
-            JSONObject r = new JSONObject().put("fid", fid).put("pos", pos()).put("dur", dur()).put("sourceFailed", true).put("error", msg);
-            setResult(RESULT_OK, new Intent().putExtra("result", r.toString()));
-        } catch (Exception ignored) { }
-        finish();
+            startPlay2("/api/play2/" + play2Id + "/source-failed", new JSONObject().put("fid", fid).put("pos", at).put("why", msg), true);
+        } catch (Exception e) { showStartFailed(message(e), true, at); }
     }
 
     @Override
@@ -1440,12 +1483,40 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                 boolean any = false;
                 for (Engine.Track t : ts) any |= t.selected;
                 firstOn = item("Off", !any, () -> eng.pickText(-1));
-                for (Engine.Track t : ts) { View v = item(t.label, t.selected, () -> eng.pickText(t.id)); if (t.selected) firstOn = v; }
+                // One line for the caption's name; what used to follow it in brackets (the addon it came from) is a quiet line under it, so a row never wraps
+                for (Engine.Track t : ts) {
+                    String name = t.label, extra = "";
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(.*\\S)\\s+\\(([^()]+)\\)$").matcher(t.label);
+                    if (m.matches()) { name = m.group(1); extra = m.group(2); }
+                    View v = item2(name, extra, t.selected, () -> eng.pickText(t.id));
+                    if (t.selected) firstOn = v;
+                }
                 if (ts.isEmpty()) item("No subtitles in this video", false, null);
                 break;
             }
             case "audio": {
                 head.setText("AUDIO");
+                // Sound Output first: Stereo, 5.1 or 7.1, as far as the track in use goes. Picking one makes the converted stream with it
+                int maxCh = trackChannels();
+                if (!live && (hls || canConvert()) && maxCh >= 3) {
+                    TextView sh = text(12, 0x99FFFFFF, true);
+                    sh.setLetterSpacing(0.06f);
+                    sh.setText("SOUND OUTPUT");
+                    sh.setPadding(dp(12), dp(4), dp(12), dp(4));
+                    menu.addView(sh);
+                    int cur = Math.min(chOverride > 0 ? chOverride : Caps.wantChannels(this), maxCh >= 8 ? 8 : 6);
+                    int[] outs = maxCh >= 8 ? new int[]{2, 6, 8} : new int[]{2, 6};
+                    for (int o : outs) {
+                        final int pick = o;
+                        View v = item(o == 2 ? "Stereo" : o == 6 ? "5.1 Surround" : "7.1 Surround", o == (cur >= 8 ? 8 : cur >= 6 ? 6 : 2), () -> { chOverride = pick; relaunchLoading("Switching the sound"); startHls(pos()); });
+                        if (firstOn == null) firstOn = v;
+                    }
+                    TextView sh2 = text(12, 0x99FFFFFF, true);
+                    sh2.setLetterSpacing(0.06f);
+                    sh2.setText("TRACKS");
+                    sh2.setPadding(dp(12), dp(10), dp(12), dp(4));
+                    menu.addView(sh2);
+                }
                 for (Engine.Track t : eng.audio()) {
                     View v = item(t.label + (t.supported ? "" : " (not on this TV)"), t.selected, t.supported ? () -> eng.pickAudio(t.id) : null);
                     if (t.selected || firstOn == null) firstOn = v;
@@ -1473,12 +1544,47 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                 }
                 break;
             }
+            case "sources": {
+                head.setText("SOURCES");
+                JSONArray srcs = info.optJSONArray("sources");
+                boolean altHead = false;
+                for (int i = 0; srcs != null && i < srcs.length(); i++) {
+                    JSONObject x = srcs.optJSONObject(i);
+                    if (x == null) continue;
+                    if (x.optBoolean("alt") && !altHead) {
+                        altHead = true;
+                        TextView ah = text(12, 0x99FFFFFF, true);
+                        ah.setText("GERMAN AND FRENCH, ONLY WHEN YOU PICK ONE");
+                        ah.setPadding(dp(12), dp(10), dp(12), dp(4));
+                        menu.addView(ah);
+                    }
+                    final String id = x.optString("id");
+                    String lang = x.optString("lang");
+                    String extra = join(" · ", "en".equals(lang) || lang.isEmpty() ? "" : ("de".equals(lang) ? "German" : "fr".equals(lang) ? "French" : lang), x.optString("quality"),
+                            x.optString("sound").isEmpty() ? "" : "Sound " + x.optString("sound"), x.optString("addon"));
+                    boolean on = id.equals(fid);
+                    View v = item2(Play2Info.nice(x.optString("label")), extra, on, on ? null : () -> pickSource(id));
+                    if (on || firstOn == null) firstOn = v;
+                }
+                if (srcs == null || srcs.length() == 0) item("No other sources for this video", false, null);
+                break;
+            }
+            case "intro": {
+                head.setText("MARK INTRO");
+                item("Intro Starts Here", false, () -> markIntro("start"));
+                item("Intro Ends Here", false, () -> markIntro("end"));
+                JSONObject it = info.optJSONObject("intro");
+                if (it != null && "marked".equals(it.optString("source"))) item("Clear Marked Intro", false, () -> markIntro("clear"));
+                break;
+            }
             case "player": {
                 head.setText("PLAYER");
                 String cur = eng.name();
                 firstOn = item("Kino Player", cur.equals("exo"), () -> switchEngine("exo"));
                 View a = item("Android Player", cur.equals("android"), () -> switchEngine("android"));
                 if (cur.equals("android")) firstOn = a;
+                // The page's own player, from the same place and the same source
+                if (!live && !tv) item("Web Player", false, () -> done("Switched to the web player"));
                 String vlc = vlcPackage();
                 item(vlc != null ? "Open in VLC" : "Open in Another App", false, () -> openExternal(vlc));
                 if (vlc != null) item("Open in Another App", false, () -> openExternal(null));
@@ -1496,7 +1602,9 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         sc.setBackground(rounded(0xF52C2C2E, dp(16)));
         sc.setElevation(dp(12));
         sc.addView(menu);
-        FrameLayout.LayoutParams ml = new FrameLayout.LayoutParams(dp(380), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
+        // One width for every menu (the spec's 320, never wider than the screen minus 32)
+        int mw = Math.min(dp(320), getResources().getDisplayMetrics().widthPixels - dp(32));
+        FrameLayout.LayoutParams ml = new FrameLayout.LayoutParams(mw, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
         ml.setMargins(0, safeY() + dp(20), safeX(), safeY() + dp(78));
         menuWrap.addView(sc, ml);
         menuWrap.setVisibility(View.VISIBLE);
@@ -1539,6 +1647,118 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         }
         menu.addView(row);
         return row;
+    }
+
+    /** A menu row with the name on one line and a quiet second line under it (the source, the sound, the language): rows never wrap and never grow because of a chip */
+    private View item2(String name, String extra, boolean on, Runnable run) {
+        View row = item(name, on, run);
+        if (extra == null || extra.isEmpty() || !(row instanceof LinearLayout)) return row;
+        LinearLayout r = (LinearLayout) row;
+        TextView t = (TextView) r.getChildAt(1);
+        r.removeView(t);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(12), dp(6), 0, dp(6));
+        t.setPadding(0, 0, 0, 0);
+        col.addView(t);
+        TextView ex = text(12, 0x80FFFFFF, false);
+        ex.setText(extra);
+        ex.setSingleLine(true);
+        ex.setEllipsize(TextUtils.TruncateAt.END);
+        ex.setDuplicateParentStateEnabled(true);
+        ex.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{0x99000000, 0x80FFFFFF}));
+        col.addView(ex);
+        r.addView(col, 1, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        return row;
+    }
+
+    private static String join(String sep, String... parts) {
+        StringBuilder b = new StringBuilder();
+        for (String p : parts) if (p != null && !p.isEmpty()) b.append(b.length() > 0 ? sep : "").append(p);
+        return b.toString();
+    }
+
+    /** The channels of the audio track in use (what Sound Output can offer), 0 when the tracks are not known */
+    private int trackChannels() {
+        JSONArray tr = info.optJSONArray("tracks");
+        if (tr == null || tr.length() == 0) return 0;
+        int want = info.optInt("audioN", 0), best = 0;
+        for (int i = 0; i < tr.length(); i++) {
+            JSONObject t = tr.optJSONObject(i);
+            if (t != null && t.optInt("n") == want) return t.optInt("channels");
+            if (t != null) best = Math.max(best, t.optInt("channels"));
+        }
+        return best;
+    }
+
+    /** Which buttons the bar shows for this video: Mark Intro (the admin, a Library episode, not on a TV), Sources (an online source with others), the link for VLC (not on a TV) */
+    private void refreshButtons() {
+        if (live || bSources == null) return;
+        bIntro.setVisibility(!tv && info.optBoolean("isAdmin") && info.has("season") && !info.optBoolean("isStream") ? View.VISIBLE : View.GONE);
+        JSONArray srcs = info.optJSONArray("sources");
+        bSources.setVisibility(info.optBoolean("isStream") && srcs != null && srcs.length() > 1 ? View.VISIBLE : View.GONE);
+        bLink.setVisibility(tv || fid == null || fid.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** Another source picked from the Sources menu: the server gets it ready and it starts from the same place */
+    private void pickSource(String id) {
+        if (leaving || resolving || play2Id == null) return;
+        double at = pos();
+        if (!loading) postProgress(at, dur());
+        retrySpec = currentSpec();
+        final String old = play2Id;
+        releaseForResolve();
+        showLoader();
+        hev("source_picked", id);
+        try {
+            retrySpec = new JSONObject().put("file", id);
+            startPlay2("/api/play2", new JSONObject().put("file", id).put("from", at), true);
+            new Thread(() -> { try { del("/api/play2/" + Uri.encode(old)); } catch (Exception ignored) { } }).start();
+        } catch (Exception e) { showStartFailed(message(e), true, at); }
+    }
+
+    /** Copy link for VLC: a signed link (it works without Kino's login, from this network, for 6 hours) put on the clipboard */
+    private void copyLink() {
+        toast("Making a link…");
+        new Thread(() -> {
+            try {
+                JSONObject r = new JSONObject(post("/api/extlink/" + Uri.encode(fid), "{}"));
+                final String u = base + rel(r.getString("url"));
+                runOnUiThread(() -> {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Kino link", u));
+                    toast("Link copied, paste it into VLC. It works for 6 hours from this network");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast(message(e)));
+            }
+        }).start();
+    }
+
+    private JSONObject introDraft = new JSONObject();
+
+    /** The admin marks where a season's intro starts and ends (the same as the web player's Mark Intro), it works for the whole season */
+    private void markIntro(String which) {
+        final String tid = info.isNull("titleId") ? "" : info.optString("titleId"), season = String.valueOf(info.optInt("season"));
+        new Thread(() -> {
+            try {
+                if ("clear".equals(which)) {
+                    delete("/api/admin/intro/" + Uri.encode(tid) + "/" + season);
+                    runOnUiThread(() -> { try { info.put("intro", JSONObject.NULL); } catch (Exception ignored) { } toast("Marked intro cleared"); });
+                    return;
+                }
+                final double at = pos();
+                introDraft.put(which, at);
+                if ("start".equals(which)) { runOnUiThread(() -> toast("Intro start set at " + clock(at) + ". Now go to where it ends.")); return; }
+                if (!introDraft.has("start")) { runOnUiThread(() -> toast("Set where the intro starts first")); return; }
+                post("/api/admin/intro", new JSONObject().put("title_id", tid).put("season", info.optInt("season")).put("start", introDraft.optDouble("start")).put("end", at).toString());
+                final JSONObject d = introDraft;
+                runOnUiThread(() -> { try { info.put("intro", new JSONObject().put("start", d.optDouble("start")).put("end", at).put("source", "marked")); } catch (Exception ignored) { } toast("Intro saved for season " + info.optInt("season")); });
+                introDraft = new JSONObject();
+            } catch (Exception e) {
+                runOnUiThread(() -> toast(message(e)));
+            }
+        }).start();
     }
 
     private void closeMenu() {
@@ -1728,11 +1948,12 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             stallAskedAt = now;
             plog("stall_long", "stuck loading for 40 s");
             LinearLayout c = dialog("This keeps loading", "Nothing has come in for 40 seconds. The source or the line may be slow right now.");
-            TextView again = pill("Try Again", true), conv = pill("Convert It", false), back = pill("Back", false);
+            TextView again = pill("Try Again", true), conv = pill("Convert It", false), back = pill("Back", false), reportK = pill("Report Error", false);
+            reportK.setOnClickListener(v -> reportError("This keeps loading", "Nothing has come in for 40 seconds", reportK));
             again.setOnClickListener(v -> { closeDialog(); double at = pos(); relaunchLoading("Reconnecting"); if (hls) startHls(at); else startEngine(eng.name(), at); });
             conv.setOnClickListener(v -> { closeDialog(); double at = pos(); relaunchLoading("Kino is converting it for this TV"); hlsInExo(at, false); });
             back.setOnClickListener(v -> { closeDialog(); done(); });
-            if (!hls && canConvert()) buttons(c, again, conv, back); else buttons(c, again, back);
+            if (!hls && canConvert()) buttons(c, again, conv, reportK, back); else buttons(c, again, reportK, back);
             return;
         }
         if (loading || card != null || errorShown || !sourceCanMoveOn() || playedAt == 0) return;
@@ -1779,15 +2000,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         else buttons(c, keep);
     }
 
-    private void moveOn(String why, double at, boolean fake) {
-        if (leaving) return;
-        leaving = true;
-        try {
-            JSONObject r = new JSONObject().put("fid", fid).put("pos", at).put("dur", dur()).put("sourceFailed", true).put("fake", fake).put("why", why).put("error", why);
-            setResult(RESULT_OK, new Intent().putExtra("result", r.toString()));
-        } catch (Exception ignored) { }
-        finish();
-    }
+    private void moveOn(String why, double at, boolean fake) { sourceFailed(why, at); }
 
     private void askStill() {
         eng.pause();
@@ -1932,8 +2145,8 @@ public class PlayerActivity extends Activity implements Engine.Listener {
     private void done() { done(null); }
 
     private void done(String error) {
-        // Back (or Close) on the loading screen while it waits for the next episode: that one isnt wanted any more
-        if (waiting == this) { endChain("back"); return; }
+        // Back (or Close) while the server is still getting the video ready (the first start, the next episode, another source): the play is cancelled
+        if (resolving) { cancelResolving(); return; }
         if (leaving) return;
         if (error == null && ended && !live && info.optJSONObject("next") != null && (wantNext || info.optBoolean("autoplay", true)) && startChain()) return;
         leaving = true;
@@ -1942,29 +2155,165 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         try {
             JSONObject r = new JSONObject().put("fid", fid).put("pos", p).put("dur", d).put("ended", ended).put("engine", eng != null ? eng.name() : "").put("live", live);
             if (error != null) r.put("error", error);
-            // Closed before the picture was ever up (Back on the loading screen): the page cancels the start and puts the remote back on the card
+            // Closed before the picture was ever up (Back on the loading screen): the page puts the remote back on the card
             if (!started && !live && error == null && !ended) { r.put("cancelled", true).put("secs", (System.currentTimeMillis() - pressAt) / 1000.0); slog("close cancelled"); }
             setResult(RESULT_OK, new Intent().putExtra("result", r.toString()));
         } catch (Exception ignored) { }
         finish();
     }
 
-    /** The episode ended and the next one plays: this one stops, the loading screen comes up for the next and the page is asked for it */
-    private boolean startChain() {
-        MainActivity m = MainActivity.current();
-        if (m == null) return false;
-        double p = eng != null ? pos() : 0, d = dur();
-        JSONObject n = info.optJSONObject("next");
-        String r;
+    // ---------------------------------------------------------------- the server's play call
+
+    private static JSONObject withFrom(JSONObject spec, double from) {
         try {
-            r = new JSONObject().put("fid", fid).put("pos", p).put("dur", d).put("ended", true).put("goNext", true).put("chain", true)
-                    .put("engine", eng != null ? eng.name() : "").put("live", false).toString();
-        } catch (Exception e) { return false; }
+            JSONObject o = new JSONObject(spec != null ? spec.toString() : "{}");
+            if (from > 0) o.put("from", from);
+            return o;
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    /** What plays this video again: the spec the page opened the player with, or the file itself */
+    private JSONObject currentSpec() {
+        JSONObject sp = info.optJSONObject("play2");
+        if (sp != null) return sp;
+        try { return new JSONObject().put("file", fid); } catch (Exception e) { return new JSONObject(); }
+    }
+
+    // While the server gets it ready the seconds and the 15 second hint keep moving (the normal tick only runs with an engine)
+    private final Runnable resolveTick = new Runnable() {
+        @Override public void run() {
+            if (!resolving || isFinishing()) return;
+            drawLines(false);
+            h.postDelayed(this, 500);
+        }
+    };
+
+    /**
+     * Asks the server to play something (POST /api/play2, or its next episode and source-failed calls) and follows it: each step it reports goes on the
+     * loading screen. When it is ready the info is made (Play2Info) and the player starts it, in place for the first start, again (recreate) for
+     * a next episode or another source. When it fails there is one box with Try Again, Report Error and Back
+     */
+    private void startPlay2(final String path, final JSONObject body, final boolean recreateWhenReady) {
+        final int run = ++play2Run;
+        resolving = true;
+        play2Shown = 0;
+        errorShown = false;
+        h.removeCallbacks(resolveTick);
+        h.post(resolveTick);
+        new Thread(() -> {
+            String seen = play2Id;
+            try {
+                JSONObject v = new JSONObject(post(path, body == null ? "{}" : body.toString()));
+                final String id = v.optString("id", seen == null ? "" : seen);
+                for (;;) {
+                    final JSONObject view = v;
+                    if (run != play2Run || isFinishing()) {
+                        // Cancelled while the answer was on its way: the job it started is stopped too
+                        if (run != play2Run && !id.isEmpty() && path.equals("/api/play2")) { try { del("/api/play2/" + id); } catch (Exception ignored) { } }
+                        return;
+                    }
+                    runOnUiThread(() -> { if (run == play2Run) { if (!id.isEmpty()) play2Id = id; showPlay2(view); } });
+                    String st = v.optString("state");
+                    if ("ready".equals(st)) {
+                        final JSONObject ready = v.getJSONObject("ready");
+                        JSONArray extra = null;
+                        try { extra = new JSONObject(getTimeout("/api/addon-subs/" + Uri.encode(ready.optString("fid")), 2500)).optJSONArray("subs"); } catch (Exception ignored) { }
+                        final JSONArray ex = extra;
+                        runOnUiThread(() -> { if (run == play2Run) onPlay2Ready(ready, ex, recreateWhenReady); });
+                        return;
+                    }
+                    if (!"working".equals(st)) {
+                        if (!"cancelled".equals(st)) runOnUiThread(() -> { if (run == play2Run) showStartFailed(view.optString("error", "That didn't start"), view.optBoolean("retry"), retryFrom()); });
+                        return;
+                    }
+                    v = new JSONObject(get("/api/play2/" + Uri.encode(id) + "?wait=8&v=" + v.optInt("v")));
+                }
+            } catch (Exception e) {
+                runOnUiThread(() -> { if (run == play2Run) showStartFailed(message(e), true, retryFrom()); });
+            }
+        }).start();
+    }
+
+    private double retryFrom() { return eng != null ? pos() : info.optDouble("start", info.optDouble("from", 0)); }
+
+    /** The server's steps on the loading screen, only forward, with its quiet line on the current one */
+    private void showPlay2(JSONObject v) {
+        JSONArray lines = v.optJSONArray("lines");
+        for (int i = 0; lines != null && i < lines.length(); i++) {
+            JSONObject l = lines.optJSONObject(i);
+            if (l == null || "todo".equals(l.optString("state")) || i < play2Shown) continue;
+            step(l.optString("text"), null);
+            play2Shown = i + 1;
+        }
+        String n = v.isNull("note") ? "" : v.optString("note");
+        note(n);
+        slog("play2 " + v.optString("state") + " step " + v.optInt("step") + (n.isEmpty() ? "" : " " + n));
+    }
+
+    private void onPlay2Ready(JSONObject ready, JSONArray extra, boolean recreateWhenReady) {
+        JSONObject n;
+        try {
+            n = Play2Info.build(ready, launch != null ? launch : info, Caps.wantChannels(this), extra, play2Id);
+            n.put("ua", ua);
+            if (launch == null && info.optJSONObject("play2") != null && !n.has("play2")) n.put("play2", info.optJSONObject("play2"));
+        } catch (Exception e) {
+            showStartFailed("The server's answer couldn't be read (" + message(e) + ")", true, retryFrom());
+            return;
+        }
+        slog("play2 ready " + n.optString("fid") + " from " + n.optDouble("start", 0));
+        hev("ready", n.optString("fid"));
+        if (recreateWhenReady) {
+            try { n.put("inPlace", true); } catch (Exception ignored) { }
+            nextJson = n.toString();
+            carryLines = linesJson();
+            carryPressAt = pressAt;
+            chaining = false;
+            h.removeCallbacksAndMessages(null);
+            recreate();
+            return;
+        }
+        applyInfo(n);
+    }
+
+    /** The first start: the title, pictures and Up Next card for what the server picked, then the engine */
+    private void applyInfo(JSONObject n) {
+        info = n;
+        fid = n.optString("fid");
+        launch = null;
+        launchMode = false;
+        title.setText(n.optString("title"));
+        plName.setText(n.optString("title"));
+        sub.setText(n.optString("sub"));
+        sub.setPadding(0, dp(live ? 2 : 6), 0, 0);
+        sub.setVisibility(n.optString("sub").isEmpty() ? View.GONE : View.VISIBLE);
+        JSONObject art = n.optJSONObject("art");
+        String bg = art != null ? art.optString("background") : "", lg = art != null ? art.optString("logo") : "";
+        if (!(bg + "|" + lg).equals(shownArt)) {
+            shownArt = bg + "|" + lg;
+            if (!bg.isEmpty() && !"null".equals(bg)) loadImage(img(bg, false, lowRam ? 640 : 960), b -> plBg.setImageBitmap(b));
+            showLogo(lg);
+        }
+        stats.setVisibility(n.optBoolean("loadStats", true) ? View.VISIBLE : View.GONE);
+        fillUpNext();
+        refreshButtons();
+        startDeadline = System.currentTimeMillis() + 120000;
+        beginMedia();
+    }
+
+    private String shownArt = "";
+
+    /** Stops what plays and what it started so the server can be asked for another source or episode (the screen stays, the loader goes up over it) */
+    private void releaseForResolve() {
         leaving = true;
-        if (!loading) postProgress(p, d);
         h.removeCallbacksAndMessages(null);
         stopSession();
         if (eng != null) { eng.release(); eng = null; }
+    }
+
+    /** The one loading screen again (a next episode, another source, Try Again): the same artwork and logo, new lines, the seconds from now */
+    private void showLoader() {
         closeMenu();
         closeDialog();
         controls.setVisibility(View.GONE);
@@ -1978,69 +2327,98 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         JSONObject art = info.optJSONObject("art");
         String bg = art != null ? art.optString("background") : "";
         if (!bg.isEmpty() && !"null".equals(bg)) loadImage(img(bg, false, lowRam ? 640 : 960), b -> plBg.setImageBitmap(b));
-        // The same loading screen it opens with (artwork, the logo pulsing), with the first step the page will show for the next episode: the page
-        // sends its lines here while it gets it ready (see showPageLines), and the new screen opens with them
-        String ep = n == null || n.isNull("season") ? "" : "S" + n.optInt("season") + ", E" + n.optInt("episode");
         started = false;
         pressAt = System.currentTimeMillis();
         loading = true;
         loadLayer.setVisibility(View.VISIBLE);
         if (pulse != null && !pulse.isRunning()) pulse.start();
-        step(ep.isEmpty() ? "Finding the next episode" : "Finding " + ep, null);
-        waiting = this;
-        h.post(waitTick);
-        // The page should answer in a few seconds (an addon episode has its sources looked up first). If it never does this closes like before
-        h.postDelayed(() -> endChain("timeout"), 120000);
-        android.util.Log.i("Kino", "next episode: waiting for the page");
-        hev("waiting", ep);
-        m.playerChained(r);
-        return true;
     }
 
-    // While it waits for the next episode the seconds and the 15 second hint keep moving (the normal tick was stopped with everything else)
-    private final Runnable waitTick = new Runnable() {
-        @Override public void run() {
-            if (waiting != PlayerActivity.this) return;
-            drawLines(false);
-            h.postDelayed(this, 500);
-        }
-    };
-
-    /** The page has the next episode ready: this screen starts again with it, without closing, so the page never shows in between */
-    boolean playNextHere(String json) {
-        if (waiting != this || isFinishing()) return false;
-        waiting = null;
-        hev("next_arrived", null);
-        nextJson = json;
-        carryLines = linesJson();
-        carryPressAt = pressAt;
-        h.removeCallbacksAndMessages(null);
-        recreate();
-        return true;
+    /** One box for every way a start can fail: the reason, Try Again (when it can help), Report Error and Back. Never a silent close, never a second screen */
+    private void showStartFailed(String why, boolean retry, double at) {
+        resolving = false;
+        leaving = false;
+        errorShown = true;
+        loading = true;
+        loadLayer.setVisibility(View.VISIBLE);
+        loadLayer.setAlpha(1f);
+        if (hintView != null) hintView.setText("");
+        slog("start_failed_box " + why);
+        hev("start_failed", why);
+        LinearLayout c = dialog("This didn't start", why);
+        TextView again = pill("Try Again", true), report = pill("Report Error", false), back = pill("Back", false);
+        report.setOnClickListener(v -> reportError("This didn't start", why, report));
+        back.setOnClickListener(v -> { closeDialog(); done(); });
+        again.setOnClickListener(v -> retryStart(at));
+        if (retry) buttons(c, again, report, back); else buttons(c, report, back);
     }
 
-    /** The page's loading lines while it gets the next episode ready behind this screen (5.3 pages send them) */
-    void showPageLines(String json) {
-        if (waiting != this || isFinishing()) return;
+    /** Try Again: the same thing asked for again from the same place, behind the loading screen */
+    private void retryStart(double at) {
+        closeDialog();
+        errorShown = false;
+        showLoader();
+        startPlay2("/api/play2", withFrom(retrySpec != null ? retrySpec : currentSpec(), at), !launchMode);
+    }
+
+    /** Back while the server is getting something ready: the play is cancelled once and the player closes */
+    private void cancelResolving() {
+        play2Run++;
+        resolving = false;
+        leaving = true;
+        final String id = play2Id;
+        if (id != null) new Thread(() -> { try { del("/api/play2/" + Uri.encode(id)); } catch (Exception ignored) { } }).start();
+        slog("close cancelled while getting it ready");
+        hev("cancelled", null);
         try {
-            JSONObject o = new JSONObject(json);
-            setLines(o.optJSONArray("lines"));
+            JSONObject r = new JSONObject().put("fid", fid).put("pos", 0).put("dur", 0).put("ended", chaining).put("live", false).put("engine", "");
+            if (!chaining && !started) r.put("cancelled", true).put("secs", (System.currentTimeMillis() - pressAt) / 1000.0);
+            setResult(RESULT_OK, new Intent().putExtra("result", r.toString()));
         } catch (Exception ignored) { }
+        finish();
     }
 
-    /** No next episode after all (Back while waiting, nothing came, or the page couldnt start it): closes and the page refreshes */
-    // why: back (they pressed Back on it), timeout (the page took too long, it still opens the episode as a new player once its ready) or failed
-    // (the page said it couldnt start it). The page goes by it, Back cancels the next episode and the others dont
-    void endChain(String why) {
-        if (waiting != this) return;
-        waiting = null;
-        android.util.Log.i("Kino", "next episode: stopped waiting, " + why);
-        hev("stopped_waiting", why);
-        if ("back".equals(why)) MainActivity.chainBackAt = System.currentTimeMillis();
-        h.removeCallbacksAndMessages(null);
-        try { setResult(RESULT_OK, new Intent().putExtra("result", new JSONObject().put("fid", fid).put("ended", true).put("chainEnd", true).put("why", why).put("live", false).toString())); }
-        catch (Exception ignored) { }
-        finish();
+    /** The episode ended and the next one plays: this one stops, the loading screen comes up and the server (same play) gets the next episode ready */
+    private boolean startChain() {
+        JSONObject n = info.optJSONObject("next");
+        if (play2Id == null || n == null || live) return false;
+        double p = eng != null ? pos() : 0, d = dur();
+        try {
+            retrySpec = n.isNull("video_id") || n.optString("video_id").isEmpty() ? new JSONObject().put("file", n.optString("id"))
+                    : new JSONObject().put("kind", "series").put("id", n.optString("video_id"));
+        } catch (Exception e) { return false; }
+        if (!loading) postProgress(p, d);
+        markWatched(fid);
+        chaining = true;
+        String ep = n.isNull("season") ? "" : "S" + n.optInt("season") + ", E" + n.optInt("episode");
+        releaseForResolve();
+        showLoader();
+        hev("next", ep);
+        startPlay2("/api/play2/" + Uri.encode(play2Id) + "/next", null, true);
+        return true;
+    }
+
+    /** The next episode's sources (and its file's details, which probes it) are looked up a while after an episode starts, so Next only has to open what is
+     *  already known. Before, all of it started after the press and a slow addon or a cold Storage Box file meant a long wait on the loading screen */
+    private void warmNext() {
+        JSONObject n = info.optJSONObject("next");
+        if (n == null || live || leaving || isFinishing()) return;
+        final String vid = n.isNull("video_id") ? "" : n.optString("video_id"), nid = n.isNull("id") ? "" : n.optString("id");
+        new Thread(() -> {
+            try {
+                if (!vid.isEmpty()) {
+                    JSONObject r = new JSONObject(getTimeout("/api/streams/series/" + Uri.encode(vid), 50000));
+                    JSONArray ss = r.optJSONArray("streams");
+                    if (ss != null && ss.length() > 0) getTimeout("/api/file/" + Uri.encode(ss.getJSONObject(0).optString("id")), 30000);
+                } else if (!nid.isEmpty()) getTimeout("/api/file/" + Uri.encode(nid), 30000);
+                hev("warm_next", vid.isEmpty() ? nid : vid);
+            } catch (Exception ignored) { }
+        }).start();
+    }
+
+    /** Finished: marked watched (also an addon source), so Play offers the next one and not this one again */
+    private void markWatched(String f) {
+        new Thread(() -> { try { post("/api/watched", new JSONObject().put("file_id", f).put("watched", true).toString()); } catch (Exception ignored) { } }).start();
     }
 
     @Override
@@ -2061,14 +2439,16 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         String body = why.isEmpty() ? "It might be off air right now, or the link stopped working." : why;
         if (playerSaid != null && !playerSaid.isEmpty()) body += "\n(" + playerSaid + ")";
         LinearLayout c = dialog("This channel isn't working", body);
-        TextView next = pill("Next Channel", true), again = pill("Try Again", false), web = pill("Web Player", false), close = pill("Close", false);
+        TextView next = pill("Next Channel", true), again = pill("Try Again", false), web = pill("Web Player", false), close = pill("Close", false), reportL = pill("Report Error", false);
+        final String reportBody = body;
+        reportL.setOnClickListener(v -> reportError("This channel isn't working", reportBody, reportL));
         next.setOnClickListener(v -> { closeDialog(); relaunchLoading("Tuning in"); switchChannel(1); });
         again.setOnClickListener(v -> { closeDialog(); errorShown = false; relaunchLoading("Tuning in"); eng.open(base + "/api/live/" + fid + "/index.m3u8", true, -1, new ArrayList<>()); });
         final String said = body;
         web.setOnClickListener(v -> { closeDialog(); done(said); });
         close.setOnClickListener(v -> { closeDialog(); done(); });
-        if (liveList != null && liveList.length() > 1) buttons(c, next, again, web, close);
-        else buttons(c, again, web, close);
+        if (liveList != null && liveList.length() > 1) buttons(c, next, again, web, reportL, close);
+        else buttons(c, again, web, reportL, close);
     }
 
     private String get(String path) throws Exception {
@@ -2080,8 +2460,48 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         int code = c.getResponseCode();
         InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
         String txt = in == null ? "" : new String(readAll(in), StandardCharsets.UTF_8);
+        if (code >= 400) {
+            String msg = "";
+            try { msg = new JSONObject(txt).optString("detail", ""); } catch (Exception ignored) { }
+            throw new Exception(msg.isEmpty() ? "The server said " + code : msg);
+        }
+        return txt;
+    }
+
+    private String getTimeout(String path, int ms) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();
+        c.setConnectTimeout(ms);
+        c.setReadTimeout(ms);
+        c.setRequestProperty("User-Agent", ua);
+        for (Map.Entry<String, String> e : headers.entrySet()) c.setRequestProperty(e.getKey(), e.getValue());
+        int code = c.getResponseCode();
+        InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+        String txt = in == null ? "" : new String(readAll(in), StandardCharsets.UTF_8);
         if (code >= 400) throw new Exception("The server said " + code);
         return txt;
+    }
+
+    private void delete(String path) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();
+        c.setRequestMethod("DELETE");
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(10000);
+        c.setRequestProperty("User-Agent", ua);
+        for (Map.Entry<String, String> e : headers.entrySet()) c.setRequestProperty(e.getKey(), e.getValue());
+        int code = c.getResponseCode();
+        c.disconnect();
+        if (code >= 400) throw new Exception("The server said " + code);
+    }
+
+    private void del(String path) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();
+        c.setRequestMethod("DELETE");
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(10000);
+        c.setRequestProperty("User-Agent", ua);
+        for (Map.Entry<String, String> e : headers.entrySet()) c.setRequestProperty(e.getKey(), e.getValue());
+        c.getResponseCode();
+        c.disconnect();
     }
 
     private String post(String path, String json) throws Exception {
@@ -2166,7 +2586,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
 
     @Override
     protected void onDestroy() {
-        if (waiting == this) waiting = null;
+        play2Run++;
         h.removeCallbacksAndMessages(null);
         stopSession();
         if (eng != null) { eng.release(); eng = null; }
