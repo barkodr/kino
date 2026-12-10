@@ -2875,26 +2875,57 @@
   // Finds the public domain copy of one episode and plays it
   // opts carry on from the player when it moves to the next episode: title and the loading screen thats already up (chain), or the app's
   // player waiting on its own loading screen (inPlace). tok is the press it came from, closing the player meanwhile stops it
+  // The server does the whole start (POST /api/play2: the sources, the one picked, its file got ready, the next source when one won't) and this only
+  // shows what it says on the loading screen, then opens the player with what came back. The loading screen's lines are the server's steps
+  let PLAY2_ID = null;
+  function play2Cancel() {
+    const id = PLAY2_ID;
+    PLAY2_ID = null;
+    if (id) api(`/api/play2/${id}`, undefined, "DELETE").catch(() => {});
+  }
+  function play2Lines(r) {
+    // The server answering is progress: a slow source can sit on one step for a minute and the start watchdog (30 s with nothing new) must not cancel it,
+    // the server owns the time limit
+    LOAD.lastStep = performance.now();
+    if (typeof START !== "undefined") START.step = performance.now();
+    (r.lines || []).forEach((l, i) => { if (l.state !== "todo") loadPhase(i + 1, l.text); });
+    if (r.note) loadNote(r.note);
+  }
+  // Starts it and waits for it to be ready, failed or cancelled. Null when this press was replaced by a newer one (Back, another card)
+  async function play2Run(spec, tok) {
+    let r = await api("/api/play2", spec);
+    PLAY2_ID = r.id;
+    hlog("play2_start", { spec: spec.file || spec.id, id: r.id });
+    for (;;) {
+      if (tok != null && tok !== PLAY_N) { if (PLAY2_ID === r.id) play2Cancel(); return null; }
+      play2Lines(r);
+      if (r.state !== "working") break;
+      r = await api(`/api/play2/${r.id}?wait=8&v=${r.v}`);
+    }
+    if (PLAY2_ID === r.id) PLAY2_ID = null;
+    if (r.state === "cancelled") return null;
+    hlog("play2_" + r.state, { id: r.id, secs: r.secs, why: r.error || "" });
+    return r;
+  }
   async function playEpisode(vid, v, kind = "series", opts = {}) {
-    let r;
-    // Pressed on a page: the loading screen goes up straight away while the sources are looked up (it was a "Getting it ready" toast over the page)
+    // Pressed on a page: the loading screen goes up straight away while the server looks the sources up
     const fresh = !opts.chain && !opts.inPlace;
     const tok = fresh ? splashUp(opts.art, opts.name, v && v.season != null ? `Finding ${epLabel(v.season, v.episode)}` : "Finding a source", 1) : opts.tok;
     if (fresh) startWatch(() => playEpisode(vid, v, kind, { ...opts }), true, null);
     const fail = (msg, ms) => { if (fresh && tok === PLAY_N) splashOff(); toast(msg, ms); return false; };
-    // The full list, that can take a while with a slow addon (the app's player keeps waiting, and if it gives up the episode opens as a new player)
-    try { r = await api(`/api/streams/${encodeURIComponent(kind)}/${encodeURIComponent(vid)}`); }
+    let r;
+    try { r = await play2Run({ kind, id: vid, from: 0 }, tok); }
     catch (e) { if (tok != null && tok !== PLAY_N) return null; hlog("lookup_fail", { ep: vid, why: e.message }); return fail(e.message, 5000); }
-    if (tok != null && tok !== PLAY_N) return null;
-    hlog(r.streams.length ? "lookup_ok" : "lookup_none", { ep: vid, n: r.streams.length });
-    if (r.upcoming) return fail(`Not out yet, comes out on ${new Date(r.upcoming + "T12:00:00").toLocaleDateString(undefined, { day: "numeric", month: "long" })}`, 5000);
-    if (!r.streams.length) return fail(kind === "series" ? "There's no public domain copy of this episode" : "The addon didn't send anything Kino can play for that");
-    const s = r.streams[0];
-    SOURCES = { list: liveSources(r.streams), tried: new Set(), skips: 0, busyHosts: new Set(), busy: false, inPlace: !!opts.inPlace };
-    // Where you got to in this episode, from whichever source it was (each source keeps its own place, and the first one in the list
-    // now isnt always the one you were watching, so it used to start from the beginning)
-    const pr = r.streams.map((x) => x.progress).filter(Boolean).sort((a, b) => (b.updated || 0) - (a.updated || 0))[0];
-    const ok = await playFile(s.id, { from: pr && !pr.watched ? pr.pos || 0 : 0, title: opts.title || undefined, chain: opts.chain || fresh, inPlace: opts.inPlace, art: opts.art, name: opts.name });
+    if (r === null || (tok != null && tok !== PLAY_N)) return null;
+    if (r.state === "failed") {
+      // Nothing to play or not out yet: a short message. Everything else (every source tried, too slow, busy): the error box with Try Again and Report Error
+      if (!r.retry) return fail(r.error, 5000);
+      if (fresh && tok === PLAY_N) { startGiveUp("play2 failed", "", r.error); return false; }
+      return fail(r.error, 6000);
+    }
+    const rd = r.ready;
+    SOURCES = { list: liveSources(rd.sources), tried: new Set(), skips: 0, busyHosts: new Set(), busy: false, inPlace: !!opts.inPlace };
+    const ok = await playFile(rd.fid, { from: rd.from || 0, title: opts.title || undefined, chain: opts.chain || fresh, inPlace: opts.inPlace, art: opts.art, name: opts.name, info: rd.info });
     return ok !== false;
   }
 
@@ -5426,6 +5457,7 @@
   // The server is told to stop getting a file ready that nobody wants any more (Back, a retry, giving up)
   let PREP_SID = null;
   function prepCancel() {
+    play2Cancel();
     const sid = PREP_SID;
     PREP_SID = null;
     if (sid) api(`/api/prepare/${sid}/cancel`, {}).catch(() => {});
@@ -5579,7 +5611,7 @@
     if (opts.note) loadNote(opts.note);
     startWatch(() => nativePlay(fid, { ...opts, inPlace: false }), !START.t, fid, opts.from);
     let info;
-    try { info = await api(`/api/file/${fid}`); } catch (e) {
+    try { info = opts.info || await api(`/api/file/${fid}`); } catch (e) {
       NATIVE_BUSY = 0;
       if (tok !== PLAY_N) return;
       hlog("file_fail", { fid, why: e.message });
@@ -5951,7 +5983,7 @@
     $("#skipIntro").hidden = true;
     $("#subsLayer").innerHTML = "";
     let info;
-    try { info = opts.offlineInfo || await api(`/api/file/${fid}`); } catch (e) {
+    try { info = opts.offlineInfo || opts.info || await api(`/api/file/${fid}`); } catch (e) {
       if (my !== PLAY_N) return;
       // A source that wont even open moves on to the next one by itself (that was a dead end before, with only a message)
       if (SOURCES && SOURCES.list.some((x) => x.id === fid) && moreSources(fid) && nextSource(fid, opts.from, /busy|429/i.test(e.message) ? "That source is busy" : "That source didn't open")) return;

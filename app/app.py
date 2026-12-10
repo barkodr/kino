@@ -9588,8 +9588,10 @@ async def play2_prepare(job, sid, request, p):
                 pj.update(state="failed", error=str(t.exception()), next_source=True, done=time.time())
         pj["task"].add_done_callback(gone)
     while pj["state"] == "working":
-        if pj["note"] != job["note"]:
-            play2_set(job, note=pj["note"])
+        # What the source says (busy, trying again); a quiet line after a few seconds so a slow one is seen to be working
+        note = pj["note"] or ("the source is getting the file" if time.time() - pj["t0"] > 6 else None)
+        if note != job["note"]:
+            play2_set(job, note=note)
         left = PLAY2_BUDGET - (time.time() - job["t0"])
         if left <= 2:
             pj["task"].cancel()
@@ -9678,8 +9680,7 @@ async def play2_run(job, request, p):
             # 3. ready: what the player needs
             job["tried"].add(sid)
             play2_set(job, step=3, note=None)
-            others = [{"id": x["id"], "lang": x.get("lang"), "alt": bool(x.get("alt")), "quality": x.get("quality"), "label": x.get("label"), "addon": x.get("addon"), "sound": x.get("sound")}
-                      for x in job["streams"]]
+            others = list(job["streams"])   # the whole list as /api/streams gives it: the Sources menu and the moves to the next source use it
             ready = {"fid": sid, "from": frm, "info": info, "sources": others, "next": info.get("next")}
             play2_set(job, state="ready", ready=ready, done=time.time(), note=None, error=None)
             play2_log(job, "ready", sid=sid, secs=round(time.time() - t0, 1), next=bool(info.get("next")))
