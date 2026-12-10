@@ -719,7 +719,31 @@ public class PlayerActivity extends Activity implements Engine.Listener {
 
     /** A line in the log for the sandbox's start tests: the time since OK was pressed, and what happened */
     private void slog(String what) {
-        Log.i(START_TAG, String.format(Locale.ROOT, "t=%d %s", System.currentTimeMillis() - pressAt, what));
+        String line = String.format(Locale.ROOT, "t=%d %s", System.currentTimeMillis() - pressAt, what);
+        Log.i(START_TAG, line);
+        // The last 40 lines are kept for Report Error
+        synchronized (recent) { recent.add(line); while (recent.size() > 40) recent.remove(0); }
+    }
+    private final java.util.ArrayList<String> recent = new java.util.ArrayList<>();
+
+    /** Report Error in an error box: one report to the server (Server page, Error Reports) with what was playing, the message and the last steps */
+    private void reportError(String stage, String message, TextView btn) {
+        btn.setEnabled(false);
+        final JSONArray ev = new JSONArray();
+        synchronized (recent) { for (String l : recent) ev.put(l); }
+        final String f = fid;
+        final String ttl = title != null ? title.getText().toString() : "";
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                JSONObject b = new JSONObject().put("stage", stage).put("message", message).put("fid", f).put("title", ttl).put("app", BuildConfig.VERSION_NAME)
+                        .put("events", ev).put("state", (eng != null ? eng.name() : ""));
+                post("/api/error-report", b.toString());
+                ok = true;
+            } catch (Exception ignored) { }
+            final boolean sent = ok;
+            runOnUiThread(() -> { btn.setText(sent ? "Reported, thanks" : "Couldn't send, try again"); btn.setEnabled(!sent); });
+        }).start();
     }
 
     // The start watch. It used to give up 20 seconds after the player asked (40 for the converted stream), while the server itself waits up to 25 s
@@ -1786,10 +1810,12 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         String vlc = vlcPackage();
         TextView ext = pill(vlc != null ? "Open in VLC" : "Another App", false);
         TextView web = pill("Web Player", false);
+        TextView report = pill("Report Error", false);
+        report.setOnClickListener(v -> reportError("This won't play here", msg, report));
         tryOther.setOnClickListener(v -> { closeDialog(); errorShown = false; switchEngine(other, false); });
         ext.setOnClickListener(v -> { closeDialog(); errorShown = false; openExternal(vlc); });
         web.setOnClickListener(v -> { closeDialog(); done(msg); });
-        buttons(c, tryOther, ext, web);
+        buttons(c, tryOther, ext, web, report);
     }
 
     private final Runnable hideToast = () -> toastView.animate().alpha(0f).setDuration(250).withEndAction(() -> toastView.setVisibility(View.GONE)).start();
@@ -1850,7 +1876,9 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                 case KeyEvent.KEYCODE_MEDIA_STOP: done(); return true;
             }
         }
-        boolean shown = controls.getVisibility() == View.VISIBLE;
+        // Controls that are fading out already count as gone: Select in that quarter second went to whichever button the focus was on (Back, the menu,
+        // Close) instead of Play and Pause, and could close the player. Select with the controls gone is always Play and Pause
+        boolean shown = controls.getVisibility() == View.VISIBLE && !controlsHiding;
         boolean onPopup = (skip.getVisibility() == View.VISIBLE && skip.isFocused()) || (upNext.getVisibility() == View.VISIBLE && upNext.hasFocus());
         if (!shown && !onPopup && menuWrap.getVisibility() != View.VISIBLE) {
             // Controls hidden: left and right jump with the timeline focused, ok pauses, anything else brings them up
@@ -1867,9 +1895,9 @@ public class PlayerActivity extends Activity implements Engine.Listener {
                 line.onKeyDown(k, e);
                 return true;
             }
-            if (down && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER)) { togglePlay(); showControls(bPlay); return true; }
+            if (down && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER)) { if (e.getRepeatCount() == 0) { togglePlay(); showControls(bPlay); } return true; }
             if (down && (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN)) { showControls(bPlay); return true; }
-            if (!down && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN)) return true;
+            if (!down && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER || k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN)) return true;
         }
         if (shown) bump();
         return super.dispatchKeyEvent(e);

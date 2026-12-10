@@ -3063,7 +3063,7 @@
     wireListBtn({ kind, id: t.list_key }, t.list_key); addTrailerButton(kind, id, box); wireXRate(box, t);
     const more = $("#pdMore");
     if (more) more.onclick = () => {
-      const sh = sheet(`<div class="src-head"><div><h2>Sources</h2><p class="secondary">${esc(t.name)}${ep ? ` · ${esc(epLabel(ep.season, ep.episode))}` : ""}</p></div>
+      const sh = sheet(`<div class="src-head"><div><h2>Sources</h2><p class="secondary">${esc(t.name)}${ep ? ` · ${esc(epLabel(ep.season, ep.episode))}` : ""}${box._r.hidden_lang ? ` · ${box._r.hidden_lang} without English hidden (Settings, English Sources Only)` : ""}</p></div>
           <button class="round-btn sm" data-close aria-label="Close">${ic("close")}</button></div>
         <div class="src-list">${box._r.streams.map((s, i) => {
           const p = s.progress && !s.progress.watched && s.progress.dur ? s.progress.pos / s.progress.dur : 0;
@@ -4018,6 +4018,7 @@
       </section>
       ${pbCard("pbSources", "Sources and Loading", "How Kino starts a video and what it does when a copy doesn't work.")}
         ${toggle("pFake", pr.auto_next_source, "Switch Sources Automatically", "When a copy turns out to be a 30 second placeholder (TorBox sends one when a download didn't really finish) or keeps buffering, the next source plays by itself instead of asking")}
+        ${toggle("pEngSrc", pr.english_sources !== false, "English Sources Only", "Hides sources with no English (a Russian, German or Hindi copy and so on). Copies with English as well (MULTi, dual audio) stay, and if nothing else is left they all show")}
         ${toggle("pLoadStats", pr.load_stats !== false, "Loading Details", "Shows what Kino is doing while a video starts, like the speed and audio track")}
       </section>
       ${pbCard("pbBrowse", "Previews and Artwork", "Trailers and pictures while you look around, before anything plays.")}
@@ -4064,14 +4065,14 @@
     wireSoundSettings(app);
     drawInterests();
     const saveP = async (ev) => {
-      const prefs = { audio_lang: $("#pAudioL").value, sub_lang: $("#pSubL").value, sub_size: $("#pSubS").value, sub_color: $("#pSubC").value, sub_bg: $("#pSubB").value, autoplay: $("#pAuto").checked, skip_intro: $("#pSkip").checked, share_events: $("#pShare").checked, blur_watched: $("#pBlur").checked, still_watching: Number($("#pStillAfter").value), load_stats: $("#pLoadStats").checked, previews: $("#pPrev").checked, preview_sound: $("#pPrevSnd").checked, auto_next_source: $("#pFake").checked, live_all_countries: $("#pLiveAll").checked, live_english: $("#pLiveEng").checked };
+      const prefs = { audio_lang: $("#pAudioL").value, sub_lang: $("#pSubL").value, sub_size: $("#pSubS").value, sub_color: $("#pSubC").value, sub_bg: $("#pSubB").value, autoplay: $("#pAuto").checked, skip_intro: $("#pSkip").checked, share_events: $("#pShare").checked, blur_watched: $("#pBlur").checked, still_watching: Number($("#pStillAfter").value), load_stats: $("#pLoadStats").checked, previews: $("#pPrev").checked, preview_sound: $("#pPrevSnd").checked, auto_next_source: $("#pFake").checked, live_all_countries: $("#pLiveAll").checked, live_english: $("#pLiveEng").checked, english_sources: $("#pEngSrc").checked };
       const r = await api("/api/profile", { prefs }, "PUT");
       ME.profile = r.profile;
       applyPrefs();
       const said = ev && ev.target && ev.target.closest(".pb-card") ? $(".pb-saved", ev.target.closest(".pb-card")) : null;
       if (said) { said.textContent = "Saved"; clearTimeout(said._t); said._t = setTimeout(() => { said.textContent = ""; }, 1800); }
     };
-    ["pAudioL", "pSubL", "pSubS", "pSubC", "pSubB", "pAuto", "pSkip", "pBlur", "pShare", "pStillAfter", "pLoadStats", "pFake", "pPrev", "pPrevSnd", "pLiveEng", "pLiveAll"].forEach((id) => $("#" + id).addEventListener("change", saveP));
+    ["pAudioL", "pSubL", "pSubS", "pSubC", "pSubB", "pAuto", "pSkip", "pBlur", "pShare", "pStillAfter", "pLoadStats", "pFake", "pPrev", "pPrevSnd", "pLiveEng", "pLiveAll", "pEngSrc"].forEach((id) => $("#" + id).addEventListener("change", saveP));
     const su = $("#pSurr"); if (su) su.onchange = () => {
       try { localStorage.setItem(SURR_KEY, su.value); } catch (_) {}
       try { if (window.KinoAndroid && typeof window.KinoAndroid.setSurround === "function") window.KinoAndroid.setSurround(su.value); } catch (_) {}
@@ -4862,11 +4863,12 @@
 
   async function pageServer() {
     app.innerHTML = topbar("server") + `<main class="page admin-page"><h1 class="large-title">Server</h1><div id="srvBody"><div class="card skel" style="height:220px"></div></div>
-      <div id="stress"></div><div id="srvErrors"></div><div id="handoffLog"></div><div id="playLog"></div><div id="backups"></div><div id="appLog"></div><div id="storageReview"></div></main>`;
+      <div id="stress"></div><div id="srvErrors"></div><div id="errorReports"></div><div id="handoffLog"></div><div id="playLog"></div><div id="backups"></div><div id="appLog"></div><div id="storageReview"></div></main>`;
     wireTopbar();
     startPoll(drawServer, 3000);
     drawStress();
     drawSrvErrors();
+    drawErrorReports();
     drawHandoffLog();
     drawPlayLog();
     drawBackups();
@@ -4953,6 +4955,21 @@
       <div class="list">${items.map((x) => `<div class="li"><span class="grow" style="white-space:normal;overflow-wrap:anywhere"><b>${esc(PLOG_NAMES[x.kind] || x.kind)}${x.secs != null ? ` ${x.secs < 10 ? x.secs.toFixed(1) : Math.round(x.secs)} s` : ""}</b> ${esc(x.name || "")}<br><span class="secondary">${esc(detail(x))}</span></span><span class="r">${esc(when(x.at))}</span></div>`).join("")}</div></section>`;
   }
 
+  // The reports sent with Report Error from any player, newest first, each with a Copy button that puts it on the clipboard as plain text
+  async function drawErrorReports() {
+    const r = await api("/api/admin/error-reports").catch(() => null);
+    const box = $("#errorReports");
+    if (!r || !box) return;
+    const text = (x) => { const t = new Date(x.at * 1000), d = x.detail || {};
+      return [`${t.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${t.toLocaleTimeString()}  ${x.platform || ""}  app ${x.app || "?"}  ${x.profile || ""}`, `${x.title || x.name || ""}  ${x.media || ""}`, `${x.stage}: ${x.message}`,
+        d.state ? `state: ${d.state}` : "", "page:", ...(d.client || []).map((l) => "  " + l), "server:", ...(d.server || []).map((l) => "  " + l)].filter((l) => l !== "").join("\n"); };
+    box.innerHTML = `<section class="card backups"><h2 class="set-title">Error Reports</h2>
+      <p class="secondary set-hint">Sent with Report Error in a player's error box, newest first. Kept for 30 days.</p>
+      ${r.items.length ? "" : `<div class="note">No reports yet.</div>`}
+      <div class="list">${r.items.slice(0, 20).map((x, i) => `<div class="li"><span class="grow" style="white-space:normal;overflow-wrap:anywhere"><b>${esc(x.stage)}</b> ${esc(x.title || x.name || "")}<br><span class="secondary">${esc([x.platform, x.app && "app " + x.app, x.profile, x.message].filter(Boolean).join(" · "))}</span></span>
+        <span class="r">${esc(when(x.at))}</span><button class="btn secondary small" data-erc="${i}">Copy</button></div>`).join("")}</div></section>`;
+    $$("[data-erc]", box).forEach((b) => (b.onclick = async () => { try { await navigator.clipboard.writeText(text(r.items[Number(b.dataset.erc)])); toast("Copied"); } catch (_) { toast("Couldn't copy", 3000); } }));
+  }
   // Every step of moving on to the next episode in order (the page's and the app player's), with a button that copies it as text to send on
   async function drawHandoffLog() {
     const r = await api("/api/admin/playlog/handoff").catch(() => null);
@@ -5226,12 +5243,25 @@
     try { const l = JSON.parse(localStorage.getItem(VT_KEY) || "[]").filter((x) => x !== info.id && x !== vtPrint(info.video)); l.push(info.id); if (vtPrint(info.video)) l.push(vtPrint(info.video)); localStorage.setItem(VT_KEY, JSON.stringify(l.slice(-60))); } catch (_) {}
   }
 
+  // Every message the player shows is an error, so each one has Report Error: one report to the server (Server page, Error Reports) with what was
+  // playing, the message and the page's last steps. After it is sent the button says so and is switched off
+  async function reportError(stage, message, btn) {
+    const i = pl.info || {};
+    if (btn) btn.disabled = true;
+    try {
+      await api("/api/error-report", { stage, message, fid: i.id || START.fid || "", title: [$("#pTitle") && $("#pTitle").textContent, $("#pSub") && $("#pSub").textContent].filter(Boolean).join(" "),
+        app: ANDROID && window.KinoAndroid.version ? window.KinoAndroid.version() : "web", events: EVLOG.slice(-40), state: `${pl.mode || ""} ${pl.decision || ""} ${TV ? "tv" : ""}`.trim() });
+      if (btn) btn.textContent = "Reported, thanks";
+    } catch (e) { if (btn) { btn.disabled = false; btn.textContent = "Couldn't send, try again"; } }
+  }
   function showMsg(title, text, actions = "") {
     loadHide();
     const m = $("#pMsg");
-    m.innerHTML = `<h3>${esc(title)}</h3><p>${esc(text)}</p><div class="actions" style="justify-content:center">${actions}</div>`;
+    m.innerHTML = `<h3>${esc(title)}</h3><p>${esc(text)}</p><div class="actions" style="justify-content:center">${actions}<button class="btn secondary small" id="errReport">Report Error</button></div>`;
     m.hidden = false;
     spinner(false);
+    const rb = $("#errReport", m);
+    if (rb) rb.onclick = () => reportError(title, text, rb);
   }
   const spinner = (on) => ($("#playerSpinner").hidden = !on);
 
@@ -5809,9 +5839,12 @@
     }, 25000);
   }
   // What happened moving from one episode to the next, into the playback log (Server, Playback) so a next episode that didnt start can be traced
+  // The last 40 steps this page took, kept for the Report Error button (a report holds them)
+  const EVLOG = [];
   function hlog(stage, data) {
     const d = { stage, ...(data || {}), app: ANDROID && window.KinoAndroid.version ? window.KinoAndroid.version() : "", tv: TV };
     try { console.info("kino handoff", JSON.stringify(d)); } catch (_) {}
+    try { EVLOG.push(`${new Date().toLocaleTimeString()} ${stage} ${JSON.stringify(data || {})}`); if (EVLOG.length > 40) EVLOG.shift(); } catch (_) {}
     if (OFFLINE) return;
     try {
       fetch("/api/playlog", { method: "POST", keepalive: true, credentials: "same-origin", headers: { "X-Kino": "1", "Content-Type": "application/json" },
@@ -6534,7 +6567,8 @@
     $("#pSubs").innerHTML = ic("cc");
     $("#pSubs").hidden = !info.subs.length;
     $("#mSubs").innerHTML = `<button data-s=""><span class="chk">${!pl.subId ? ic("check") : ""}</span>Off</button>` +
-      info.subs.map((s) => `<button data-s="${s.id}"><span class="chk">${s.id === pl.subId ? ic("check") : ""}</span>${esc(s.label)}${s.kind === "embedded" && !s.ready ? ' <span class="tertiary">(prepares first)</span>' : ""}${s.source ? ` <span class="tertiary src">${esc(s.source)}</span>` : ""}</button>`).join("") + (pl.subId ? subMenuExtras() : "");
+      info.subs.map((s) => { const extra = [s.source, s.kind === "embedded" && !s.ready ? "prepares first" : ""].filter(Boolean).join(" · ");
+        return `<button data-s="${s.id}" class="sub-row"><span class="chk">${s.id === pl.subId ? ic("check") : ""}</span><span class="sub-name"><span class="sub-lbl">${esc(s.label)}</span>${extra ? `<span class="sub-extra">${esc(extra)}</span>` : ""}</span></button>`; }).join("") + (pl.subId ? subMenuExtras() : "");
     $("#mSpeed").innerHTML = [0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => `<button data-r="${r}"><span class="chk">${r === pl.rate ? ic("check") : ""}</span>${r === 1 ? "Normal" : r + "×"}</button>`).join("");
     $("#pSpeed").innerHTML = ic("speed") + (pl.rate === 1 ? "" : `<span class="rate-badge">${pl.rate}×</span>`);
     $("#mAudio").querySelectorAll("[data-ch]").forEach((b) => (b.onclick = () => {
