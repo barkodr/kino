@@ -105,3 +105,26 @@ Once the new path works on the emulator and in the sandbox: delete `CHAIN`, `kin
    (Server page, Error Reports). Built as part of the rebuild, see `player-spec.md`, Errors.
 
 The spec to review before building is `docs/player-spec.md`.
+
+
+## Progress
+
+- [x] Plan and spec (#259).
+- [x] Report Error and the Error Reports table (#260).
+- [x] Server play call `/api/play2` (this step, see below). Nothing uses it yet: the clients still run their own lookups.
+- [ ] Web player and loader on `/api/play2`, player first, one loader.
+- [ ] Android player: controls to the spec, loader, `/api/play2` from Java.
+- [ ] Old relay deleted, older apps told to update.
+
+### `/api/play2` (server)
+
+One job per player. `POST /api/play2` with `{kind: "series"|"movie", id: "tt1:2:3", from: 0, lang?: "de"|"fr"}` or `{file: "<library file or stream id>", from: 0}`
+starts it and returns the view; `GET /api/play2/{id}?wait=8&v=N` returns the view when it changes (or after `wait` seconds); `POST /api/play2/{id}/next` starts the next
+episode on the same play; `POST /api/play2/{id}/source-failed {fid, pos, why}` marks the source and gets the next one ready from that position; `DELETE /api/play2/{id}` cancels.
+
+The view: `{id, state: working|ready|failed|cancelled, step: 1..3, lines: [{text, state: done|now|todo}], note, error, retry, secs, v, ready}`. `ready` holds
+`fid` (what to open), `from` (where to start, from the sources' own progress when the caller gave none), `info` (what `/api/file/{id}` returns), `sources` (the list,
+for the Sources menu) and `next` (the next episode, if any). The steps are the three the loader shows, only forward; the note is the quiet line on the current step.
+The server owns the budget (120 s), the order of sources (the profile's language first, German and French only when asked for, dead, fake and slow ones last), the
+move to the next source when one will not get ready, the wait when a host says too many requests, and the one ending: `ready`, or `failed` with one message and
+whether Try Again makes sense. Every step is in the playback log as `play2_*` handoff events.

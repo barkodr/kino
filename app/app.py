@@ -6905,13 +6905,17 @@ async def source_test(sid: str, admin=Depends(require_admin)):
 
 @app.post("/api/streams/{sid}/bad")
 async def stream_bad(sid: str, request: Request, p=Depends(current_profile)):
-    # A source that wouldn't play goes to the back of the list next time, unless its host just said it was busy (429), that passes
-    r = stream_row(sid)
-    host = urlparse(r["url"]).hostname or ""
     try:
         why = str((await request.json()).get("why") or "")
     except Exception:
         why = ""
+    return mark_stream_bad(sid, why)
+
+
+def mark_stream_bad(sid, why=""):
+    """A source that wouldn't play goes to the back of the list next time, unless its host just said it was busy (429), that passes"""
+    r = stream_row(sid)
+    host = urlparse(r["url"]).hostname or ""
     lw = LAST_WHY.get(r["url"])
     why_srv = ""
     if lw and time.time() - lw[0] < 600:
@@ -9488,6 +9492,306 @@ async def prepare_cancel(sid: str, p=Depends(current_profile)):
     if job and job["state"] == "working" and job["task"]:
         job["task"].cancel()
     return {"ok": True}
+
+
+# ---- one play call for every device (docs/player-rebuild.md). The page's player and the Android player both ask the server to play something and
+# show what it says, instead of each stringing the lookups together themselves: find the sources, pick one, get its file ready, give back what the
+# player needs. The same call moves on to the next source when one breaks and to the next episode. One job per player, cancelled once.
+#   POST   /api/play2                 {kind: "series"|"movie", id: "tt1:2:3", from: 0}  or  {file: "<library file or stream id>", from: 0}   -> view
+#   GET    /api/play2/{id}?wait=8     -> view (waits up to `wait` seconds for news)
+#   POST   /api/play2/{id}/next       the next episode of what is playing                       -> view
+#   POST   /api/play2/{id}/source-failed  {fid, pos, why}   the source broke, the next one      -> view
+#   DELETE /api/play2/{id}            cancel (Back anywhere)
+# view: {id, state: working|ready|failed|cancelled, step: 1..3, lines: [{text, state: done|now|todo}], note, error, retry, secs, ready: {...}}
+PLAYS = {}
+PLAY2_BUDGET = int(env("PLAY_BUDGET_SECS", "120"))   # one start, the same budget the page had
+PLAY2_MAX_TRIES = 14
+
+
+def play2_steps(spec):
+    vid = str(spec.get("id") or "")
+    parts = vid.split(":")
+    ep = f"S{parts[1]}, E{parts[2]}" if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit() else ""
+    return [f"Finding {ep}" if ep else "Finding a source", "Getting the file ready", "Starting"]
+
+
+def play2_view(job):
+    steps = job["steps"]
+    lines = [{"text": t, "state": "done" if i + 1 < job["step"] or (job["state"] == "ready") else "now" if i + 1 == job["step"] else "todo"} for i, t in enumerate(steps)]
+    return {"id": job["id"], "state": job["state"], "step": job["step"], "lines": lines, "note": job["note"], "error": job["error"], "retry": job["retry"],
+            "secs": round((job["done"] or time.time()) - job["t0"], 1), "v": job["v"], "ready": job["ready"] if job["state"] == "ready" else None}
+
+
+def play2_set(job, **kw):
+    job.update(kw)
+    job["v"] += 1
+    ev = job.get("event")
+    if ev:
+        ev.set()
+
+
+def play2_log(job, stage, **data):
+    playlog("handoff", job.get("fid") or job["spec"].get("id") or job["spec"].get("file") or "", None, job["platform"], job["owner"], None, {"stage": "play2_" + stage, **data})
+
+
+def pick_sources(streams, lang=None):
+    """The sources a start goes through, in order: the profile's own language ones (not German or French unless asked for), without the ones the server
+    found dead, fake or slow unless nothing else is left. Same rule the page used (liveSources)"""
+    base = [x for x in streams if x.get("lang") == lang] if lang else [x for x in streams if not x.get("alt")] or list(streams)
+    ok = [x for x in base if x.get("health") != "dead" and not x.get("suspect") and not x.get("slow")]
+    return ok or [x for x in base if x.get("health") != "dead"] or base
+
+
+async def play2_prepare(job, sid, request, p):
+    """Gets an online source's file ready (the same job /api/prepare runs). Returns None when it is ready, else (message, next_source_ok, busy_seconds)"""
+    r = stream_row(sid)
+    if r["url"].startswith("torbox:") or is_hls(r["url"]):
+        return None
+    pj = PREP.get(sid)
+    now = time.time()
+    if pj and pj["state"] != "working" and (now - pj["done"] > (RESOLVED_SECS - 60 if pj["state"] == "ready" else 20)):
+        pj = None
+    if not pj:
+        pj = PREP[sid] = {"sid": sid, "state": "working", "t0": now, "attempt": 0, "note": None, "error": None, "next_source": False, "done": 0, "task": None}
+        pj["task"] = asyncio.create_task(prep_run(pj, r))
+
+        def gone(t, pj=pj):
+            if t.cancelled() and pj["state"] == "working":
+                pj.update(state="failed", error="Cancelled", next_source=False, done=time.time())
+            elif not t.cancelled() and t.exception() and pj["state"] == "working":
+                pj.update(state="failed", error=str(t.exception()), next_source=True, done=time.time())
+        pj["task"].add_done_callback(gone)
+    while pj["state"] == "working":
+        if pj["note"] != job["note"]:
+            play2_set(job, note=pj["note"])
+        left = PLAY2_BUDGET - (time.time() - job["t0"])
+        if left <= 2:
+            pj["task"].cancel()
+            return ("The source took too long to get the file ready", True, 0)
+        await asyncio.wait({pj["task"]}, timeout=min(1.0, left))
+    if pj["state"] == "ready":
+        return None
+    err = pj["error"] or "The source didn't get the file ready"
+    m = re.search(r"needs (\d+) seconds", err)
+    busy = int(m.group(1)) if m else (10 if re.search(r"busy|429|too many", err, re.I) else 0)
+    return (err, bool(pj["next_source"]), busy)
+
+
+async def play2_run(job, request, p):
+    spec, t0 = job["spec"], job["t0"]
+    frm = float(spec.get("from") or 0)
+    try:
+        # 1. the sources (a library file or a stream id is already known, nothing to find)
+        if job["cands"] is None:
+            if spec.get("file"):
+                job["cands"] = [{"id": str(spec["file"]), "label": ""}]
+            else:
+                kind, vid = spec["kind"], spec["id"]
+                play2_set(job, step=1, note=None)
+                try:
+                    res = await streams_for(kind, vid, request, 0, p)
+                except HTTPException as e:
+                    return play2_set(job, state="failed", error=str(e.detail), retry=False, done=time.time())
+                if res.get("upcoming"):
+                    return play2_set(job, state="failed", retry=False, done=time.time(), error="Not out yet, comes out on " + datetime.datetime.strptime(res["upcoming"], "%Y-%m-%d").strftime("%-d %B"))
+                if not res["streams"]:
+                    return play2_set(job, state="failed", retry=False, done=time.time(),
+                                     error="There's no public domain copy of this episode" if kind == "series" else "The addon didn't send anything Kino can play for that")
+                job["streams"] = res["streams"]
+                job["cands"] = pick_sources(res["streams"], spec.get("lang"))
+                pr = [x["progress"] for x in res["streams"] if x.get("progress")]
+                pr.sort(key=lambda x: x.get("updated") or 0, reverse=True)
+                if pr and not spec.get("from") and not pr[0].get("watched"):
+                    frm = float(pr[0].get("pos") or 0)
+                play2_log(job, "sources", n=len(res["streams"]), tried_first=job["cands"][0]["id"] if job["cands"] else None)
+        # 2. one source after the other until one is ready (a busy host waits as long as it asks, twice at most)
+        rounds, last_err = 0, ""
+        while True:
+            todo = [x for x in job["cands"] if x["id"] not in job["tried"]]
+            if not todo:
+                if job["busy"] and rounds < 2 and PLAY2_BUDGET - (time.time() - t0) > 30:
+                    rounds += 1
+                    secs = min(75, max(10, job["busy"] + 3))
+                    for left in range(secs, 0, -1):
+                        play2_set(job, note=f"TorBox says too many requests, waiting {left} s and then trying again")
+                        await asyncio.sleep(1)
+                    job["tried"], job["busy"] = set(), 0
+                    continue
+                msg = "The source servers are busy right now (too many requests). Give it a minute and try again." if job["busy"] else (last_err or "None of the sources for this would play. Try again later.")
+                return play2_set(job, state="failed", error=msg, retry=True, done=time.time())
+            if len(job["tried"]) > PLAY2_MAX_TRIES:
+                return play2_set(job, state="failed", error="A lot of the sources aren't working right now. Try again in a bit, or pick one from the Sources list yourself.", retry=True, done=time.time())
+            if time.time() - t0 > PLAY2_BUDGET:
+                return play2_set(job, state="failed", error=last_err or "The source took too long to answer.", retry=True, done=time.time())
+            cand = todo[0]
+            sid = cand["id"]
+            job["fid"] = sid
+            play2_set(job, step=2, note=("That source didn't work, trying another one" if job["tried"] else None))
+            try:
+                info = await file_info(sid, request, p)
+            except HTTPException as e:
+                last_err = str(e.detail)
+                job["tried"].add(sid)
+                if sid.startswith("s"):
+                    mark_stream_bad(sid, last_err)
+                play2_log(job, "source_failed", sid=sid, why=last_err[:120], at="info")
+                if not sid.startswith("s"):
+                    return play2_set(job, state="failed", error=last_err, retry=True, done=time.time())   # a Library file has no other source
+                continue
+            bad = await play2_prepare(job, sid, request, p) if sid.startswith("s") else None
+            if bad:
+                last_err = bad[0]
+                job["tried"].add(sid)
+                job["busy"] = max(job["busy"], bad[2])
+                if bad[2] == 0:
+                    mark_stream_bad(sid, last_err)
+                play2_log(job, "source_failed", sid=sid, why=last_err[:120], at="prepare")
+                if not bad[1]:
+                    return play2_set(job, state="failed", error=last_err, retry=True, done=time.time())
+                continue
+            # 3. ready: what the player needs
+            job["tried"].add(sid)
+            play2_set(job, step=3, note=None)
+            others = [{"id": x["id"], "lang": x.get("lang"), "alt": bool(x.get("alt")), "quality": x.get("quality"), "label": x.get("label"), "addon": x.get("addon"), "sound": x.get("sound")}
+                      for x in job["streams"]]
+            ready = {"fid": sid, "from": frm, "info": info, "sources": others, "next": info.get("next")}
+            play2_set(job, state="ready", ready=ready, done=time.time(), note=None, error=None)
+            play2_log(job, "ready", sid=sid, secs=round(time.time() - t0, 1), next=bool(info.get("next")))
+            return
+    except asyncio.CancelledError:
+        play2_set(job, state="cancelled", error="Cancelled", done=time.time())
+        raise
+    except Exception as e:
+        log.exception("play2 failed")
+        play2_set(job, state="failed", error=f"Something went wrong starting that ({type(e).__name__})", retry=True, done=time.time())
+
+
+def play2_new(p, request, spec):
+    now = time.time()
+    for k in [k for k, j in PLAYS.items() if j["done"] and now - j["done"] > 600]:
+        PLAYS.pop(k, None)
+    if len(PLAYS) > 60:
+        for k in sorted(PLAYS, key=lambda k: PLAYS[k]["t0"])[:20]:
+            kill_play2(PLAYS.pop(k))
+    pid = secrets.token_hex(6)
+    job = {"id": pid, "owner": p["id"], "spec": spec, "steps": play2_steps(spec), "state": "working", "step": 1, "note": None, "error": None, "retry": False, "t0": now, "done": 0,
+           "v": 0, "ready": None, "cands": None, "streams": [], "tried": set(), "busy": 0, "fid": None, "task": None, "event": asyncio.Event(),
+           "platform": ua_platform(request.headers.get("user-agent"))}
+    PLAYS[pid] = job
+    return job
+
+
+def play2_start(job, request, p):
+    job["task"] = asyncio.create_task(play2_run(job, request, p))
+
+
+def kill_play2(job):
+    if job.get("task") and not job["task"].done():
+        job["task"].cancel()
+    sid = job.get("fid")
+    pj = PREP.get(sid) if sid else None
+    if pj and pj["state"] == "working" and pj.get("task"):
+        pj["task"].cancel()
+
+
+def play2_job(pid, p):
+    job = PLAYS.get(pid)
+    if not job or job["owner"] != p["id"]:
+        raise HTTPException(404, "That play ran out, start it again")
+    return job
+
+
+@app.post("/api/play2")
+async def play2_post(request: Request, p=Depends(current_profile)):
+    b = await json_obj(request)
+    spec = {"from": b.get("from") or 0}
+    try:
+        spec["from"] = max(0.0, float(spec["from"]))
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, "The start time has to be a number")
+    if b.get("file"):
+        spec["file"] = str(b["file"])[:80]
+    elif b.get("kind") in ("movie", "series") and b.get("id"):
+        spec.update(kind=b["kind"], id=str(b["id"])[:80])
+        if b.get("lang") in ("en", "de", "fr"):
+            spec["lang"] = b["lang"]
+    else:
+        raise HTTPException(400, "Say what to play: a file, or a kind and an id")
+    job = play2_new(p, request, spec)
+    job["fid"] = spec.get("file")
+    play2_start(job, request, p)
+    play2_log(job, "start", spec=spec.get("file") or spec.get("id"))
+    return play2_view(job)
+
+
+@app.get("/api/play2/{pid}")
+async def play2_get(pid: str, wait: float = 0, v: int = -1, p=Depends(current_profile)):
+    job = play2_job(pid, p)
+    wait = max(0.0, min(wait, 15.0))
+    end = time.time() + wait
+    while wait and job["state"] == "working" and job["v"] == v and time.time() < end:
+        job["event"].clear()
+        try:
+            await asyncio.wait_for(job["event"].wait(), max(0.05, end - time.time()))
+        except asyncio.TimeoutError:
+            break
+    return play2_view(job)
+
+
+@app.delete("/api/play2/{pid}")
+async def play2_cancel(pid: str, p=Depends(current_profile)):
+    job = PLAYS.get(pid)
+    if job and job["owner"] == p["id"]:
+        kill_play2(job)
+        if job["state"] == "working":
+            play2_set(job, state="cancelled", error="Cancelled", done=time.time())
+        play2_log(job, "cancel")
+    return {"ok": True}
+
+
+@app.post("/api/play2/{pid}/next")
+async def play2_next(pid: str, request: Request, p=Depends(current_profile)):
+    """The next episode on the same play: the player stays open on its loading screen and this starts it"""
+    job = play2_job(pid, p)
+    nxt = ((job.get("ready") or {}).get("next")) or {}
+    if not nxt:
+        raise HTTPException(404, "There's no next episode")
+    kill_play2(job)
+    spec = {"from": 0.0}
+    if nxt.get("video_id"):
+        spec.update(kind="series", id=nxt["video_id"])
+    elif nxt.get("id"):
+        spec["file"] = str(nxt["id"])
+    else:
+        raise HTTPException(404, "There's no next episode")
+    job.update(spec=spec, steps=play2_steps({"id": nxt.get("video_id") or f"x:{nxt.get('season')}:{nxt.get('episode')}"}), state="working", step=1, note=None, error=None, retry=False,
+               t0=time.time(), done=0, ready=None, cands=None, streams=[], tried=set(), busy=0, fid=spec.get("file"))
+    play2_set(job)
+    play2_start(job, request, p)
+    play2_log(job, "next", ep=nxt.get("video_id") or nxt.get("id"))
+    return play2_view(job)
+
+
+@app.post("/api/play2/{pid}/source-failed")
+async def play2_source_failed(pid: str, request: Request, p=Depends(current_profile)):
+    """The player says the source broke (at some position): the next source is got ready and the view says when, the player opens it from there"""
+    job = play2_job(pid, p)
+    b = await json_obj(request)
+    fid, why = str(b.get("fid") or job.get("fid") or ""), str(b.get("why") or "")[:200]
+    try:
+        pos = max(0.0, float(b.get("pos") or 0))
+    except (TypeError, ValueError, OverflowError):
+        pos = 0.0
+    if fid.startswith("s"):
+        mark_stream_bad(fid, why)
+    kill_play2(job)
+    job["tried"].add(fid)
+    job["spec"] = {**job["spec"], "from": pos}
+    job.update(state="working", step=2, note=None, error=None, retry=False, t0=time.time(), done=0, ready=None)
+    play2_set(job)
+    play2_start(job, request, p)
+    play2_log(job, "source_broke", sid=fid, why=why[:100], pos=round(pos))
+    return play2_view(job)
 
 
 def video_answer(status, ctype):
