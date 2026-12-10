@@ -97,7 +97,7 @@ episode on the same play id. There is no other screen.
 | Select, Enter, Space | Play / Pause (also while the bar is fading out), the bar comes up on Play | presses what is focused |
 | Left, Right | the bar comes up on the timeline, the first press already seeks | moves along the bar (on the timeline: seeks) |
 | Up, Down | the bar comes up on Play | moves between the timeline, the rows and the menus |
-| Back, Escape | closes the player (asks nothing) | closes an open menu first, then hides the bar, then closes |
+| Back, Escape | closes the player (asks nothing) | closes an open menu first, otherwise closes the player straight away (the bar does not hide first, one Back leaves) |
 | Media keys | Play, Pause, Fast forward, Rewind always work | same |
 
 Skip Intro and Up Next, when they are on screen, take Select. A TV never needs a touch or a mouse for anything.

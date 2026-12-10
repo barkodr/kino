@@ -31,6 +31,8 @@ sys.path.insert(0, str(HERE))
 
 from launcher import Sandbox  # noqa: E402
 
+SCREEN = os.environ.get("KINO_SANDBOX_SCREEN", "tv")   # tv, tv1080, iphone, ipad, laptop, desktop (screen_matrix.sh runs them all)
+IS_TV = SCREEN in ("tv", "tv1080")
 BUDGET_S = int(os.environ.get("KINO_START_BUDGET", "120"))   # app.js START_BUDGET_MS (shorter only to look at an old app quickly)
 STEP_RX = [re.compile(r"^Finding .+$"), re.compile(r"^Getting the file ready$"), re.compile(r"^Starting$")]
 
@@ -94,10 +96,10 @@ def check_words(snaps):
 def run_browser_case(case, br, cache=None, artifacts=None):
     from tv.harness import PlaybackStalled, open_screen
     cid, card, tb, expect, ex = case
-    rec = {"case": cid, "layer": "browser", "card": card, "torbox": tb}
+    rec = {"case": cid, "layer": "browser", "card": card, "torbox": tb, "screen": SCREEN}
     with Sandbox(cache=cache) as sb:
         sb.control(torbox=tb, **({"torrentio": ex["torrentio"]} if ex.get("torrentio") else {}))
-        with open_screen(sb.url, "tv", br=br, name=f"g-start-{cid}", weak=True, artifacts=artifacts) as s:
+        with open_screen(sb.url, SCREEN, br=br, name=f"g-start-{cid}-{SCREEN}", weak=True, artifacts=artifacts) as s:
             if expect == "repeat":
                 return _browser_repeat(s, sb, rec, ex["n"])
             focus_card(s, card)
@@ -241,7 +243,7 @@ def judge(rec, expect):
             p.append(f"Back case: {rec['outcome']}")
         if rec.get("loader_after_back") or rec.get("player_after_back") or rec.get("native_after_back"):
             p.append("something was still up after Back")
-        if not str(rec.get("after_back_focus") or "").startswith(rec["card"]):
+        if IS_TV and not str(rec.get("after_back_focus") or "").startswith(rec["card"]):
             p.append(f"the remote is not back on the card after Back: {rec.get('after_back_focus')!r}")
     return p
 

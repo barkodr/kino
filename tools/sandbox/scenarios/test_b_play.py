@@ -4,10 +4,15 @@ different loader with other words, then it stalls without playing.
 
 This runs in the browser harness (web player). On the real app the video goes to the native player: android/play_check.py does the same
 presses on the emulator. Each case gets a fresh sandbox, Kino remembers sources and links for minutes"""
+import os
+
 import pytest
 
 from helpers import CW, loader_story, to_cw_card
+from start_matrix import focus_card
 from tv.harness import PlaybackStalled, open_screen
+
+SCREEN = os.environ.get("KINO_SANDBOX_SCREEN", "tv")   # tv, tv1080, iphone, ipad, laptop, desktop (screen_matrix.sh runs them all)
 
 CASES = [
     # (id, card, torbox behaviour, can it play at all)
@@ -27,8 +32,9 @@ CASES = [
 def test_play_from_continue_watching(fresh_sandbox, br, record, cid, card, tb, playable):
     sb = fresh_sandbox
     sb.control(torbox=tb)
-    with open_screen(sb.url, "tv", br=br, name=f"b-play-{cid}", weak=True) as s:
-        f = to_cw_card(s, card)
+    with open_screen(sb.url, SCREEN, br=br, name=f"b-play-{cid}-{SCREEN}", weak=True) as s:
+        # A remote walks to the card, a pointer (phone, tablet, computer) goes straight to it (the card is pressed with Enter on its focus, like a tap)
+        f = to_cw_card(s, card) if SCREEN in ("tv", "tv1080") else focus_card(s, CW[card])
         assert f["text"].startswith(CW[card]), f["text"]
         t0 = s.now()
         s.remote.press("Enter", settle=False)

@@ -236,6 +236,22 @@ def streams_for(kind, vid, base, langs=(), register=None):
     return out
 
 
+# Subtitles the fake Torrentio offers for every title (the addon's "subtitles" resource): English three times (one with a long label on purpose), German,
+# French twice and Spanish, so the captions menu has rows of every kind
+SUBTITLES = [("en1", "eng", None), ("en2", "eng", "English (SDH, hearing impaired, forced narrative and a very long label)"), ("en3", "eng", None),
+             ("de1", "ger", None), ("fr1", "fre", None), ("fr2", "fre", "Fran\u00e7ais (Canada) sous-titres complets"), ("es1", "spa", None)]
+
+
+def subtitles_for(base):
+    out = []
+    for sid, lang, label in SUBTITLES:
+        row = {"id": sid, "url": f"{base}/subs/{sid}.srt", "lang": lang}
+        if label:
+            row["label"] = label
+        out.append(row)
+    return out
+
+
 def hash_cached(h, vid_hashes):
     """Whether TorBox says a hash is cached in the default world (1080p and 720p yes, 2160p no)"""
     return vid_hashes.get(h, {}).get("cached", False)
