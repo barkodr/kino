@@ -7244,9 +7244,8 @@
     else if (e.key === "m") $("#pMute").click();
     else if (e.key === "s" && !$("#skipIntro").hidden) $("#skipIntro").click();
     else if (e.key === "Escape" && !document.fullscreenElement) {
-      // An open menu closes first, then the bar goes (while it is playing), then the player closes
+      // An open menu closes first, then the player closes (the app's player does the same: Back never just hides the bar)
       if ($$(".player .menu").some((m) => !m.hidden)) hideMenus();
-      else if (!hidden && !v.paused && pl.info && !pl.info.live) pl.el.classList.add("idle");
       else closePlayer();
     }
   });
@@ -7530,8 +7529,6 @@
     if (menu) { hideMenus(); return true; }
     if (sheetClose) { closeSheet(); return true; }
     if (!$("#pStill").hidden) { $("#stillYes").click(); return true; }
-    // The bar shown while it plays goes first, then the player closes (the remote's Back, same as Escape)
-    if (!pl.el.hidden && !LOAD.on && $("#pMsg").hidden && pl.info && !pl.info.live && !pl.v.paused && !pl.el.classList.contains("idle")) { pl.el.classList.add("idle"); return true; }
     if (!pl.el.hidden) { closePlayer(); return true; }
     const am = $("#avatarMenu");
     if (am && !am.hidden) { am.hidden = true; $("#side").classList.remove("pinned"); $("#avatarBtn").focus(); return true; }
