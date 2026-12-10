@@ -8790,16 +8790,19 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
             w = watch_row(p["id"], sid, "pos, dur, watched")
             out.append({"id": sid, **stream_facts(st, url, label), "addon": a["m"].get("name"),
                         "progress": dict(w[0]) if w else None, "_url": url, "_hash": find_hash(st, url)})
-    # English Sources Only (on unless the profile turned it off in Settings): sources with no English leave the list. If that would leave nothing
-    # they all stay, a film that only exists in another language is still better than an empty list. hidden_lang says how many were left out
+    # Languages. English Sources Only (on unless the profile turned it off in Settings) takes out every source in a language other than English, German
+    # or French (unless nothing else would be left, a film that only exists in another language is still better than an empty list). German and French
+    # sources stay but are kept apart: they are marked alt and come after the English ones, and only play when picked (or when the profile's Audio
+    # Language is that language). hidden_lang says how many were left out
     hidden_lang = 0
+    want_lang = {"german": "de", "french": "fr"}.get(str((p.get("prefs") or {}).get("audio_lang") or "English").lower(), "en")
+    for x in out:
+        known = db().q("SELECT data FROM probe WHERE path = ?", (x["_url"],))
+        pa = (json.loads(known[0]["data"]).get("audio") if known else None) or None
+        x["lang"] = source_language(f"{x['label']} {x.get('file') or ''}", pa, meta.get("name") or "") or None
+        x["alt"] = x["lang"] in ("de", "fr") and x["lang"] != want_lang
     if (p.get("prefs") or {}).get("english_sources", True) and out:
-        keep = []
-        for x in out:
-            known = db().q("SELECT data FROM probe WHERE path = ?", (x["_url"],))
-            pa = (json.loads(known[0]["data"]).get("audio") if known else None) or None
-            if not source_not_english(f"{x['label']} {x.get('file') or ''}", pa, meta.get("name") or ""):
-                keep.append(x)
+        keep = [x for x in out if x["lang"] != "other"]
         if keep and len(keep) < len(out):
             hidden_lang = len(out) - len(keep)
             out = keep
@@ -8892,7 +8895,10 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
         x["tier"] = (f"Priority: {names[min(4, prio[x['addon']])]}" + (", worked before" if rank(x) == 0 else "")) if g == 0 else "Worked before" if g == 1 else ""
         if (x.get("tb") or {}).get("cached"):
             x["tier"] = (x["tier"] + ", " if x["tier"] else "") + "Instant on TorBox"
-    out.sort(key=lambda x: (group(x), prio.get(x.get("addon"), 100) if group(x) == 0 else 0, rank(x) if group(x) == 0 else 0,
+    # The language comes before everything: the profile's own language (German or French when that is its Audio Language), then English and sources that
+    # say nothing, then German and French ones that were not asked for
+    out.sort(key=lambda x: (0 if x["lang"] == want_lang and want_lang != "en" else 2 if x["alt"] else 1,
+                            group(x), prio.get(x.get("addon"), 100) if group(x) == 0 else 0, rank(x) if group(x) == 0 else 0,
                             0 if (x.get("tb") or {}).get("cached") else 1, not x["plays"],
                             -(x["seeders"] if x.get("seeders") is not None else -1), -x["height"], -(x["bytes"] or 0)))
     if video_type(kind):
@@ -8992,29 +8998,49 @@ def suspect_reasons(text, height, size, minutes, kind, young=0):
 
 # Sources with no English: a release name that names another language and nothing English. MULTi and DUAL carry English too, flags count
 # (a French flag with no English one), and the file's own tracks decide when it has been probed. Only what the names say, a name that says nothing stays
-FOREIGN_WORDS = (r"russian|rus|german|deutsch|ger|french|truefrench|vff|vfq|vfi|vf2|vostfr|fr|italian|ita|spanish|latino|castellano|esp|portuguese|brazilian|pt-br|ptbr|"
-                 r"hindi|tamil|telugu|malayalam|kannada|punjabi|bengali|urdu|japanese|jap|jpn|korean|kor|chinese|mandarin|cantonese|turkish|tur|polish|pol|czech|cze|"
-                 r"hungarian|hun|dutch|nld|swedish|swe|norwegian|danish|finnish|greek|arabic|ara|thai|vietnamese|ukrainian|ukr|romanian|hebrew|heb")
-FOREIGN_RE = re.compile(rf"(?<![a-z0-9])(?:{FOREIGN_WORDS})(?![a-z0-9])", re.I)
+# Which language a source is in, from its name and its tracks. English, German and French sources stay (German and French only when asked for, see
+# source_language), every other language is hidden by English Sources Only. MULTi and DUAL carry English too and an English flag counts
+OTHER_WORDS = (r"russian|rus|italian|ita|spanish|latino|castellano|esp|portuguese|brazilian|pt-br|ptbr|hindi|tamil|telugu|malayalam|kannada|punjabi|bengali|urdu|"
+               r"japanese|jap|jpn|korean|kor|chinese|mandarin|cantonese|turkish|tur|polish|pol|czech|cze|hungarian|hun|dutch|nld|swedish|swe|norwegian|danish|"
+               r"finnish|greek|arabic|ara|thai|vietnamese|ukrainian|ukr|romanian|hebrew|heb")
+GERMAN_WORDS = r"german|deutsch|ger|germ"
+FRENCH_WORDS = r"french|truefrench|vff|vfq|vfi|vf2|vostfr|fr"
+_tok = lambda w: re.compile(rf"(?<![a-z0-9])(?:{w})(?![a-z0-9])", re.I)
+OTHER_RE, GERMAN_RE, FRENCH_RE = _tok(OTHER_WORDS), _tok(GERMAN_WORDS), _tok(FRENCH_WORDS)
 ENGLISH_RE = re.compile(r"(?<![a-z0-9])(?:english|eng|en|multi|multi-?audio|dual|dual-?audio|dubbed)(?![a-z0-9])", re.I)
 FLAG_RE = re.compile("[\U0001F1E6-\U0001F1FF]{2}")
 ENGLISH_FLAGS = {"\U0001F1EC\U0001F1E7", "\U0001F1FA\U0001F1F8", "\U0001F1E6\U0001F1FA", "\U0001F1E8\U0001F1E6", "\U0001F1EE\U0001F1EA", "\U0001F1F3\U0001F1FF"}
+GERMAN_FLAGS = {"\U0001F1E9\U0001F1EA", "\U0001F1E6\U0001F1F9", "\U0001F1E8\U0001F1ED"}
+FRENCH_FLAGS = {"\U0001F1EB\U0001F1F7"}
+TRACK_LANG = {"eng": "en", "en": "en", "ger": "de", "deu": "de", "de": "de", "fre": "fr", "fra": "fr", "fr": "fr"}
 
 
-def source_not_english(text, probe_audio=None, title=""):
-    """True when a source has no English: its tracks (once probed) name languages and none is English, or its name names another language and
-    nothing English (no ENG, MULTi, DUAL, no English flag)"""
+def source_language(text, probe_audio=None, title=""):
+    """'en', 'de', 'fr', 'other' (some other language and no English) or '' (the name says nothing). The tracks decide once a file has been probed and
+    names a language on every track, English first. A name with an ENG, MULTi or DUAL marker or an English flag is English; German and French words
+    or flags give 'de' or 'fr', both together count as German; any other language with no English is 'other'"""
     langs = [str(a.get("lang") or "").lower() for a in (probe_audio or []) if a.get("lang")]
     if langs and len(langs) == len(probe_audio):
-        return not any(l.startswith("en") or l in ("eng", "und") for l in langs)
+        got = {TRACK_LANG.get(l[:3], TRACK_LANG.get(l[:2], "other")) for l in langs} | ({"en"} if "und" in langs else set())
+        return "en" if "en" in got else "de" if "de" in got else "fr" if "fr" in got else "other"
     t = str(text or "")
     # The film's own name is not a language marker (Dan in Real Life, Fin, A Pol Pot story)
     if title:
         t = re.sub(re.escape(str(title)), " ", t, flags=re.I)
     flags = set(FLAG_RE.findall(t))
     if ENGLISH_RE.search(t) or flags & ENGLISH_FLAGS:
-        return False
-    return bool(FOREIGN_RE.search(t) or flags)
+        return "en"
+    de = bool(GERMAN_RE.search(t)) or bool(flags & GERMAN_FLAGS)
+    fr = bool(FRENCH_RE.search(t)) or bool(flags & FRENCH_FLAGS)
+    other = bool(OTHER_RE.search(t)) or bool(flags - GERMAN_FLAGS - FRENCH_FLAGS)
+    if other:
+        return "other"
+    return "de" if de else "fr" if fr else ""
+
+
+def source_not_english(text, probe_audio=None, title=""):
+    """A language that English Sources Only hides: not English, German or French"""
+    return source_language(text, probe_audio, title) == "other"
 
 
 def audio_hint_label(text):

@@ -145,3 +145,30 @@ def test_streams_keep_headers_and_drop_what_cant_be_opened(monkeypatch):
     kino.SRC_HEADERS.clear()
     kino.stream_row(sid)
     assert kino.SRC_HEADERS["http://cdn.test/a.mp4"] == {"Referer": "https://site.test/"}
+
+
+def test_sources_are_split_by_language(monkeypatch):
+    """English first. German and French sources stay but come after, marked alt (only played when picked). Other languages are hidden. A profile whose
+    Audio Language is German gets the German ones first and not marked"""
+    kino.db().q("INSERT INTO addons (url, manifest, enabled, hidden, added, updated) VALUES (?,?,1,'[]',?,?)",
+                (BASE + "/y/manifest.json", json.dumps({"id": "t2", "name": "T2", "version": "1", "types": ["movie"], "catalogs": [],
+                                                        "resources": [{"name": "stream", "types": ["movie"], "idPrefixes": ["tt"]}]}), time.time(), time.time()))
+    streams = [{"name": "A", "title": f"{t} 1080p", "url": f"http://cdn.test/{i}.mp4"} for i, t in enumerate(
+        ["Movie 2020 GERMAN", "Movie 2020 RUS", "Movie 2020 TRUEFRENCH", "Movie 2020 ENG", "Movie 2020"])]
+
+    def handler(req):
+        if "/y/stream/" in req.url.path:
+            return httpx.Response(200, json={"streams": streams})
+        return httpx.Response(206, headers={"content-type": "video/mp4", "content-range": "bytes 0-1023/99999999"}, content=b"\0" * 1024)
+    monkeypatch.setattr(kino, "ac", mock(handler))
+    pid = (kino.db().q("SELECT * FROM profiles LIMIT 1") or [{"id": 1}])[0]["id"]
+    res = run(kino.streams_for("movie", "tt7654321", fake_request(), 0, {"id": pid, "kids": False, "prefs": {}}))
+    got = [(s["label"], s["lang"], s["alt"]) for s in res["streams"]]
+    assert {g[1] for g in got[:2]} == {None, "en"} and {g[1] for g in got[2:]} == {"de", "fr"}, got
+    assert all(g[2] for g in got if g[1] in ("de", "fr")) and not any(g[2] for g in got if g[1] in ("en", None))
+    assert res["hidden_lang"] == 1 and not any("RUS" in g[0] for g in got)
+    # A German profile: the German source first and not marked, the French one apart
+    kino.SRC_HEADERS.clear()
+    res = run(kino.streams_for("movie", "tt7654321", fake_request(), 0, {"id": pid, "kids": False, "prefs": {"audio_lang": "German"}}))
+    first = res["streams"][0]
+    assert first["lang"] == "de" and first["alt"] is False and [s["alt"] for s in res["streams"] if s["lang"] == "fr"] == [True]

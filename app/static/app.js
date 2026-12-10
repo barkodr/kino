@@ -2905,7 +2905,11 @@
   // goes to the back of the list next time) and the next one plays straight away, instead of asking about players
   let SOURCES = null;
   // The ones the server found dead (no answer, an error, not a video) stay out of the list the player moves through by itself, unless nothing else is left
-  const liveSources = (list) => { const ok = list.filter((x) => x.health !== "dead" && !(x.suspect && x.suspect.length) && !x.slow); return ok.length ? ok : list.filter((x) => x.health !== "dead").length ? list.filter((x) => x.health !== "dead") : list; };
+  // German and French sources (alt) are only used when they were picked: the automatic moves (the next source, the best one) never go to them. When one
+  // was picked the list is the sources in its own language, so a failure moves on to another German or French one
+  const LANG_NAME = { en: "English", de: "German", fr: "French" };
+  const sourcesFrom = (streams, chosen) => liveSources(chosen && chosen.alt ? streams.filter((x) => x.lang === chosen.lang) : streams);
+  const liveSources = (list0) => { const list = list0.filter((x) => !x.alt).length ? list0.filter((x) => !x.alt || list0.every((y) => y.alt)) : list0; const ok = list.filter((x) => x.health !== "dead" && !(x.suspect && x.suspect.length) && !x.slow); return ok.length ? ok : list.filter((x) => x.health !== "dead").length ? list.filter((x) => x.health !== "dead") : list; };
   const moreSources = (fid) => !!(SOURCES && SOURCES.list.some((x) => x.id !== fid && !SOURCES.tried.has(x.id)));
   function nextSource(fid, from, why, loud) {
     // The server says if the source's host was just busy (429, too many requests), that isnt the source being broken so it isnt held against it,
@@ -3040,7 +3044,7 @@
       </div>
       ${r.too_new ? `<div class="note pd-note">${ic("info")} ${esc(tooNewText(r.too_new, dayOf))}</div>` : r.fresh ? `<div class="note pd-note">${ic("info")} This only just came out. Some sources can be camera recordings or fakes until it is properly released, the better ones are tried first.</div>` : ""}
       ${res ? `<div class="progress thin" style="max-width:280px;margin-top:16px"><i style="width:${(res.pos / res.dur) * 100}%"></i></div><div class="note">${clock(res.dur - res.pos)} left</div>` : ""}`;
-    const play = (s) => { SOURCES = { list: liveSources(box._r.streams), tried: new Set(), skips: 0, busyHosts: new Set(), busy: false }; playFile(s.id, { from: s.progress && !s.progress.watched ? s.progress.pos : 0 }); };
+    const play = (s) => { SOURCES = { list: sourcesFrom(box._r.streams, s), tried: new Set(), skips: 0, busyHosts: new Set(), busy: false }; playFile(s.id, { from: s.progress && !s.progress.watched ? s.progress.pos : 0 }); };
     $("#pdPlay").onclick = async () => {
       // The addon put first in Settings hadn't answered when this list was made, so Play waits for the full list (a few seconds at most) instead of
       // starting a source from another addon
@@ -3066,9 +3070,10 @@
       const sh = sheet(`<div class="src-head"><div><h2>Sources</h2><p class="secondary">${esc(t.name)}${ep ? ` · ${esc(epLabel(ep.season, ep.episode))}` : ""}${box._r.hidden_lang ? ` · ${box._r.hidden_lang} without English hidden (Settings, English Sources Only)` : ""}</p></div>
           <button class="round-btn sm" data-close aria-label="Close">${ic("close")}</button></div>
         <div class="src-list">${box._r.streams.map((s, i) => {
+          const sect = s.alt && !(box._r.streams[i - 1] || {}).alt ? `<div class="src-sect">German and French sources<span>Only played when you pick one</span></div>` : "";
           const p = s.progress && !s.progress.watched && s.progress.dur ? s.progress.pos / s.progress.dur : 0;
-          const meta = [s.format, s.sound ? `Sound ${s.sound}` : "", s.bytes ? bytes(s.bytes) : "", s.seeders != null && !(s.tb && s.tb.cached) ? `${s.seeders} seeder${s.seeders === 1 ? "" : "s"}` : "", s.peers != null && !(s.tb && s.tb.cached) ? `${s.peers} peer${s.peers === 1 ? "" : "s"}` : "", s.addon, s.tier].filter(Boolean);
-          return `<button class="src ${i === 0 ? "best" : ""} ${s.health === "dead" ? "dead" : ""}" data-src="${i}">
+          const meta = [s.lang && s.lang !== "en" ? LANG_NAME[s.lang] : "", s.format, s.sound ? `Sound ${s.sound}` : "", s.bytes ? bytes(s.bytes) : "", s.seeders != null && !(s.tb && s.tb.cached) ? `${s.seeders} seeder${s.seeders === 1 ? "" : "s"}` : "", s.peers != null && !(s.tb && s.tb.cached) ? `${s.peers} peer${s.peers === 1 ? "" : "s"}` : "", s.addon, s.tier].filter(Boolean);
+          return `${sect}<button class="src ${i === 0 ? "best" : ""} ${s.health === "dead" ? "dead" : ""} ${s.alt ? "alt" : ""}" data-src="${i}">
             <span class="src-q ${s.height >= 720 ? "hd" : ""}">${esc(s.quality)}</span>
             <span class="src-body"><b>${esc(nice(s.label))}</b>
               <span class="src-meta">${meta.map((m) => `<span>${esc(m)}</span>`).join("")}</span>
@@ -3146,7 +3151,7 @@
       $$("[data-str]", list).forEach((b) => (b.onclick = () => {
         const x = streams[Number(b.dataset.str)];
         sh.close();
-        SOURCES = { list: liveSources(streams), tried: new Set(), skips: 0, busyHosts: new Set(), busy: false };
+        SOURCES = { list: sourcesFrom(streams, x), tried: new Set(), skips: 0, busyHosts: new Set(), busy: false };
         playFile(x.id, { from: x.progress && !x.progress.watched ? x.progress.pos : 0 });
       }));
       if (TV) { const f = $("[data-own], [data-str]", list); if (f && !list.contains(document.activeElement)) f.focus({ preventScroll: true }); }
@@ -4018,7 +4023,7 @@
       </section>
       ${pbCard("pbSources", "Sources and Loading", "How Kino starts a video and what it does when a copy doesn't work.")}
         ${toggle("pFake", pr.auto_next_source, "Switch Sources Automatically", "When a copy turns out to be a 30 second placeholder (TorBox sends one when a download didn't really finish) or keeps buffering, the next source plays by itself instead of asking")}
-        ${toggle("pEngSrc", pr.english_sources !== false, "English Sources Only", "Hides sources with no English (a Russian, German or Hindi copy and so on). Copies with English as well (MULTi, dual audio) stay, and if nothing else is left they all show")}
+        ${toggle("pEngSrc", pr.english_sources !== false, "English Sources Only", "Hides sources in other languages (Russian, Hindi, Italian and so on). English, German and French stay: German and French ones are listed apart, after the English ones, and only play when you pick one (or set your Audio Language to German or French). If nothing else is left they all show")}
         ${toggle("pLoadStats", pr.load_stats !== false, "Loading Details", "Shows what Kino is doing while a video starts, like the speed and audio track")}
       </section>
       ${pbCard("pbBrowse", "Previews and Artwork", "Trailers and pictures while you look around, before anything plays.")}
