@@ -5737,7 +5737,6 @@
       try { sessionStorage.removeItem("kino-native"); } catch (_) {}
       splashOff();
       nativeFocusBack(keptStart);
-      if (ME.profile) setTimeout(softRoute, 300);
       return;
     }
     // Someone picked Web Player in the player's error box: this video carries on in the page's own player from the same place
@@ -5747,9 +5746,10 @@
     // when they went at the same time the place could land last and the episode came back as half watched
     const marked = r.ended && r.fid ? new Promise((ok) => setTimeout(ok, 800)).then(() => api("/api/watched", { file_id: r.fid, watched: true })).catch(() => {}) : Promise.resolve();
     splashOff();
-    nativeFocusBack(keptStart);
-    // Redraws the page so resume bars and watched ticks are right, once the finished mark is in (it redrew before it and the episode still looked half watched)
-    if (ME.profile) Promise.race([marked, new Promise((ok) => setTimeout(ok, 3000))]).then(() => setTimeout(softRoute, 300));
+    // Redraws the page so resume bars and watched ticks are right, once the finished mark is in (it redrew before it and the episode still looked half watched).
+    // The remote goes back to the card after that, the redraw puts it on the first button
+    if (ME.profile) Promise.race([marked, new Promise((ok) => setTimeout(ok, 3000))]).then(() => { setTimeout(softRoute, 300); setTimeout(() => nativeFocusBack(keptStart), 600); });
+    else nativeFocusBack(keptStart);
   };
   // The app's player tells the page what happens on its side (5.3 and newer): first_frame once the picture is up. The loading screen behind it can
   // go then, so closing the player later shows the page straight away and not a loading screen left from the start
