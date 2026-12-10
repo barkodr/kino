@@ -126,7 +126,7 @@ def hours_env(name, default, lo, hi):
 ADMIN_IDLE_HOURS = hours_env("ADMIN_IDLE_HOURS", 12, 0.25, 720)  # an admin sign in ends this long after it was last used for something
 ADMIN_MAX_HOURS = hours_env("ADMIN_MAX_HOURS", 168, 1, 720)  # and never lasts longer than this in total, however much it is used
 AVATAR_COUNT = 36  # Has to match the AVATARS list in app.js
-DEFAULT_PREFS = {"audio_lang": "English", "still_watching": 0, "load_stats": True, "sub_lang": "", "sub_size": "m", "sub_color": "white", "sub_bg": "box", "sub_pos": "low", "autoplay": True, "skip_intro": False, "share_events": False, "blur_watched": False, "auto_next_source": False, "live_all_countries": False, "live_english": True, "previews": True, "preview_sound": True}
+DEFAULT_PREFS = {"audio_lang": "English", "still_watching": 0, "load_stats": True, "sub_lang": "", "sub_size": "m", "sub_color": "white", "sub_bg": "box", "sub_pos": "low", "autoplay": True, "skip_intro": False, "share_events": False, "blur_watched": False, "auto_next_source": False, "live_all_countries": False, "live_english": True, "english_sources": True, "previews": True, "preview_sound": True}
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("kino")
@@ -191,6 +191,9 @@ CREATE TABLE IF NOT EXISTS online_intros (key TEXT PRIMARY KEY, intro_s REAL, in
 CREATE TABLE IF NOT EXISTS playlog (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, profile_id INTEGER, media TEXT, src TEXT, platform TEXT,
     kind TEXT, secs REAL, data TEXT);
 CREATE INDEX IF NOT EXISTS playlog_at ON playlog (at);
+CREATE TABLE IF NOT EXISTS error_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, profile_id INTEGER, platform TEXT, app TEXT, media TEXT, title TEXT,
+    stage TEXT, message TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS error_reports_at ON error_reports (at);
 CREATE TABLE IF NOT EXISTS stream_health (id TEXT PRIMARY KEY, good REAL, bad REAL);
 CREATE TABLE IF NOT EXISTS sources_seen (id TEXT PRIMARY KEY, kind TEXT, has INTEGER, checked REAL);
 CREATE TABLE IF NOT EXISTS banners (url TEXT PRIMARY KEY, ok INTEGER, checked REAL);
@@ -2504,7 +2507,7 @@ async def profile_update(request: Request, p=Depends(current_profile)):
             prefs[k] = v
         elif k == "sub_pos" and v in ("low", "high"):
             prefs[k] = v
-        elif k in ("autoplay", "skip_intro", "share_events", "blur_watched", "load_stats", "auto_next_source", "live_all_countries", "live_english", "previews", "preview_sound"):
+        elif k in ("autoplay", "skip_intro", "share_events", "blur_watched", "load_stats", "auto_next_source", "live_all_countries", "live_english", "english_sources", "previews", "preview_sound"):
             prefs[k] = bool(v)
         elif k == "still_watching":
             # Minutes without touching anything before the player asks if anyones still there, 0 is off
@@ -8774,6 +8777,19 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
             w = watch_row(p["id"], sid, "pos, dur, watched")
             out.append({"id": sid, **stream_facts(st, url, label), "addon": a["m"].get("name"),
                         "progress": dict(w[0]) if w else None, "_url": url, "_hash": find_hash(st, url)})
+    # English Sources Only (on unless the profile turned it off in Settings): sources with no English leave the list. If that would leave nothing
+    # they all stay, a film that only exists in another language is still better than an empty list. hidden_lang says how many were left out
+    hidden_lang = 0
+    if (p.get("prefs") or {}).get("english_sources", True) and out:
+        keep = []
+        for x in out:
+            known = db().q("SELECT data FROM probe WHERE path = ?", (x["_url"],))
+            pa = (json.loads(known[0]["data"]).get("audio") if known else None) or None
+            if not source_not_english(f"{x['label']} {x.get('file') or ''}", pa, meta.get("name") or ""):
+                keep.append(x)
+        if keep and len(keep) < len(out):
+            hidden_lang = len(out) - len(keep)
+            out = keep
     # TorBox copies first, then a source that played fine before, then ones not tried yet, and ones that failed last.
     # After that the ones that play in a browser, then the best quality
     health = {r["id"]: r for r in db().q("SELECT id, good, bad FROM stream_health WHERE id IN (%s)" % ",".join("?" * len(out)), [x["id"] for x in out])} if out else {}
@@ -8872,7 +8888,7 @@ async def streams_for(kind: str, vid: str, request: Request, quick: int = 0, p=D
     for x in out:
         x.pop("_url", None)
         x.pop("_hash", None)
-    res = {"streams": out, "dropped": dropped, "checked": len(rows), "partial": bool(quick and any(x["error"] == "took too long to answer" for x in report)), "fresh": fresh, "too_new": too_new,
+    res = {"streams": out, "hidden_lang": hidden_lang, "dropped": dropped, "checked": len(rows), "partial": bool(quick and any(x["error"] == "took too long to answer" for x in report)), "fresh": fresh, "too_new": too_new,
            # A priority addon that hadn't answered when the quick look gave up: the page waits for the full list before Play starts anything
            "prio_pending": [x["addon"] for x in report if quick and x["error"] == "took too long to answer" and x["addon"] in prio]}
     # What this title turned out to have, for hiding ones with nothing. Found something always counts, nothing only
@@ -8959,6 +8975,33 @@ def suspect_reasons(text, height, size, minutes, kind, young=0):
             if size < floor / 3:
                 why.append("much smaller than a real file of that quality")
     return why
+
+
+# Sources with no English: a release name that names another language and nothing English. MULTi and DUAL carry English too, flags count
+# (a French flag with no English one), and the file's own tracks decide when it has been probed. Only what the names say, a name that says nothing stays
+FOREIGN_WORDS = (r"russian|rus|german|deutsch|ger|french|truefrench|vff|vfq|vfi|vf2|vostfr|fr|italian|ita|spanish|latino|castellano|esp|portuguese|brazilian|pt-br|ptbr|"
+                 r"hindi|tamil|telugu|malayalam|kannada|punjabi|bengali|urdu|japanese|jap|jpn|korean|kor|chinese|mandarin|cantonese|turkish|tur|polish|pol|czech|cze|"
+                 r"hungarian|hun|dutch|nld|swedish|swe|norwegian|danish|finnish|greek|arabic|ara|thai|vietnamese|ukrainian|ukr|romanian|hebrew|heb")
+FOREIGN_RE = re.compile(rf"(?<![a-z0-9])(?:{FOREIGN_WORDS})(?![a-z0-9])", re.I)
+ENGLISH_RE = re.compile(r"(?<![a-z0-9])(?:english|eng|en|multi|multi-?audio|dual|dual-?audio|dubbed)(?![a-z0-9])", re.I)
+FLAG_RE = re.compile("[\U0001F1E6-\U0001F1FF]{2}")
+ENGLISH_FLAGS = {"\U0001F1EC\U0001F1E7", "\U0001F1FA\U0001F1F8", "\U0001F1E6\U0001F1FA", "\U0001F1E8\U0001F1E6", "\U0001F1EE\U0001F1EA", "\U0001F1F3\U0001F1FF"}
+
+
+def source_not_english(text, probe_audio=None, title=""):
+    """True when a source has no English: its tracks (once probed) name languages and none is English, or its name names another language and
+    nothing English (no ENG, MULTi, DUAL, no English flag)"""
+    langs = [str(a.get("lang") or "").lower() for a in (probe_audio or []) if a.get("lang")]
+    if langs and len(langs) == len(probe_audio):
+        return not any(l.startswith("en") or l in ("eng", "und") for l in langs)
+    t = str(text or "")
+    # The film's own name is not a language marker (Dan in Real Life, Fin, A Pol Pot story)
+    if title:
+        t = re.sub(re.escape(str(title)), " ", t, flags=re.I)
+    flags = set(FLAG_RE.findall(t))
+    if ENGLISH_RE.search(t) or flags & ENGLISH_FLAGS:
+        return False
+    return bool(FOREIGN_RE.search(t) or flags)
 
 
 def audio_hint_label(text):
@@ -10312,6 +10355,47 @@ async def clientlog(request: Request):
 @app.get("/api/admin/clientlog")
 async def clientlog_get(admin=Depends(require_admin)):
     return {"items": list(reversed(CLIENT_LOG))}
+
+
+# ---- error reports: the Report Error button in a player's error box (every device) sends one report, kept in a table the admin reads on the Server page.
+# What is kept: when, the profile's name, the device and app, what was playing, the stage and message, and the recent steps (the client's own last
+# events and this profile's last playback log rows). Source addresses are cut down to their host and anything that looks like a key is removed
+ERROR_REPORT_DAYS = 30
+ERROR_REPORT_PER_HOUR = 20
+URL_RX = re.compile(r"https?://([^/\s?#]+)[^\s]*", re.I)
+SECRET_RX = re.compile(r"(?i)\b(token|key|apikey|api_key|password|pass|sig|auth|authorization|bearer|secret)\b\s*[=:]\s*\S+")
+
+
+def scrub(text, limit=300):
+    """A line of text with addresses cut to their host and anything key-like taken out, cut to limit characters"""
+    t = SECRET_RX.sub(lambda m: m.group(1) + "=…", URL_RX.sub(lambda m: m.group(1), str(text or "")))
+    return t.replace("\n", " ")[:limit]
+
+
+@app.post("/api/error-report")
+async def error_report_post(request: Request, p=Depends(current_profile)):
+    b = await json_obj(request)
+    now = time.time()
+    if db().q("SELECT COUNT(*) n FROM error_reports WHERE profile_id = ? AND at > ?", (p["id"], now - 3600))[0]["n"] >= ERROR_REPORT_PER_HOUR:
+        raise HTTPException(429, "That's a lot of reports, try again in a while")
+    events = [scrub(x, 240) for x in (b.get("events") if isinstance(b.get("events"), list) else [])[-40:]]
+    since = now - 15 * 60
+    server = [f"{time.strftime('%H:%M:%S', time.localtime(r['at']))} {r['kind']} {scrub(r['data'] or '', 200)}"
+              for r in reversed(db().q("SELECT at, kind, data FROM playlog WHERE profile_id = ? AND at > ? ORDER BY id DESC LIMIT 25", (p["id"], since)))]
+    detail = {"client": events, "server": server, "state": scrub(b.get("state"), 400) or None}
+    db().q("INSERT INTO error_reports (at, profile_id, platform, app, media, title, stage, message, detail) VALUES (?,?,?,?,?,?,?,?,?)",
+           (now, p["id"], ua_platform(request.headers.get("user-agent")), scrub(b.get("app"), 40), scrub(b.get("fid"), 80), scrub(b.get("title"), 120),
+            scrub(b.get("stage"), 80), scrub(b.get("message"), 400), json.dumps(detail)[:12000]))
+    db().q("DELETE FROM error_reports WHERE at < ?", (now - ERROR_REPORT_DAYS * 86400,))
+    return {"ok": True}
+
+
+@app.get("/api/admin/error-reports")
+async def error_reports_get(admin=Depends(require_admin)):
+    names = {r["id"]: r["name"] for r in db().q("SELECT id, name FROM profiles")}
+    rows = db().q("SELECT * FROM error_reports ORDER BY id DESC LIMIT 100")
+    return {"items": [{**dict(r), "profile": names.get(r["profile_id"]), "name": playlog_name(r["media"]) if r["media"] else None,
+                       "detail": playlog_loads(r["detail"])} for r in rows]}
 
 
 # ---- playback log: when and why things buffer. The players send stalls, slow starts and slow pieces in small batches, the

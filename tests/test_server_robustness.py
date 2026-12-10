@@ -224,3 +224,26 @@ def test_the_next_episode_log_reads_back_whatever_was_sent(fid):
     # Needs the admin login, which this client doesn't have: refused, not a crash
     assert asyncio.run(go()) in (401, 403)
     assert kino.playlog_loads('{"broken')["raw"]
+
+
+def test_error_report_is_kept_scrubbed_and_limited(fid):
+    assert kino.scrub("opened https://user.example.com/secret/path?token=abc123 and token=zzz key: k9") == "opened user.example.com and token=… key=…"
+
+    async def go():
+        c = await client()
+        out = []
+        r = await c.post("/api/error-report", json={"stage": "start failed", "message": "The source took too long https://cdn.example.com/a/b.mkv?sig=xyz", "fid": "s123",
+                                                    "title": "Dunkirk", "app": "5.8", "events": ["chain_start ep=tt1:1:2", "lookup_ok n=3 https://x.example.com/y?token=1"], "state": "native"})
+        out.append(r.status_code)
+        for _ in range(25):
+            r = await c.post("/api/error-report", json={"message": "again"})
+            out.append(r.status_code)
+        out.append((await c.get("/api/admin/error-reports")).status_code)   # not the admin
+        await c.aclose()
+        return out
+    codes = asyncio.run(go())
+    assert codes[0] == 200 and 429 in codes and codes[-1] in (401, 403)
+    row = kino.db().q("SELECT * FROM error_reports WHERE title = 'Dunkirk' ORDER BY id DESC LIMIT 1")[0]
+    d = json.loads(row["detail"])
+    assert "cdn.example.com" in row["message"] and "sig=xyz" not in row["message"] and "token=1" not in " ".join(d["client"])
+    assert row["stage"] == "start failed" and row["app"] == "5.8" and row["media"] == "s123"
