@@ -2095,6 +2095,9 @@
       }
       clearTimeout(slow);
       busy = false;
+      // The fill inside put() ran while this was still busy and did nothing: ask again now, so a short page (a filter that few titles pass) keeps
+      // loading until the grid is long enough instead of waiting for a scroll that a TV remote never makes on a grid that is not tall enough
+      if (my === seq && n === ROUTE_N) fill();
     };
     // Keeps loading while the bottom of the grid is near the screen, so a big screen fills up straight away
     const fill = () => {

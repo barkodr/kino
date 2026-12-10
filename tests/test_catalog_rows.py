@@ -208,3 +208,38 @@ def test_popular_and_featured_rows_are_off_on_home_unless_asked_for(k, stub, mon
     monkeypatch.setenv("HOME_ADDON_ROWS", "on")
     h = run(k.home(req(), PROFILE))
     assert [s for s in h["shelves"] if s["id"].startswith("addon-")]
+
+
+def test_a_filter_few_titles_pass_keeps_paging_past_the_scan_limit(k, monkeypatch):
+    """Movies and TV Shows with a filter (genre plus decade): the scan used to start again from the first catalog page for each page and stop after 40
+    rounds, so only the first page or two ever came and the grid never loaded more. Now it carries on from where it stopped"""
+    PAGE, TOTAL = 20, 6000
+
+    def metas(off):
+        out = []
+        for i in range(off, min(off + PAGE, TOTAL)):
+            out.append({"id": f"tt{i:07d}", "type": "movie", "name": f"Film {i}", "poster": "https://p.example/p.jpg", "background": "https://p.example/b.jpg",
+                        "genres": ["Drama"], "releaseInfo": "1995" if i % 50 == 0 else "2020", "imdbRating": "7.0"})
+        return out
+
+    async def fake_page(a, c, skip, genre=None):
+        return metas(skip)
+
+    async def banners(x):
+        return x
+    cat = ({"m": {"id": "fake", "name": "Fake"}}, {"type": "movie", "id": "top"})
+    monkeypatch.setattr(k, "catalog_page", fake_page)
+    monkeypatch.setattr(k, "home_catalogs", lambda: [cat])
+    monkeypatch.setattr(k, "catalog_genres", lambda c: [])
+    monkeypatch.setattr(k, "keep_banners", banners)
+    getattr(k, "BROWSE_SCAN", {}).clear()
+    seen, skip, pages = [], 0, 0
+    while pages < 40:
+        r = run(k.browse_list(PROFILE, "movie", skip, 10, decade=1990))
+        seen += [x["name"] for x in r["items"]]
+        pages += 1
+        if r["next"] is None:
+            break
+        skip = r["next"]
+    # 6000 titles, one in 50 is from the 90s: 120 of them, far more than one scan of 40 rounds (800 titles) finds
+    assert len(seen) == 120 and len(set(seen)) == 120, (len(seen), pages)
