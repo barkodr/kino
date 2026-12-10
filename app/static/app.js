@@ -5683,7 +5683,10 @@
     const name = (t && t.name) || opts.name || "";
     NATIVE = { fid: spec.file || null, spec, opts, started: false };
     pl.title = t || null;
-    // Where the remote was, so Back puts it on the same card (kept in case the page is let go while the player is open)
+    // Where the remote was, so Back puts it on the same card (kept in case the page is let go while the player is open). startWatch used to remember
+    // it, the page no longer runs a start of its own here
+    const k0 = focusKey(document.activeElement);
+    if (k0) START.focus = k0;
     const fk = START.focus;
     try { sessionStorage.setItem("kino-native", JSON.stringify({ at: Date.now(), titleId: (t && t.id) || null, focus: fk ? { tag: fk.tag, text: (fk.text || "").slice(0, 80), sel: fk.sel || null, sec: fk.sec || null, idx: fk.idx ?? -1 } : null })); } catch (_) {}
     hlog("native_launch", { spec: spec.file || spec.id, from: opts.from || 0 });

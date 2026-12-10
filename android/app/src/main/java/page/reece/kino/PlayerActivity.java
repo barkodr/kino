@@ -2055,8 +2055,10 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             if (down) { if (e.getRepeatCount() == 0) backDown = true; return true; }
             if (backDown && !e.isCanceled()) {
                 backDown = false;
+                // The spec's order: an open menu closes first, then the bar goes (while it plays), then the player closes
                 if (menuWrap.getVisibility() == View.VISIBLE) closeMenu();
-                else if (card != null && !errorShown) { closeDialog(); eng.play(); }
+                else if (card != null && !errorShown) { closeDialog(); if (eng != null) eng.play(); }
+                else if (controls.getVisibility() == View.VISIBLE && !controlsHiding && eng != null && eng.playing() && !live && !loading) hideControls();
                 else done();
             }
             return true;
