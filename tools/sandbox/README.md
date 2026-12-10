@@ -83,7 +83,7 @@ curl 127.0.0.1:7100/_control | python3 -m json.tool | less
 | Key | Modes | Notes |
 |---|---|---|
 | `torbox` | `instant`, `slow` (`seconds`), `fail_once` (first requestdl fails, `fails` to change), `rate_limited` (429 with `Retry-After: seconds`, `fails: N` then works, 0 = always), `never_ready` (not cached, resolve redirects to a `downloading_v2.mp4` placeholder) | applies to the Torrentio resolve step and `/requestdl`. `only: [ids or hashes]` limits it |
-| `torrentio`, `tmdb`, `cinemeta` | `normal`, `slow` (`seconds`), `error` (500), `empty` | `only: [ids]` limits it |
+| `torrentio`, `tmdb`, `cinemeta` | `normal`, `slow` (`seconds`), `error` (500), `empty` | `only: [ids]` limits it. Torrentio also takes `langs: ["GERMAN", "TRUEFRENCH", "RUS"]`: extra cached 1080p sources with that word in their name (for the Sources list and English Sources Only). Its manifest has a `subtitles` resource too: every title gets English three times (one with a very long label), German, French twice and Spanish (`fakes/world.py`, `SUBTITLES`) |
 | `img` | `missing: [ids]` (404), `error: [ids]` (503), `slow: [ids]` with `seconds` | the fake metahub pictures per title id. `kinds: [background, poster, logo, thumb]` limits it. Kino keeps a 404 for an hour, a 503 not at all |
 | `dl` | `video` (serve this file from the videos folder instead), `kbps` (cap per connection), `close_after_kb` (each answer stops there), `max_conns` (more at once get 429) | TorBox's download server: slow links, dropped connections, codec test files |
 
@@ -171,6 +171,23 @@ Each case checks: the loading screen's words are only the three steps and only m
 native one from logcat tag `KinoStart`), the picture moves within the 120 s budget or one message with Try Again and Back is up, Back puts
 the remote back on the card, and on the emulator no black screen with nothing on it for over 2 s (a screen recording, 2 frames a second).
 The same cases run under pytest as `scenarios/test_g_start.py`.
+
+## Every screen: `screen_matrix.sh` (`matrix_table.py`)
+
+`tools/sandbox/screen_matrix.sh [screens]` runs the play scenarios (`test_b_play`, `test_g_start` in the browser, `test_j_play2`) on each of the sandbox's six
+screens, one after the other (`tv`, `tv1080`, `iphone`, `ipad`, `laptop`, `desktop`, never two sandbox runs at once on a machine: they slow each other down and
+the timing checks suffer), and writes a table of scenario x screen to `artifacts/matrix.md` (`matrix_table.py` reads each screen's newest
+`artifacts/matrix-<screen>/<run>/results.json`). The screen comes from `KINO_SANDBOX_SCREEN` (`test_b_play`, `start_matrix.py`) and `KINO_J_SCREENS` (`test_j_play2`);
+a TV screen walks to a card with the remote, the others go to it by name and press it. `KINO_MATRIX_K` changes the `-k` expression. The other scenario files
+(a, c, d, f, g_tv_rows, h) choose their own screens, run them with `run_all.sh`.
+
+`test_j_play2.py` (the web player on the server's play call, docs/player-rebuild.md): Back at every step cancels once with no second loader, the next episode keeps the
+player open on the same loader, a reload in the middle of a start, a source that breaks while playing (by itself with Switch Sources Automatically on, after
+Next Source with it off), Report Error saves a report, the Sources list and Sources menu keep German and French apart and English Sources Only hides the rest, the
+Sources and captions menus do not wrap or stick out, Movies paging with a filter (also short pages) and Select with the controls hidden on a TV. Note for anyone
+writing such a test: the sandbox is plain HTTP/1.1, the browser allows 6 requests at a time to it and a slow addon holds them up, so a cancel the page sends can sit
+in the browser's queue for seconds. `test_back_at_every_step...` therefore counts what the page asked its `fetch` for (`FETCH_LOG`) and then waits for no play to be left
+working on the server, instead of looking at what arrived.
 
 ## Writing a scenario
 
