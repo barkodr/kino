@@ -78,8 +78,8 @@ Once the new path works on the emulator and in the sandbox: delete `CHAIN`, `kin
 
 ## Order of work (one branch, merged when all of it matches)
 
-1. `docs/player-spec.md`: the spec above, with every control and every state, reviewed by the owner before anything is built.
-2. Server: `/api/play2` with the steps, sources, prepare, next episode and cancel, unit tests for every failure (busy, dead source, fake copy,
+1. `docs/player-spec.md`: the spec above, with every control and every state, reviewed by the owner before anything is built. (Written, waiting for the review.)
+2. Server: `/api/play2` with the steps, sources, prepare, next episode and cancel, `/api/error-report` and the `error_reports` table, unit tests for every failure (busy, dead source, fake copy,
    slow addon, cancel at each step, source breaks mid play, no next episode).
 3. Web player and loader on `/api/play2`, sandbox browser scenarios (the existing play, start and next episode scenarios, plus new ones for
    Back during every step and for a reload in the middle).
@@ -97,8 +97,11 @@ Once the new path works on the emulator and in the sandbox: delete `CHAIN`, `kin
 - **Cannot test on a real TV here.** The emulator (Google TV image) covers the flows; the owner's TV is the last check before merge.
 - **Old apps.** Required to update. The server answers old apps' play calls with a message and the app link instead of failing silently.
 
-## Questions still open
+## Answers to the open questions
 
-1. Is the loader design now (artwork blurred, pulsing logo, three step lines) the one to keep, or is there a look you want instead?
-2. Should the Android player keep its current controls layout (bottom bar) or follow the web player's exactly?
-3. A broken log first: the Next Episode Log from a failed next episode on the TV, so the rebuild also fixes what is really failing.
+1. **Loader:** the current look stays (blurred artwork, pulsing logo, three step lines).
+2. **Android controls:** copy the web player's layout exactly. The captions menu is fixed on both (no wrapping chips), see `player-spec.md`.
+3. **Failure logs:** not a log to copy. A failure shows an error box with a **Report Error** button, which saves a report in a table on the server
+   (Server page, Error Reports). Built as part of the rebuild, see `player-spec.md`, Errors.
+
+The spec to review before building is `docs/player-spec.md`.
