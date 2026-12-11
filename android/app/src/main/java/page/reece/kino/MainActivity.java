@@ -53,6 +53,11 @@ public class MainActivity extends Activity {
     volatile long playerOpened;
     volatile boolean playerUp;
     String parkedUrl;
+    // The picture of the page taken as the player opens (low memory TVs only), shown while the page loads again after it was let go
+    private android.widget.ImageView snapView;
+    private android.graphics.Bitmap snap;
+    volatile boolean restoring;     // the page is loading again after the player closed: Back waits for it
+    private boolean pendingBack;
     volatile String pendingResult, lastCrash, javaCrash;
     boolean clearHistoryNext;
     long playerClosed;
@@ -106,6 +111,10 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         web.setBackgroundColor(Color.BLACK);
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        snapView = new android.widget.ImageView(this);
+        snapView.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        snapView.setVisibility(View.GONE);
+        root.addView(snapView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
         // Keeps the page out from under the status and navigation bars, newer android draws edge to edge by default
@@ -360,6 +369,9 @@ public class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
+        // The page is still loading again after the player: this Back is for the page and waits for it (it used to walk the WebView's history, back to the
+        // blank page, so the player needed a second Back)
+        if (restoring) { pendingBack = true; return; }
         if (fullView != null) {
             web.evaluateJavascript("document.fullscreenElement && document.exitFullscreen()", null);
             return;
@@ -422,6 +434,12 @@ public class MainActivity extends Activity {
         if (request == PLAYER_REQUEST) {
             playerClosed = System.currentTimeMillis();
             playerUp = false;
+            // The page was let go while the player was open: it loads again now. Until it is ready the screen shows it as it was and Back waits
+            if (parkedUrl != null) {
+                restoring = true;
+                if (snap != null) { snapView.setImageBitmap(snap); snapView.setVisibility(View.VISIBLE); }
+                web.postDelayed(this::pageReady, 12000);   // never longer than this, whatever the page does
+            }
             // Tells the page where the player got to, so it can refresh progress or start the next episode
             String r = data != null ? data.getStringExtra("result") : null;
             playerResult(r);
@@ -446,6 +464,28 @@ public class MainActivity extends Activity {
             return;
         }
         js("window.kinoNativeDone && window.kinoNativeDone(" + (r != null ? r : "null") + ")");
+    }
+
+    /** A picture of the page as it is now, for after the player (taken only where the page is let go, half size), then go on with what was asked */
+    void snapshotThen(Runnable go) {
+        snap = null;
+        if (Build.VERSION.SDK_INT < 26 || !lowMemory() || web.getWidth() <= 0 || web.getHeight() <= 0) { go.run(); return; }
+        try {
+            final android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(Math.max(1, root.getWidth() / 2), Math.max(1, root.getHeight() / 2), android.graphics.Bitmap.Config.ARGB_8888);
+            android.view.PixelCopy.request(getWindow(), b, result -> { snap = result == android.view.PixelCopy.SUCCESS ? b : null; go.run(); }, new android.os.Handler(android.os.Looper.getMainLooper()));
+        } catch (RuntimeException e) {
+            go.run();
+        }
+    }
+
+    /** The page is back and has drawn what it should (the page says so, or 12 seconds went by): the picture goes, and a Back that was pressed meanwhile happens now */
+    void pageReady() {
+        if (!restoring) return;
+        restoring = false;
+        snapView.setVisibility(View.GONE);
+        snapView.setImageBitmap(null);
+        snap = null;
+        if (pendingBack) { pendingBack = false; onBackPressed(); }
     }
 
     /** Something the player tells the page (5.3): the first picture is up. A page without kinoNativeEvent ignores it */

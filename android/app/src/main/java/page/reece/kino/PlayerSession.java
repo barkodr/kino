@@ -89,7 +89,7 @@ abstract class PlayerSession extends PlayerWatch {
             if (!started && !live && error == null && !ended) { r.put("cancelled", true).put("secs", (System.currentTimeMillis() - pressAt) / 1000.0); slog("close cancelled"); }
             setResult(RESULT_OK, new Intent().putExtra("result", r.toString()));
         } catch (Exception ignored) { }
-        finish();
+        closeNow();
     }
 
 
@@ -261,7 +261,7 @@ abstract class PlayerSession extends PlayerWatch {
             if (!chaining && !started) r.put("cancelled", true).put("secs", (System.currentTimeMillis() - pressAt) / 1000.0);
             setResult(RESULT_OK, new Intent().putExtra("result", r.toString()));
         } catch (Exception ignored) { }
-        finish();
+        closeNow();
     }
 
 

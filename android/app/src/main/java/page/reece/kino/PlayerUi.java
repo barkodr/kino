@@ -361,6 +361,14 @@ abstract class PlayerUi extends PlayerState {
     }
 
 
+    /** Closes the player now: nothing of the loader or the buffering ring is on screen as it goes, and no closing animation (the page behind is what shows next) */
+    void closeNow() {
+        if (loadLayer != null) { loadLayer.animate().cancel(); loadLayer.setVisibility(View.GONE); }
+        if (bufSpin != null) bufSpin.setVisibility(View.GONE);
+        finish();
+        overridePendingTransition(0, 0);
+    }
+
     void hideBars() {
         if (Build.VERSION.SDK_INT >= 30) {
             // The window's controls only exist once its decor view does: asked for before the screen was built (onCreate used to do that) Android 11 and

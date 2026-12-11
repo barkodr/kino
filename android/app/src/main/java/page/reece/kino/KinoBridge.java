@@ -79,14 +79,23 @@ final class KinoBridge {
                 if (a.playerUp && System.currentTimeMillis() - a.playerOpened < 2500) return;
                 a.playerOpened = System.currentTimeMillis();
                 a.playerUp = true;
-                Intent i = new Intent(a, PlayerActivity.class).putExtra(PlayerActivity.EXTRA, json);
+                final Intent i = new Intent(a, PlayerActivity.class).putExtra(PlayerActivity.EXTRA, json);
                 // When the player was opened, so a crash soon after can be put down to it
                 a.getSharedPreferences("kino", Context.MODE_PRIVATE).edit().putLong("playerAt", System.currentTimeMillis()).commit();
-                a.startActivityForResult(i, a.PLAYER_REQUEST);
-                // On low memory tvs the page behind the player is let go while the video plays, it's the biggest
-                // thing in memory and android kills it (or the player) when both are there. It comes back after
-                a.parkSoon();
+                // On low memory tvs a picture of the page is taken first: it is what shows when the player closes and the page loads again
+                a.snapshotThen(() -> {
+                    a.startActivityForResult(i, a.PLAYER_REQUEST);
+                    // On low memory tvs the page behind the player is let go while the video plays, it's the biggest
+                    // thing in memory and android kills it (or the player) when both are there. It comes back after
+                    a.parkSoon();
+                });
             });
+        }
+
+        // The page says it has loaded again after the player and drawn what it should (the picture of the page that covers it can go)
+        @JavascriptInterface
+        public void pageReady() {
+            a.runOnUiThread(a::pageReady);
         }
 
         // Whether the app's player is open right now (5.3). The page checks after handing a video over, a handover that never opened is not waited on

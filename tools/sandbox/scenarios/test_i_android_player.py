@@ -676,3 +676,122 @@ def test_a_failed_start_is_reported_by_itself(device_app, record):
         record["reports"] = [(x["stage"], x.get("kind"), x.get("auto")) for x in items]
         assert any(x["stage"] == "This didn't start" and x.get("kind") == "native" and x.get("auto") for x in items), items
         key("Back")
+
+
+# ---------------------------------------------------------------------- backing out of the player: one Back, the card, no loader of any kind after it
+
+def content_fraction(path):
+    """How much of the screen is lit: a black frame or the page's grey skeleton (what the page draws while it loads) is far below Home, which has its hero, rows
+    and cards. Measured on a small copy of the screenshot"""
+    from PIL import Image
+    im = Image.open(path).convert("L").resize((192, 108))
+    px = list(im.getdata())
+    return sum(1 for p in px if p > 45) / len(px)
+
+
+def watch_after_back(s, name, secs=5.0):
+    """Screenshots as fast as they come for secs seconds after a Back that was just pressed. Returns [(seconds, lit fraction)]"""
+    from android.cdp import screencap
+    out, t0 = [], time.time()
+    while time.time() - t0 < secs:
+        t = time.time() - t0
+        p = screencap(s.dir / f"back-{name}-{len(out):02d}.png")
+        out.append((round(t, 1), round(content_fraction(p), 2)))
+    return out
+
+
+def assert_backed_out(s, name, frames, record):
+    """The player is gone, every frame after Back shows the page (never black, never the skeleton), and the next Back belongs to the page: it is not lost,
+    it does not bring a loading screen back, and it does not need a second try to reach the page"""
+    from android.cdp import native_player_open
+    record[name] = frames
+    assert not native_player_open(), f"{name}: the player is still up after Back"
+    low = [f for f in frames if f[1] < 0.12]
+    assert not low, f"{name}: frames after Back that are black or a loading skeleton: {low} of {frames}"
+    key("Back")                      # the page's own Back: it opens the side menu on Home (or leaves the app from there)
+    after = watch_after_back(s, name + "-second", 3.0)
+    record[name + "-second"] = after
+    assert all(f[1] >= 0.1 for f in after), f"{name}: the Back after the player brought a black screen or a loader: {after}"
+
+
+@emu
+@pytest.mark.parametrize("when", ["right-after-first-frame", "after-five-seconds", "during-a-seek", "after-a-source-switch"])
+def test_one_back_leaves_the_player_with_no_loader_after_it(device_app, record, when):
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name=f"i-emulator-backout-{when}") as s:
+        open_card(s)
+        assert wait_playing(s), "never got to a moving picture"
+        if when == "after-five-seconds":
+            time.sleep(5)
+        elif when == "during-a-seek":
+            time.sleep(2)
+            key("Right")             # a jump forward with the bar hidden: the picture waits to load
+        elif when == "after-a-source-switch":
+            time.sleep(2)
+            key("Up")
+            time.sleep(1)
+            for _ in range(5):
+                key("Right")         # Forward 10, Subtitles, Audio, Speed, Sources
+            key("Enter")
+            time.sleep(1.2)
+            key("Down")              # another source than the one playing (the playing one is first)
+            key("Enter")
+            time.sleep(1.5)
+            assert wait_playing(s, 80), "the other source never played"
+            time.sleep(2)
+        else:
+            time.sleep(1)
+        key("Back")
+        assert_backed_out(s, when, watch_after_back(s, when, 5.0), record)
+
+
+@emu
+def test_one_back_after_the_next_episode_started_in_place(device_app, record):
+    """The prime suspect: state carried across the in-place restart. The next episode plays, then one Back leaves like any other"""
+    from android.cdp import native_player_open
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name="i-emulator-backout-next") as s:
+        from android.play_check import to_home
+        if not isinstance(s, PhoneScreen):
+            to_home(s)
+        import re
+        for _ in range(20):
+            card = s.js("() => { const c = document.querySelector('[data-cont]'); return c ? (c.getAttribute('href') || '') + '|' + (c.getAttribute('aria-label') || '') : '' }")
+            if card:
+                break
+            time.sleep(1)
+        m = re.search(r"/series/(tt\d+)\|.*S(\d+) E(\d+)", card)
+        assert m, card
+        c = device_app.client()
+        for st in c.get(f"/api/streams/series/{m.group(1)}:{m.group(2)}:{m.group(3)}").json()["streams"]:
+            c.post("/api/progress", json={"file_id": st["id"], "pos": 1375, "dur": 1500})
+        open_card(s)
+        deadline = time.time() + 200
+        while time.time() < deadline:
+            st = handoff_stages(device_app)
+            if "player_next" in st and "player_ready" in st[st.index("player_next"):]:
+                break
+            time.sleep(4)
+        assert "player_next" in handoff_stages(device_app), handoff_stages(device_app)
+        assert native_player_open()
+        assert wait_playing(s, 80), "the next episode never played"
+        time.sleep(3)
+        key("Back")
+        assert_backed_out(s, "after-next-episode", watch_after_back(s, "after-next-episode", 5.0), record)
+
+
+@emu
+def test_back_twice_quickly_ends_on_the_page_not_on_a_loader(device_app, record):
+    from android.cdp import native_player_open
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name="i-emulator-backout-twice") as s:
+        open_card(s)
+        assert wait_playing(s), "never got to a moving picture"
+        time.sleep(4)
+        key("Back")
+        key("Back")                  # at once, while the page is still coming back
+        frames = watch_after_back(s, "twice", 6.0)
+        record["twice"] = frames
+        assert not native_player_open()
+        low = [f for f in frames if f[1] < 0.1]
+        assert not low, f"black or a loader after two quick Backs: {low} of {frames}"

@@ -5798,10 +5798,14 @@
     // After the page comes back (a low memory tv lets it go while the player is open) it picks up the player's result,
     // and tells the server if the page crashed last time so heavy pages can be found. The player is on its own, it never needs the page again
     setTimeout(() => {
+      let had = false;
       try {
         const r = window.KinoAndroid.takeResult && window.KinoAndroid.takeResult();
-        if (r) { RELOADED = true; window.kinoNativeDone(JSON.parse(r)); }
+        if (r) { had = true; RELOADED = true; window.kinoNativeDone(JSON.parse(r)); }
       } catch (_) {}
+      // The page is back after the player (a low memory TV let it go): once it has drawn what it should (the page redraws after 0.3 s and puts the remote back
+      // on the card after about a second), the app takes away the picture of the page that covered the screen meanwhile, and lets a Back pressed in between happen
+      setTimeout(() => { try { window.KinoAndroid.pageReady && window.KinoAndroid.pageReady(); } catch (_) {} }, had ? 1800 : 0);
       try {
         // The app itself crashed last time (not just the page): tell the server what it was, it shows under Server, App Problems
         const jc = window.KinoAndroid.javaCrash && window.KinoAndroid.javaCrash();
