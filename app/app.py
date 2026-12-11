@@ -1973,7 +1973,6 @@ async def session_reaper():
         sem_unload()
 
 
-
 # ---------------------------------------------------------------- app
 
 STATIC_VERSION = {"v": "1"}
@@ -2290,10 +2289,6 @@ async def history_remove(file_id: str = "", p=Depends(current_profile)):
     return {"ok": True}
 
 # ---- profiles and admin sign in
-
-def pub_profile(p):
-    return {"id": p["id"], "name": p["name"], "icon": p["icon"]}
-
 
 @app.get("/api/features")
 async def features(p=Depends(current_profile)):
@@ -2705,11 +2700,6 @@ POPULAR_LOGOS = ["netflix", "spotify", "apple", "google", "youtube", "playstatio
                  "firefox", "airbnb", "uber", "dropbox", "bbciplayer", "hbo", "paramountplus", "crunchyroll", "plex", "kodi"]
 
 
-def light_hex(hx):
-    r, g, b = (int(hx[i:i + 2], 16) for i in (0, 2, 4))
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 165
-
-
 @app.get("/api/avatars/search")
 async def avatar_search(src: str, q: str = ""):
     q = re.sub(r"\s+", " ", q).strip()[:60]
@@ -3097,13 +3087,6 @@ def rec_score(s, weights, now):
     return gw + 0.4 * imdb_score(s) + fresh
 
 
-def next_unwatched(t, wm):
-    for f in t["files"]:
-        if not wm.get(f, {}).get("watched"):
-            return f
-    return None
-
-
 def stream_se(st):
     # Season and episode out of an addon episode id (tt123:2:5), None for a film or an id that doesnt have them
     parts = str(st["video_id"]).split(":")
@@ -3362,7 +3345,6 @@ async def library(p=Depends(current_profile)):
     summ.sort(key=lambda x: x["added"], reverse=True)
     return {"titles": summ, "scanned_at": LIB["scanned_at"], "scanning": LIB["scanning"],
             "error": LIB["error"], "files": len(LIB["files"]), "mounted": box_mounted()}
-
 
 
 # ---- interests: things a profile tells Kino it likes (a genre, an actor or director, any word), plus ones Kino picks
@@ -3641,7 +3623,7 @@ async def interests_run(p, force=False, budget=20.0):
         INTEREST_BUSY.discard(pid)
 
 
-def interests_stale(pr, has_history=None):
+def interests_stale(pr):
     st = interest_state(pr)
     if not st.get("at"):
         return True
@@ -7285,7 +7267,6 @@ async def img(u: str, trim: int = 0, w: int = 0):
     return Response(data, media_type=ctype, headers={"Cache-Control": "private, max-age=604800"})
 
 
-
 # ---------------------------------------------------------------- stremio addons
 # Kino talks the stremio addon protocol (github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md)
 # and uses addons for catalogs, metadata, subtitles and watch activity events. Stream resources are never used
@@ -8627,7 +8608,6 @@ async def player_event(request: Request, p=Depends(current_profile)):
     return {"ok": True, "sent": bool(kind)}
 
 
-
 # ---------------------------------------------------------------- public domain streams
 # Streams from addons only ever play when the video itself is on one of these hosts, everything else gets dropped.
 # This is on purpose a fixed list in the code and not a setting, Kino isnt a player for any stream an addon hands out
@@ -9045,11 +9025,6 @@ def source_language(text, probe_audio=None, title=""):
     if other:
         return "other"
     return "de" if de else "fr" if fr else ""
-
-
-def source_not_english(text, probe_audio=None, title=""):
-    """A language that English Sources Only hides: not English, German or French"""
-    return source_language(text, probe_audio, title) == "other"
 
 
 def audio_hint_label(text):
@@ -10244,7 +10219,6 @@ async def stream_save_status(sid: str, admin=Depends(require_admin)):
     return SAVES.get(sid) or {"state": "none"}
 
 
-
 # ---------------------------------------------------------------- downloaded media (admin)
 # Everything on the storage box, with where it came from, and delete. What gets deleted is remembered (deleted_media) and written to
 # deleted.json for the sync, so it doesnt just fetch the same film again. Playing it again from any source lets it download again
@@ -10718,7 +10692,6 @@ async def storage_review(admin=Depends(require_admin)):
     return {"storage": st, "watched_by_everyone": everyone[:30], "never_watched": idle[:30]}
 
 
-
 # ---------------------------------------------------------------- gate for devices
 # nginx asks /api/gate on every request from an address thats not on the ip list (satisfy any + auth_request),
 # a device the admin approved gets through, everything else lands on /gate where it can ask for access
@@ -11021,8 +10994,6 @@ async def install_page(request: Request):
                     headers={"Cache-Control": "no-store"})
 
 
-
-
 @app.get("/gate")
 async def gate_page():
     return Response(GATE_HTML.replace("__V__", STATIC_VERSION["v"]).replace("__WORDMARK__", GATE_WORDMARK), media_type="text/html", headers={"Cache-Control": "no-store"})
@@ -11194,92 +11165,16 @@ async def search_start(p=Depends(current_profile)):
     return {"recent": recent, "explore": (await keep_banners(explore[:60]))[:18]}
 
 
-
-# ---------------------------------------------------------------- torbox first
-# If something isnt on the storage box yet but its already in your torbox account, Kino plays it from there
-# before it looks at public domain copies. Only files from your own account, found through the torbox api
+# ---------------------------------------------------------------- torbox
+# TorBox's api (the key is the sync's), and how a TorBox copy is opened and looked at. What a TorBox account holds reaches the Storage Box through the sync and
+# plays from there, an addon source on TorBox plays through its own address, so nothing is listed from the account directly any more
 TORBOX_KEY = env("TORBOX_API_KEY", "")
 TORBOX_API = env("TORBOX_API", "https://api.torbox.app/v1/api")
 if urlparse(TORBOX_API).scheme != "https" and (urlparse(TORBOX_API).hostname or "") not in ("127.0.0.1", "localhost", "::1"):
     log.warning("TORBOX_API isnt https, using the normal address instead so the key is never sent in the clear")
     TORBOX_API = "https://api.torbox.app/v1/api"
 TB_KINDS = [("torrents", "torrent_id"), ("webdl", "web_id"), ("usenet", "usenet_id")]
-TB_CACHE = {"at": 0, "files": [], "lock": None}
 TB_LINKS = {}   # (kind, item, file) -> (time, url)
-
-
-def tb_guess(name):
-    from guessit import guessit
-    try:
-        g = dict(guessit(name))
-    except Exception:
-        g = {}
-    return g
-
-
-async def tb_files():
-    """Every finished video in the torbox account, parsed once and kept for 5 minutes"""
-    if not TORBOX_KEY:
-        return []
-    if TB_CACHE["lock"] is None:
-        TB_CACHE["lock"] = asyncio.Lock()
-    async with TB_CACHE["lock"]:
-        if time.time() - TB_CACHE["at"] < 300:
-            return TB_CACHE["files"]
-        out = []
-        async with httpx.AsyncClient(timeout=30, headers={"Authorization": f"Bearer {TORBOX_KEY}"}) as c:
-            for kind, _ in TB_KINDS:
-                try:
-                    r = await c.get(f"{TORBOX_API}/{kind}/mylist", params={"limit": 1000, "bypass_cache": "true"})
-                    if r.status_code != 200:
-                        continue
-                    items = r.json().get("data") or []
-                except Exception as e:
-                    log.info("torbox %s list failed: %s", kind, e)
-                    continue
-                for it in items:
-                    if not (it.get("download_finished") or it.get("download_present")):
-                        continue
-                    for f in it.get("files") or []:
-                        name = str(f.get("short_name") or f.get("name") or "")
-                        if Path(name).suffix.lower() not in VIDEO_EXT or ("sample" in name.lower() and (f.get("size") or 0) < 400 * 1024**2):
-                            continue
-                        g = await asyncio.to_thread(tb_guess, f"{it.get('name', '')}/{Path(str(f.get('name') or name)).name}")
-                        out.append({"kind": kind, "item": it.get("id"), "file": f.get("id"), "name": Path(name).name,
-                                    "size": f.get("size") or 0, "title": norm(g.get("title") or ""), "year": g.get("year"),
-                                    "season": first(g.get("season")), "episode": first(g.get("episode")),
-                                    "audio": audio_rank(f"{it.get('name', '')} {name}"), "res": g.get("screen_size") or ""})
-        TB_CACHE.update(at=time.time(), files=out)
-        return out
-
-
-async def tb_matches(kind, vid, meta):
-    if not TORBOX_KEY or not meta:
-        return []
-    want = norm(meta.get("name") or "")
-    try:
-        year = int(str(meta.get("releaseInfo") or "")[:4])
-    except ValueError:
-        year = None
-    se = None
-    if kind == "series":
-        _, cur, _ = await ep_context(kind, vid)
-        if not cur:
-            return []
-        se = (cur["season"], cur["episode"])
-    hits = []
-    for f in await tb_files():
-        if not want or f["title"] != want:
-            continue
-        if kind == "movie":
-            if f["episode"] is not None or (year and f["year"] and abs(int(f["year"]) - year) > 1):
-                continue
-        elif (f["season"], f["episode"]) != se:
-            continue
-        hits.append(f)
-    # Several copies in the account: the better picture first, and at the same resolution the one with surround sound
-    hits.sort(key=lambda f: (-int(re.sub(r"\D", "", str(f.get("res") or "")) or 0), -(f.get("audio") or 0), f.get("size") or 0))
-    return hits
 
 
 async def tb_link(kind, item, file):
@@ -14101,10 +13996,6 @@ def live_preview(m):
             "logo": https_url(m.get("logo")), "shape": m.get("posterShape") or "landscape", "genres": unesc(m.get("genres") or [])[:4],
             "description": unesc(m.get("description")), "releaseInfo": None, "rating": None, "imdb": i, "count": 0, "added": 0,
             "watched": False, "watched_count": 0, "my_rating": 0, "last_activity": 0, "matched": True}
-
-
-def live_kids_ok(grp):
-    return grp == "Kids"
 
 
 def now_next(tvgs):

@@ -57,10 +57,6 @@ systemctl start kino
 
 It checks the backup isn't damaged first, and keeps the current database next to it as `kino-before-restore-*.db` in `/var/lib/kino`, so a restore can be undone. `app.py backup` makes one by hand.
 
-## TorBox first
-
-When a film or episode isn't on the Storage Box yet but it's already finished in your TorBox account, Kino plays it from TorBox before trying any public domain copy. It matches by title and year (or show, season and episode), goes through the same player as the library (so mkv, other audio tracks and addon subtitles all work), and saves progress like everything else. The TorBox key is read from the sync's `/root/torbox-sync/.env`, so nothing new needs setting up. Only files from your own account are used, through the TorBox api.
-
 ## Surround sound
 
 Kino spots which sources carry surround (any layout with 3 or more channels: 3.0, 4.0 or quad, 4.1, 5.0, 5.1, 6.1, 7.1, Dolby Atmos) and keeps it on a device that asks for it. Stereo is still the default, so phones, offline copies and casts are unchanged.

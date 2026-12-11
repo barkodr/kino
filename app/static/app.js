@@ -3011,7 +3011,6 @@
   // German and French sources (alt) are only used when they were picked: the automatic moves (the next source, the best one) never go to them. When one
   // was picked the list is the sources in its own language, so a failure moves on to another German or French one
   const LANG_NAME = { en: "English", de: "German", fr: "French" };
-  const sourcesFrom = (streams, chosen) => liveSources(chosen && chosen.alt ? streams.filter((x) => x.lang === chosen.lang) : streams);
   const liveSources = (list0) => { const list = list0.filter((x) => !x.alt).length ? list0.filter((x) => !x.alt || list0.every((y) => y.alt)) : list0; const ok = list.filter((x) => x.health !== "dead" && !(x.suspect && x.suspect.length) && !x.slow); return ok.length ? ok : list.filter((x) => x.health !== "dead").length ? list.filter((x) => x.health !== "dead") : list; };
   const moreSources = (fid) => !!(SOURCES && SOURCES.list.some((x) => x.id !== fid && !SOURCES.tried.has(x.id)));
   // A source broke (or would not get ready): the server marks it, remembers the ones tried, waits when a host is busy and gets the next source ready from
@@ -5439,13 +5438,6 @@
     LOAD.phase = n;
     loadStep(text);
   }
-  // What the loading screen shows, for the app's player to carry on with the same lines (and the same seconds) when it takes over
-  function loadSnapshot() {
-    if (!LOAD.on) return null;
-    const now = performance.now();
-    return { elapsed: Math.round(now - LOAD.t0), phase: LOAD.phase,
-      lines: LOAD.lines.slice(-4).map((l) => ({ text: l.text, note: l.note || "", secs: Math.round(((l.done || now) - l.t) / 100) / 10, done: !!l.done })) };
-  }
 
   // Start watchdog. The loading screen must never sit there with nothing driving it (a Fire TV sat on "S3, E5" for good, then after Back on
   // "Getting the file ready" for good). Every start (Play, a card, the next episode, the next source) arms it. While something is still moving
@@ -5476,8 +5468,6 @@
     if (now - START.at > START_BUDGET_MS) { startGiveUp("over the start budget", LOAD.lines.length ? LOAD.lines[LOAD.lines.length - 1].text : ""); return; }
     if (now - Math.max(START.step, LOAD.lastStep || 0) > STUCK_MS) startStuck("nothing happened for 30 seconds");
   }
-  // How much of the start budget is left, the app's player gets that (at least 30 seconds) for its part
-  const startLeft = () => Math.max(30000, Math.round(START_BUDGET_MS - (performance.now() - (START.at || performance.now()))));
   function startStuck(why) {
     const step = LOAD.lines.length ? LOAD.lines[LOAD.lines.length - 1].text : "";
     hlog("start_stuck", { why, fid: START.fid, tries: START.tries, step, secs: Math.round((performance.now() - START.at) / 1000) });
@@ -5694,8 +5684,6 @@
     setTimeout(() => (NATIVE_BUSY = 0), 2500);
     return true;
   }
-  // English to en and so on, exoplayer matches tracks by these codes
-  const langCode = (l) => { if (!l) return ""; const c = LANG_CODES[l] || LANG_CODES[String(l).split(" ")[0]]; return c ? c[0] : String(l).length <= 3 ? String(l).toLowerCase() : ""; };
   // Where the remote was when the app's player opened, kept in case the page was reloaded meanwhile (a low memory TV lets it go)
   function nativeFocusBack(kept) {
     const k = START.focus || (kept && kept.focus ? { el: document.createElement("i"), ...kept.focus } : null);
@@ -5760,20 +5748,6 @@
   };
   // The next episode's sources (and the file's details, which probes it) are looked up a while after an episode starts, so pressing Next only has
   // to open what is already known. Before, all of it started after the press and a slow addon or a cold Storage Box file meant a long wait
-  let WARMED = "";
-  function warmNext(fid, n) {
-    if (!n || OFFLINE || WARMED === fid) return;
-    WARMED = fid;
-    setTimeout(async () => {
-      try {
-        if (n.video_id) {
-          const r = await api(`/api/streams/series/${encodeURIComponent(n.video_id)}`);
-          hlog("warm_next", { ep: n.video_id, n: r.streams.length });
-          if (r.streams.length) await api(`/api/file/${r.streams[0].id}`);
-        } else if (n.id) { await api(`/api/file/${n.id}`); hlog("warm_next", { ep: n.id }); }
-      } catch (e) { hlog("warm_next", { ep: n.video_id || n.id, fail: e.message }); }
-    }, 25000);
-  }
   // What happened moving from one episode to the next, into the playback log (Server, Playback) so a next episode that didnt start can be traced
   // The last 40 steps this page took, kept for the Report Error button (a report holds them)
   const EVLOG = [];
