@@ -39,6 +39,7 @@
     lock: "M7 10V7a5 5 0 0110 0v3h1a1 1 0 011 1v9a1 1 0 01-1 1H6a1 1 0 01-1-1v-9a1 1 0 011-1zm2 0h6V7a3 3 0 00-6 0z",
     more: "M6 10.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zm6 0a1.5 1.5 0 110 3 1.5 1.5 0 010-3zm6 0a1.5 1.5 0 110 3 1.5 1.5 0 010-3z",
     flag: "M5 3h2v18H5zm3 1h10l-2 4 2 4H8z",
+    sources: "M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z",
     mic: "M12 14a3 3 0 003-3V5a3 3 0 00-6 0v6a3 3 0 003 3zm5-3a5 5 0 01-10 0H5a7 7 0 006 6.9V21h2v-3.1A7 7 0 0019 11z",
     globe: "M12 2a10 10 0 100 20 10 10 0 000-20zm6.9 6h-3a15.7 15.7 0 00-1.4-3.6A8 8 0 0118.9 8zM12 4a14 14 0 011.9 4h-3.8A14 14 0 0112 4zM4.3 14a8.2 8.2 0 010-4h3.4a16.5 16.5 0 000 4zm.8 2h3a15.7 15.7 0 001.4 3.6A8 8 0 015.1 16zm3-8h-3a8 8 0 014.3-3.6A15.7 15.7 0 008.1 8zM12 20a14 14 0 01-1.9-4h3.8A14 14 0 0112 20zm2.3-6H9.7a14.7 14.7 0 010-4h4.6a14.7 14.7 0 010 4zm.3 5.6a15.7 15.7 0 001.4-3.6h3a8 8 0 01-4.4 3.6zm1.7-5.6a16.5 16.5 0 000-4h3.4a8.2 8.2 0 010 4z",
     eye: "M12 5C6.5 5 2.7 8.6 1 12c1.7 3.4 5.5 7 11 7s9.3-3.6 11-7c-1.7-3.4-5.5-7-11-7zm0 11.5a4.5 4.5 0 110-9 4.5 4.5 0 010 9zm0-7a2.5 2.5 0 100 5 2.5 2.5 0 000-5z",
@@ -2969,6 +2970,8 @@
   // The one way a start happens for anything online: a title and id (the episode, the film) or a source by name. The server does the whole start
   // (POST /api/play2) and this only shows what it says on the loading screen, then opens the player with what comes back
   async function play2Start(spec, step, opts, again) {
+    // In the app the app's own player does the whole start by itself (see nativeLaunch): no loading screen here, the player opens at once
+    if (!opts.web && useNative()) return nativeLaunch(spec, { ...opts, from: spec.from || 0 });
     // Pressed on a page: the loading screen goes up straight away while the server works
     const fresh = !opts.chain && !opts.inPlace;
     const tok = fresh ? splashUp(opts.art, opts.name, step.text, step.phase) : opts.tok;
@@ -5427,15 +5430,9 @@
     LOAD.lastStep = performance.now();
     LOAD.lines.push({ text, t: performance.now(), done: 0 });
     drawLoad();
-    mirrorNext();
   }
   // A note says something is still happening, so it counts as progress for the start watchdog
-  function loadNote(text) { if (LOAD.on && LOAD.lines.length) { LOAD.lines[LOAD.lines.length - 1].note = text; LOAD.lastStep = performance.now(); drawLoad(); mirrorNext(); } }
-  // The app's player sits on its own loading screen while the page gets the next episode ready behind it: it shows these same lines (app 5.3)
-  function mirrorNext() {
-    if (!ANDROID || !CHAIN || !CHAIN.inPlace || typeof window.KinoAndroid.nextLines !== "function") return;
-    try { window.KinoAndroid.nextLines(JSON.stringify(loadSnapshot())); } catch (_) {}
-  }
+  function loadNote(text) { if (LOAD.on && LOAD.lines.length) { LOAD.lines[LOAD.lines.length - 1].note = text; LOAD.lastStep = performance.now(); drawLoad(); } }
   // The next of the three steps. Asking for a step that is already done (or behind) changes nothing, the words never go back
   function loadPhase(n, text) {
     if (!LOAD.on || n <= LOAD.phase) return;
@@ -5509,10 +5506,9 @@
     hlog("start_gave_up", { why, step, fid: START.fid });
     PLAY_N++;
     prepCancel();
-    CHAIN = null; NATIVE_BUSY = 0;
-    try { sessionStorage.removeItem("kino-next"); sessionStorage.removeItem("kino-native"); } catch (_) {}
-    // The app's player still sat on its loading screen waiting for this: it closes too, the page says why
-    try { if (ANDROID && typeof window.KinoAndroid.nextWaiting === "function" && window.KinoAndroid.nextWaiting()) window.KinoAndroid.nextFailed(); } catch (_) {}
+    if (SOURCES && SOURCES.timer) { clearTimeout(SOURCES.timer); SOURCES.timer = null; }
+    NATIVE_BUSY = 0;
+    try { sessionStorage.removeItem("kino-native"); } catch (_) {}
     if (pl.el.hidden) { pl.el.hidden = false; document.body.style.overflow = "hidden"; }
     const nf = START.fid, nfrom = START.from, nxt = nf && moreSources(nf);
     errorBox(text || "The source took too long to answer.", {
@@ -5669,109 +5665,33 @@
   let NATIVE = null;
 
   let NATIVE_BUSY = 0;
-  async function nativePlay(fid, opts) {
-    // A second press while the first is still getting ready is ignored, it used to open two players
-    if (Date.now() - NATIVE_BUSY < 6000) return;
+  // The app's player does the whole start by itself (PlayerActivity asks the server's /api/play2 and shows its steps on the one loading screen), so this
+  // only says what to play and what the loading screen shows, and the player opens at once. The page draws no loading screen of its own on Android and
+  // is not needed again until the player closes (a low memory TV can let it go meanwhile). An app from before the player did this has to update first
+  const NATIVE_MIN_CODE = 51;
+  const appCode = () => { try { return window.KinoAndroid.versionCode ? window.KinoAndroid.versionCode() : 0; } catch (_) { return 0; } };
+  async function nativePlay(fid, opts) { return nativeLaunch(opts.play2 || { file: fid }, opts); }
+  function nativeLaunch(spec, opts) {
+    if (appCode() < NATIVE_MIN_CODE) { hlog("app_too_old", { code: appCode() }); checkAppUpdate(true); return false; }
+    // A second press while the player is opening is ignored, it used to open two players
+    if (Date.now() - NATIVE_BUSY < 2500) return null;
     NATIVE_BUSY = Date.now();
-    // Straight to the loading screen (the same one the app's player opens with) while the file is looked up. It used to be a "Starting..." toast
-    // over the page. It stays up behind the app's player till that closes, so the page isnt what shows between one episode and the next
-    const tt = opts.title;
-    const tok = splashUp(tt ? { background: tt.background, logo: tt.logo } : opts.art, tt ? tt.name : opts.name || "", "Getting the file ready", 2);
-    if (opts.note) loadNote(opts.note);
-    startWatch(() => nativePlay(fid, { ...opts, inPlace: false }), !START.t, fid, opts.from);
-    let info;
-    try { info = opts.info || await api(`/api/file/${fid}`); } catch (e) {
-      NATIVE_BUSY = 0;
-      if (tok !== PLAY_N) return;
-      hlog("file_fail", { fid, why: e.message });
-      // A source that wont even open: the next one, like the web player does (it used to stop here with a toast)
-      if (moreSources(fid) && nextSource(fid, opts.from, e.message)) return;
-      splashOff(); toast(e.message, 5000); return false;
-    }
-    if (tok !== PLAY_N) { NATIVE_BUSY = 0; return; }
-    loadArt(info.art, (tt && tt.name) || info.show || info.name);
-    // An addon's source gets its link before the app's player opens, the wait (TorBox can take a minute) stays on this loading screen
-    if (info.stream && info.src) {
-      const p = await prepareSource(fid, tok);
-      if (p === false || tok !== PLAY_N) { NATIVE_BUSY = 0; return; }
-      if (p) { prepFailed(fid, opts.from, p); return false; }
-      NATIVE_BUSY = Date.now();
-    }
-    const prefs = info.prefs || {};
+    PLAY_N++;
+    stopPreviews(); closeTrailer(); clearInterval(HERO_T);
     const t = opts.title;
-    const f = t && t.files && t.files.find((x) => x.id === fid);
-    const audioN = pickAudio(info, prefs.audio_lang);
-    // Subtitle files next to the video and from addons get handed over, the ones inside the file exoplayer finds itself
-    const subs = info.subs.filter((x) => x.kind === "file").map((x) => ({ url: `/api/subs/${fid}/${x.id}`, label: x.label, lang: langCode(x.lang || x.label) }));
-    try {
-      const extra = await Promise.race([api(`/api/addon-subs/${fid}`), new Promise((r) => setTimeout(() => r({ subs: [] }), 2500))]);
-      (extra.subs || []).slice(0, 12).forEach((x) => subs.push({ url: `/api/subs/${fid}/${x.id}`, label: x.label + (x.source ? ` (${x.source})` : ""), lang: langCode(x.lang) }));
-    } catch (_) {}
-    // Closed (Back on the loading screen) while that was going on
-    if (tok !== PLAY_N) { NATIVE_BUSY = 0; return; }
-    const url = !info.stream ? `/api/stream/${fid}/direct` : info.src || `/api/rstream/${fid}`;
-    const sub = info.stream ? [info.season != null ? epLabel(info.season, info.episode) : "", nice(info.ep_name || "")].filter(Boolean).join("  ")
-      : t && t.kind === "series" && f ? `${epLabel(f.season, f.episode)}${f.ep_name ? "  " + nice(f.ep_name) : ""}` : "";
-    NATIVE = { fid, info, opts };
+    const art = t ? { background: t.background || null, logo: t.logo || null } : (opts.art || {});
+    const name = (t && t.name) || opts.name || "";
+    NATIVE = { fid: spec.file || null, spec, opts, started: false };
     pl.title = t || null;
-    const n = info.next;
-    warmNext(fid, n);
-    // The page can be let go while the player is open (a TV low on memory), what is needed to move on to the next episode afterwards is kept
-    // The pictures the loading screen is showing right now come first, so the app's player opens on the very same screen
-    const shown = LOAD.on ? LOAD.art || {} : {};
-    const art = { background: shown.background || (t && t.background) || (info.art && info.art.background) || null, logo: shown.logo || (t && t.logo) || (info.art && info.art.logo) || null };
-    // The sources list too: a low memory TV lets the page go while the player is open, and when that source fails the reloaded page needs the list
-    // to carry on to the next one (it had none, said there was nothing else to try and left you on the title page)
-    try { sessionStorage.setItem("kino-src", SOURCES && SOURCES.list.some((x) => x.id === fid) ? JSON.stringify({ list: SOURCES.list, tried: [...SOURCES.tried], skips: SOURCES.skips || 0, at: Date.now() }) : ""); } catch (_) {}
-    // The app's player stopped waiting for this one (it timed out): it opens as a new player instead, an in place one would be ignored
-    let inPlace = !!opts.inPlace && !(CHAIN && CHAIN.dropped);
-    // The app's player was waiting for this in place but isnt any more: Back was pressed on it (the app drops an in place start for two minutes
-    // after that, so this used to leave "Getting the file ready" up for good) or it gave up waiting. Back means nobody wants it, so it stops here
-    let waitingNow = null;
-    try { if (typeof window.KinoAndroid.nextWaiting === "function") waitingNow = !!window.KinoAndroid.nextWaiting(); } catch (_) {}
-    if (inPlace && waitingNow === false) {
-      hlog("native_not_waiting", { fid, dropped: !!(CHAIN && CHAIN.dropped) });
-      NATIVE_BUSY = 0; NATIVE = null; stopWatch(); CHAIN = null;
-      try { sessionStorage.removeItem("kino-next"); sessionStorage.removeItem("kino-native"); } catch (_) {}
-      splashOff();
-      return null;
-    }
-    if (SOURCES) SOURCES.inPlace = false;
-    hlog("native_open", { fid, inPlace });
-    try { sessionStorage.removeItem("kino-next"); } catch (_) {}
+    // Where the remote was, so Back puts it on the same card (kept in case the page is let go while the player is open). startWatch used to remember
+    // it, the page no longer runs a start of its own here
+    const k0 = focusKey(document.activeElement);
+    if (k0) START.focus = k0;
     const fk = START.focus;
-    try { sessionStorage.setItem("kino-native", JSON.stringify({ fid, next: n || null, autoplay: prefs.autoplay !== false, titleId: info.title_id || (t && t.id) || null, at: Date.now(), art, name: (t && t.name) || info.show || info.name,
-      focus: fk ? { tag: fk.tag, text: (fk.text || "").slice(0, 80), sel: fk.sel || null, sec: fk.sec || null, idx: fk.idx ?? -1 } : null })); } catch (_) {}
-    setTimeout(() => (NATIVE_BUSY = 0), 3000);
-    // Handed over: the app's player has its own watch on the start from here, with what is left of the budget. It opens with this loading screen's
-    // lines (an app from before 5.3 ignores them and shows its own)
-    loadPhase(3, "Starting");
-    const loader = loadSnapshot(), budget = startLeft();
-    stopWatch();
-    // A handover that never opened the app's player (app 5.3 can say if its player is open): not waited on for ever, the message comes up
-    if (!inPlace) setTimeout(() => {
-      try {
-        if (NATIVE && NATIVE.fid === fid && !NATIVE.started && typeof window.KinoAndroid.playerOpen === "function" && !window.KinoAndroid.playerOpen() && tok === PLAY_N) {
-          hlog("native_not_open", { fid });
-          NATIVE = null; NATIVE_BUSY = 0;
-          startGiveUp("player never opened", "Starting", "The player didn't open");
-        }
-      } catch (_) {}
-    }, 5000);
-    window.KinoAndroid.playNative(JSON.stringify({
-      loader, startBudget: budget,
-      isStream: !!info.stream, torbox: !!(info.stream && !info.src), moreSources: moreSources(fid), canConvert: !!info.convert,
-      art, video: info.video || {}, credits: info.credits || 0, autoplay: prefs.autoplay !== false, loadStats: prefs.load_stats !== false,
-      subSize: prefs.sub_size || "m", titleId: info.title_id || (t && t.id) || null,
-      next: n ? { id: n.id || null, video_id: n.video_id || null, name: n.name ? nice(n.name) : null, season: n.season ?? null, episode: n.episode ?? null, thumbnail: n.thumbnail || null } : null,
-      base: location.origin, ua: navigator.userAgent, fid, url, title: (t && t.name) || info.show || info.name, sub, inPlace,
-      start: opts.from != null ? opts.from : info.resume || 0, duration: info.duration || 0,
-      audioN, audioChosen: audioN !== info.default_audio, audioLang: langCode(prefs.audio_lang), subLang: langCode(prefs.sub_lang), subs,
-      checkFake: !!(info.stream && (info.kind === "movie" || info.kind === "series")), expect: info.expect || 0, autoNextSource: !!prefs.auto_next_source,
-      intro: info.intro, autoSkip: !!prefs.skip_intro, stillMins: Number(prefs.still_watching) || 0, dovi: !!(info.video && info.video.dovi),
-      forceHls: !!(info.video && info.video.codec && (!["h264", "hevc", "av1", "vp9", "mpeg4", "mpeg2video", "vp8"].includes(info.video.codec)
-        || (info.video.codec === "h264" && (info.video.bits > 8 || /\b10\b/.test(info.video.profile || ""))) || (info.video.dovi && info.video.dv_profile === 5))),
-    }));
+    try { sessionStorage.setItem("kino-native", JSON.stringify({ at: Date.now(), titleId: (t && t.id) || null, focus: fk ? { tag: fk.tag, text: (fk.text || "").slice(0, 80), sel: fk.sel || null, sec: fk.sec || null, idx: fk.idx ?? -1 } : null })); } catch (_) {}
+    hlog("native_launch", { spec: spec.file || spec.id, from: opts.from || 0 });
+    window.KinoAndroid.playNative(JSON.stringify({ play2: spec, from: opts.from != null ? opts.from : 0, title: name, art, ua: navigator.userAgent }));
+    setTimeout(() => (NATIVE_BUSY = 0), 2500);
     return true;
   }
   // English to en and so on, exoplayer matches tracks by these codes
@@ -5795,31 +5715,10 @@
   window.kinoNativeDone = (r) => {
     const cur = NATIVE; NATIVE = null; NATIVE_BUSY = 0;
     // Everything the player says as it closes goes in the log first, so what happened next can be read in order
-    hlog("native_done", r ? { fid: r.fid, ended: !!r.ended, goNext: !!r.goNext, chain: !!r.chain, chainEnd: !!r.chainEnd, why: r.why || "", pos: Math.round(r.pos || 0), dur: Math.round(r.dur || 0), err: r.error || "", cancelled: !!r.cancelled, hadNative: !!cur, hasNext: !!(cur ? cur.info.next : r.next) } : { empty: true });
+    hlog("native_done", r ? { fid: r.fid, ended: !!r.ended, why: r.why || "", pos: Math.round(r.pos || 0), dur: Math.round(r.dur || 0), err: r.error || "", cancelled: !!r.cancelled, hadNative: !!cur } : { empty: true });
     if (!r) { splashOff(); return; }
     let keptStart = null;
     try { keptStart = JSON.parse(sessionStorage.getItem("kino-native") || "null"); } catch (_) {}
-    // The page was let go while the player was open and has loaded again: the sources list comes back from before, so a failed source carries on
-    if (!SOURCES && r.fid) {
-      try {
-        const k = JSON.parse(sessionStorage.getItem("kino-src") || "null");
-        if (k && Date.now() - k.at < 6 * 3600000 && k.list.some((x) => x.id === r.fid)) {
-          SOURCES = { list: k.list, tried: new Set(k.tried), skips: k.skips, busyHosts: new Set(), busy: false };
-          hlog("sources_back", { n: k.list.length });
-        }
-      } catch (_) {}
-    }
-    // The app's player was waiting for the next episode and stopped. Back on its loading screen: that one isnt wanted, the page catches up. It gave
-    // up waiting (the next one took too long): the loading screen here stays up and the next episode opens as a new player once its ready, it used
-    // to drop you on the title page and the next episode then went nowhere
-    if (r.chainEnd) {
-      const back = r.why ? r.why === "back" : !(CHAIN && Date.now() - CHAIN.at > 40000);
-      hlog("chain_end", { why: r.why || (back ? "back?" : "timeout?"), busy: !!(CHAIN && CHAIN.busy) });
-      if (!back && CHAIN && CHAIN.busy) { CHAIN.dropped = true; return; }
-      if (back) PLAY_N++;
-      CHAIN = null;
-      splashOff(); try { sessionStorage.removeItem("kino-native"); sessionStorage.removeItem("kino-next"); } catch (_) {} if (ME.profile) setTimeout(softRoute, 300); return;
-    }
     // Live tv just closes, unless they asked for the web player from its error box. The remote goes back to the channel that was
     // on (the player says which, up and down in it change channel), also when the page was reloaded while it was open
     // The Kino player gave up on a channel: the page's own player (hls.js, what a computer uses) takes it over, so it plays instead of an error
@@ -5831,48 +5730,26 @@
     if (r.live && !(cur && cur.live && cur.live.rec)) setTimeout(() => liveBackFocus(r.fid), 150);
     if (cur && cur.live) { if (cur.live.rec && location.hash.startsWith("#/live/rec")) setTimeout(softRoute, 300); return; }
     if (r.live) return;
-    // Back on the app player's loading screen (app 5.3 and newer say so): nothing starts, the remote goes back to the card
+    // Back on the player's loading screen: nothing starts, the remote goes back to the card
     if (r.cancelled) {
       hlog("native_cancelled", { fid: r.fid, secs: r.secs });
-      PLAY_N++; stopWatch(); CHAIN = null;
-      try { sessionStorage.removeItem("kino-native"); sessionStorage.removeItem("kino-next"); } catch (_) {}
+      PLAY_N++; stopWatch();
+      try { sessionStorage.removeItem("kino-native"); } catch (_) {}
       splashOff();
       nativeFocusBack(keptStart);
-      if (ME.profile) setTimeout(softRoute, 300);
       return;
     }
-    // A broken source: the next one plays straight away
-    const early = !!(r.startFailed || (r.sourceFailed && !r.ended && !(r.pos > 5)));
-    if (r.sourceFailed && nextSource(r.fid, r.fake ? 0 : r.pos, r.why || null, !early)) return;
-    // It never got to the first picture (app 5.3 and newer, or a source that failed with nothing left to try): one message with Try Again and
-    // Back, never a silent drop back to the page
-    if (early) {
-      hlog("native_start_failed", { fid: r.fid, why: r.error || r.why || "", secs: r.secs });
-      try { sessionStorage.removeItem("kino-native"); } catch (_) {}
-      if (!START.fresh) START.fresh = () => playFile(r.fid, cur ? { ...cur.opts, inPlace: false } : { from: r.pos || 0 });
-      if (pl.el.hidden) { pl.el.hidden = false; document.body.style.overflow = "hidden"; }
-      if (!START.focus && keptStart && keptStart.focus) START.focus = { el: document.createElement("i"), ...keptStart.focus };
-      startGiveUp("native start failed", "Starting", r.reason || (r.error ? `The player said: ${r.error}` : ""));
-      return;
-    }
-    // Otherwise the player only hands back an error when someone picked Web Player in its error box
-    if (r.error && !r.sourceFailed) return playFile(r.fid, { ...(cur ? cur.opts : {}), from: r.pos, web: true });
-    let kept = null;
-    if (!cur) { try { kept = JSON.parse(sessionStorage.getItem("kino-native") || "null"); if (kept && (kept.fid !== r.fid || Date.now() - kept.at > 6 * 3600000)) kept = null; } catch (_) {} }
+    // Someone picked Web Player in the player's error box: this video carries on in the page's own player from the same place
+    if (r.error && r.fid) return playFile(r.fid, { ...(cur ? cur.opts : {}), from: r.pos, web: true });
     try { sessionStorage.removeItem("kino-native"); } catch (_) {}
-    const n = cur ? cur.info.next : r.next || (kept && kept.next), auto = cur ? !cur.info.prefs || cur.info.prefs.autoplay !== false : kept ? kept.autoplay : r.autoplay !== false;
-    if (!r.titleId && kept) r.titleId = kept.titleId;
-    // The player says it ran to the end (or moved on to the next episode): that one is finished
     // The player sends its last place itself as it closes (from the credits, so not always counted as finished). The mark goes a moment after it,
     // when they went at the same time the place could land last and the episode came back as half watched
     const marked = r.ended && r.fid ? new Promise((ok) => setTimeout(ok, 800)).then(() => api("/api/watched", { file_id: r.fid, watched: true })).catch(() => {}) : Promise.resolve();
-    // goNext is Play Now on its up next card, that one moves on even with autoplay off. chain means the player is still up on its loading
-    // screen waiting for it, so the next episode starts in there and the page behind never shows
-    if (r.ended && n && (auto || r.goNext)) { hlog("chain_start", { from: r.fid, inPlace: !!r.chain, reloaded: !cur }); return nextFrom(n, cur ? cur.opts.title : null, r.titleId, !!r.chain); }
     splashOff();
-    nativeFocusBack(keptStart);
-    // Redraws the page so resume bars and watched ticks are right, once the finished mark is in (it redrew before it and the episode still looked half watched)
-    if (ME.profile) Promise.race([marked, new Promise((ok) => setTimeout(ok, 3000))]).then(() => setTimeout(softRoute, 300));
+    // Redraws the page so resume bars and watched ticks are right, once the finished mark is in (it redrew before it and the episode still looked half watched).
+    // The remote goes back to the card after that, the redraw puts it on the first button
+    if (ME.profile) Promise.race([marked, new Promise((ok) => setTimeout(ok, 3000))]).then(() => { setTimeout(softRoute, 300); setTimeout(() => nativeFocusBack(keptStart), 600); });
+    else nativeFocusBack(keptStart);
   };
   // The app's player tells the page what happens on its side (5.3 and newer): first_frame once the picture is up. The loading screen behind it can
   // go then, so closing the player later shows the page straight away and not a loading screen left from the start
@@ -5880,54 +5757,7 @@
     if (!e || e.type !== "first_frame") return;
     hlog("native_first_frame", { fid: e.fid, secs: e.secs });
     if (NATIVE) NATIVE.started = true;
-    stopWatch();
-    if (!pl.info) splashOff();
   };
-  // The next episode, also when the page was reloaded while the player was open and only the ids are left
-  // The next episode after the app's player finished one. Kept in sessionStorage till the player has it, so a page that gets reloaded half way (a low
-  // memory TV) carries on with it instead of losing it. It always ends in the player opening or a message saying why not, never just the title page
-  let CHAIN = null;
-  async function nextFrom(n, title, titleId, inPlace) {
-    // A retry of this keeps knowing the app's player gave up waiting (then it opens as a new player)
-    const dropped = !!(START.retrying && CHAIN && CHAIN.dropped);
-    CHAIN = { at: Date.now(), busy: true, dropped, inPlace: !!inPlace && !dropped };
-    const me = CHAIN, tok = PLAY_N;
-    // Watched like any start, a try again from the error starts it as a new player (the waiting one has closed by then)
-    // The app's player should be sat waiting for this one. If it isnt, Back was pressed on it while this page was reloading (so the page
-    // never heard), and nobody wants the next episode any more: it used to start anyway and the app dropped it, leaving "Getting the file ready" up
-    try {
-      if (inPlace && !dropped && typeof window.KinoAndroid.nextWaiting === "function" && !window.KinoAndroid.nextWaiting()) {
-        hlog("native_not_waiting", { ep: n.video_id || n.id, at: "chain" });
-        CHAIN = null;
-        try { sessionStorage.removeItem("kino-next"); sessionStorage.removeItem("kino-native"); } catch (_) {}
-        splashOff();
-        return;
-      }
-    } catch (_) {}
-    // Behind the waiting player the page keeps the same loading screen (hidden by it), so its lines can be shown there and handed on
-    if (inPlace) splashUp(null, "", n.season != null ? `Finding ${epLabel(n.season, n.episode)}` : "Finding the next episode", 1);
-    startWatch(() => nextFrom(n, title, titleId, inPlace), true, null);
-    START.fresh = () => nextFrom(n, title, titleId, false);
-    try { sessionStorage.setItem("kino-next", JSON.stringify({ n, titleId: titleId || (title && title.id) || null, at: Date.now() })); } catch (_) {}
-    let ok;
-    try {
-      if (n.video_id) ok = await playEpisode(n.video_id, n, "series", { title, inPlace, tok });
-      else {
-        const t = title || (titleId ? await api(`/api/title/${titleId}`).catch(() => null) : null);
-        ok = tok === PLAY_N ? await playFile(n.id, { title: t, from: 0, inPlace }) : null;
-      }
-    } catch (e) { ok = false; toast(e.message || "The next episode didn't start", 6000); }
-    me.busy = false;
-    if (ok === null || tok !== PLAY_N) { hlog("chain_cancel", {}); return; }
-    if (ok === false) {
-      // It couldnt start: the loading screen goes, the waiting player closes and the page stays with what was said about it
-      hlog("chain_fail", { ep: n.video_id || n.id });
-      try { sessionStorage.removeItem("kino-next"); } catch (_) {}
-      splashOff();
-      if (inPlace && !me.dropped) { try { window.KinoAndroid.nextFailed(); } catch (_) {} }
-      if (me.dropped && ME.profile) setTimeout(softRoute, 300);
-    }
-  }
   // The next episode's sources (and the file's details, which probes it) are looked up a while after an episode starts, so pressing Next only has
   // to open what is already known. Before, all of it started after the press and a slow addon or a cold Storage Box file meant a long wait
   let WARMED = "";
@@ -5957,52 +5787,14 @@
         body: JSON.stringify({ events: [{ kind: "handoff", media: String((data && (data.fid || data.ep || data.from)) || ""), secs: null, data: d, ago: 0 }] }) }).catch(() => {});
     } catch (_) {}
   }
-  let EARLY_SPLASH = false;
   if (ANDROID) {
-    // The page was let go while the app's player was open and has just loaded again: the loading screen covers it right away, so the title page
-    // doesnt flash up (and draw itself) before the player's result is picked up and the next episode starts. Gone again below if there's no result
-    // (a microtask, so it runs once the whole script is set up but before the page has drawn anything)
-    queueMicrotask(() => {
-      try {
-        const k = JSON.parse(sessionStorage.getItem("kino-native") || "null");
-        if (k && Date.now() - k.at < 6 * 3600000) { splashUp(k.art, k.name || "", ""); EARLY_SPLASH = true; }
-      } catch (_) {}
-    });
     // After the page comes back (a low memory tv lets it go while the player is open) it picks up the player's result,
-    // and tells the server if the page crashed last time so heavy pages can be found
+    // and tells the server if the page crashed last time so heavy pages can be found. The player is on its own, it never needs the page again
     setTimeout(() => {
       try {
         const r = window.KinoAndroid.takeResult && window.KinoAndroid.takeResult();
-        let pend = null;
-        try { pend = !r && JSON.parse(sessionStorage.getItem("kino-next") || "null"); } catch (_) {}
         if (r) { RELOADED = true; window.kinoNativeDone(JSON.parse(r)); }
-        else if (pend && Date.now() - pend.at < 180000) {
-          // The page went while it was getting the next episode ready (the player's result was already picked up): it carries on with it
-          RELOADED = true;
-          hlog("chain_resume", { ep: pend.n.video_id || pend.n.id });
-          if (!EARLY_SPLASH) splashUp(null, "", "");
-          nextFrom(pend.n, null, pend.titleId, false);
-        }
-        else if (typeof window.KinoAndroid.nextWaiting === "function" && window.KinoAndroid.nextWaiting()) {
-          // The app's player is sat on its loading screen waiting for the next episode but the ask never got here (the page was reloading when
-          // it came, so it was lost). It used to wait there for two minutes with nothing happening. What it needs was kept from the last start
-          let k = null;
-          try { k = JSON.parse(sessionStorage.getItem("kino-native") || "null"); } catch (_) {}
-          RELOADED = true;
-          if (k && k.next && k.autoplay !== false) {
-            hlog("chain_recover", { from: k.fid, ep: k.next.video_id || k.next.id });
-            if (!EARLY_SPLASH) splashUp(k.art, k.name || "", "");
-            try { sessionStorage.removeItem("kino-native"); } catch (_) {}
-            nextFrom(k.next, null, k.titleId, true);
-          } else {
-            hlog("chain_fail", { why: "lost and nothing kept" });
-            try { window.KinoAndroid.nextFailed(); } catch (_) {}
-            if (EARLY_SPLASH) splashOff();
-          }
-        }
-        else if (EARLY_SPLASH) splashOff();
-      } catch (_) { if (EARLY_SPLASH) splashOff(); }
-      EARLY_SPLASH = false;
+      } catch (_) {}
       try {
         // The app itself crashed last time (not just the page): tell the server what it was, it shows under Server, App Problems
         const jc = window.KinoAndroid.javaCrash && window.KinoAndroid.javaCrash();
@@ -6471,10 +6263,11 @@
     if (!keepOpen) {
       // Closed on purpose: a source that was waiting its turn in the skip chain must not open the player again (it did, dragging you back in)
       PLAY_N++;
-      // Back on a loading screen: nothing that was on its way starts later, and a page that reloads doesnt pick the next episode up again
-      stopWatch(); CHAIN = null; NATIVE_BUSY = 0;
+      if (SOURCES && SOURCES.timer) { clearTimeout(SOURCES.timer); SOURCES.timer = null; }
+      // Back on a loading screen: nothing that was on its way starts later
+      stopWatch(); NATIVE_BUSY = 0;
       prepCancel();
-      try { sessionStorage.removeItem("kino-next"); if (!NATIVE) sessionStorage.removeItem("kino-native"); } catch (_) {}
+      try { if (!NATIVE) sessionStorage.removeItem("kino-native"); } catch (_) {}
       // Back on the loading screen (or on its message): the remote goes back to the card the press came from
       const fk = START.focus;
       START.focus = null;
@@ -7613,18 +7406,20 @@
   // It runs when the app opens, when it comes back to the front (a TV keeps the app alive in the background, so opening it again is not a new start),
   // when the window gets focus again, and every 20 minutes while it is open. Never twice within 15 seconds, and never a second offer on top of one
   let UPD_WAIT = false, UPD_AT = 0;
-  async function checkAppUpdate() {
-    if (!ANDROID || UPD_WAIT || $("#updLater") || Date.now() - UPD_AT < 15000) return;
+  // must: the app is too old to play videos with this server (its player cannot start them any more), so the offer is made now, whatever Later said before
+  async function checkAppUpdate(must) {
+    if (!ANDROID || UPD_WAIT || $("#updLater") || (!must && Date.now() - UPD_AT < 15000)) return;
     UPD_AT = Date.now();
     let r;
     try { r = await (await fetch("/app/version?t=" + Date.now(), { credentials: "same-origin", cache: "no-store" })).json(); } catch (_) { return; }
     const mine = window.KinoAndroid.versionCode ? window.KinoAndroid.versionCode() : 0;
-    if (!r.code || r.code <= mine) return;
-    try { if (localStorage.getItem("kino-update-later") === String(r.code) && Date.now() - Number(localStorage.getItem("kino-update-at") || 0) < 86400000) return; } catch (_) {}
+    if (!r.code || r.code <= mine) { if (must) toast(`This version of the app is too old to play videos. Open ${location.host}/app to get the new one`, 9000); return; }
+    try { if (!must && localStorage.getItem("kino-update-later") === String(r.code) && Date.now() - Number(localStorage.getItem("kino-update-at") || 0) < 86400000) return; } catch (_) {}
     const wait = () => (!pl.el.hidden || sheetClose ? setTimeout(wait, 5000) : (UPD_WAIT = false, offer()));
     const offer = () => {
       const can = typeof window.KinoAndroid.installUpdate === "function";
-      const s = sheet(`<div class="sheet-icon">${ic("download")}</div><h2>Kino ${esc(r.name)} is Ready</h2>
+      const s = sheet(`<div class="sheet-icon">${ic("download")}</div><h2>${must ? "Update Kino to Keep Watching" : `Kino ${esc(r.name)} is Ready`}</h2>
+        ${must ? `<p class="secondary">This version of the app is too old to play videos any more. Updating takes a few seconds.</p>` : ""}
         <p class="secondary">${can ? "There's a newer version of the app. It downloads in a few seconds, then Android asks you to install it. The first time it may ask you to allow Kino to install apps: turn that on, then press Back." : `There's a newer version of the app. Open <b class="mono">${esc(location.host)}/app</b> in the Downloader app to install it, after that updates install from here.`}</p>
         <div class="upd-bar" hidden><i></i></div><div class="form-err" id="updErr" role="alert"></div>
         <div class="actions end"><button class="btn secondary small" data-close id="updLater">Later</button>${can ? `<button class="btn primary small" id="updGo">Update Now</button>` : ""}</div>`);

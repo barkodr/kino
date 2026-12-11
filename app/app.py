@@ -6388,6 +6388,7 @@ async def file_info(fid: str, request: Request, p=Depends(current_profile)):
             "default_audio": a["n"] if a else 0, "direct": direct, "subs": subs, "badges": badges(pr), "vdesc": vdesc(v), "faststart": pr.get("faststart"),
             "download": dl, "resume": row[0]["pos"] if row and not row[0]["watched"] else 0,
             "season": f["season"], "episode": f["episode"], "title_id": f["title_id"],
+            "ep_name": next((x.get("name") for x in ((meta_for(t) or {}).get("videos", []) if t else []) if f["season"] is not None and x.get("season") == f["season"] and x.get("episode") == f["episode"]), None),
             "intro": intro, "credits": credits, "next": nxt, "prefs": p["prefs"], "is_admin": bool(admin_user(request)),
             "art": {k: (meta_for(t) or {}).get(k) for k in ("background", "logo", "poster")} if t else {}, "show": (meta_for(t) or {}).get("name") if t else None}
 
