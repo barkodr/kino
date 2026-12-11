@@ -2305,3 +2305,6 @@ body.tv .sf .sf-btn:focus, body.tv .sf .sf-btn:focus-visible { outline: none; tr
 /* The Sources list: German and French sources are kept apart under their own heading */
 .src-sect { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--label-2); padding: 14px 4px 4px; display: flex; flex-direction: column; gap: 2px; }
 .src-sect span { font-weight: 400; text-transform: none; letter-spacing: 0; }
+
+/* The player's Sources menu: the same one-line rows as the captions menu, the second line says the language, sound and addon */
+#mSources { width: min(340px, calc(100vw - 32px)); max-height: min(72vh, 560px); overflow-y: auto; }
