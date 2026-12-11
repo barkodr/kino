@@ -4402,17 +4402,21 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
     summ, _, _ = all_summaries(p["id"])
     have = lib_by_meta_id(summ)
     if season:
+        building = False
         if src == "lib":
             # The Library's titles for the season: on the hand picked list, or fitting by their own words
             ids = {i for i, _, _ in SEASON_TITLES[season]}
             found = sorted((s for s in summ if s["kind"] == kind and keep(s) and (s.get("imdb") in ids or season_fits(season, s))), key=key)
         else:
-            found = [{**t, "watched": bool((have.get(t["imdb"]) or {}).get("watched"))} for t in await season_pool(season, kind)
+            pool, building = await season_pool_wait(season, kind)
+            found = [{**t, "watched": bool((have.get(t["imdb"]) or {}).get("watched"))} for t in pool
                      if keep(t) and not (p.get("kids") and not kids_ok(t["genres"], t["imdb"]))]
             if sort != "added":
                 found.sort(key=key)  # added keeps the season's own order: hand picked first, then the best rated
         items = found[skip:skip + limit]
-        return {"items": items, "next": skip + len(items) if len(found) > skip + limit and items else None, "library": len(found) if src == "lib" else None}
+        # Still being made: more is coming, so the page is told to ask again from where it is (each ask waits a few seconds for news)
+        more = (len(found) > skip + limit and bool(items)) or (building and src != "lib")
+        return {"items": items, "next": skip + len(items) if more else None, "library": len(found) if src == "lib" else None, "building": building if src != "lib" else False}
     lib = [s for s in summ if s["kind"] == kind and keep(s)] if src == "lib" else []
     lib.sort(key=key)
     ext, done = [], True
@@ -5295,6 +5299,29 @@ async def season_pool(key, kind):
         if k not in SEASON_POOL:
             await asyncio.shield(f)
     return (SEASON_POOL.get(k) or {}).get("items") or []
+
+
+SEASON_BROWSE_WAIT = 8.0   # how long one page of a season waits for a list that is still being made, then it shows the hand picked titles and says it is still going
+
+
+async def season_pool_wait(key, kind, wait=None):
+    """(titles, building): the season's list when it is there or comes within `wait` seconds. When the lookup is still going (the first visit after a restart,
+    the full search takes a while) the hand picked titles are given meanwhile and building is True: the page asks again for the rest (the hand picked ones
+    are the start of the full list, so what is shown stays where it is). Waiting for all of it made the page time out with Couldn't load this list"""
+    k = (key, kind)
+    wait = SEASON_BROWSE_WAIT if wait is None else wait
+    if not season_fresh(k):
+        f = season_task(key, kind)
+        if k not in SEASON_POOL:
+            await asyncio.wait({asyncio.shield(f)}, timeout=wait)
+    hit = SEASON_POOL.get(k)
+    if hit is not None:
+        return hit["items"], False
+    try:
+        cur = await asyncio.wait_for(season_curated(key), 15)
+    except Exception:
+        cur = []
+    return [x for x in cur if x["kind"] == kind], True
 
 
 def season_count(key, kind):
