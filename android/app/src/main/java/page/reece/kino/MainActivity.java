@@ -47,15 +47,15 @@ import java.util.ArrayList;
  */
 public class MainActivity extends Activity {
 
-    private static final int VOICE_REQUEST = 7;
+    static final int VOICE_REQUEST = 7;
 
-    private static final int PLAYER_REQUEST = 43;
-    private volatile long playerOpened;
-    private volatile boolean playerUp;
-    private String parkedUrl;
-    private volatile String pendingResult, lastCrash, javaCrash;
-    private boolean clearHistoryNext;
-    private long playerClosed;
+    static final int PLAYER_REQUEST = 43;
+    volatile long playerOpened;
+    volatile boolean playerUp;
+    String parkedUrl;
+    volatile String pendingResult, lastCrash, javaCrash;
+    boolean clearHistoryNext;
+    long playerClosed;
 
     // The one that is open, so the player can hand it the end of an episode without closing first (see PlayerActivity.startChain)
     // When Back was last pressed on the player's wait for the next episode, see playNative
@@ -78,15 +78,16 @@ public class MainActivity extends Activity {
         super.onTrimMemory(level);
         if (web != null && level >= TRIM_MEMORY_RUNNING_LOW) js("window.kinoTrim && window.kinoTrim(" + level + ")");
     }
-    private static final String HOME = BuildConfig.KINO_URL;
+    static final String HOME = BuildConfig.KINO_URL;
 
+    final AppUpdater updater = new AppUpdater(this);
     private FrameLayout root;
-    private WebView web;
+    WebView web;
     private View fullView;
     private WebChromeClient.CustomViewCallback fullCallback;
-    private boolean isTv;
-    private volatile boolean playing;
-    private boolean loadFailed;
+    boolean isTv;
+    volatile boolean playing;
+    boolean loadFailed;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -196,7 +197,7 @@ public class MainActivity extends Activity {
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(web, false);
 
-        web.addJavascriptInterface(new Bridge(), "KinoAndroid");
+        web.addJavascriptInterface(new KinoBridge(this), "KinoAndroid");
         if (Build.VERSION.SDK_INT >= 26) web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
         web.setFocusable(true);
         web.setFocusableInTouchMode(true);
@@ -294,103 +295,6 @@ public class MainActivity extends Activity {
         web.requestFocus();
     }
 
-    // ---- updating the app itself
-    private String pendingUpdate;
-    private final java.util.concurrent.atomic.AtomicBoolean updating = new java.util.concurrent.atomic.AtomicBoolean(false);
-
-    private void startUpdate(String path) {
-        // Android only lets an app install updates once its been allowed to, the first time that setting gets opened
-        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
-            pendingUpdate = path;
-            js("window.kinoUpdate && window.kinoUpdate({state:'permission'})");
-            try {
-                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
-            } catch (ActivityNotFoundException e) {
-                js("window.kinoUpdate && window.kinoUpdate({state:'error', message:'This device has no setting for installing apps'})");
-            }
-            return;
-        }
-        pendingUpdate = null;
-        // Two downloads at once would write the same file
-        if (!updating.compareAndSet(false, true)) return;
-        String url = Uri.parse(HOME).buildUpon().path(path).build().toString();
-        String ua = web.getSettings().getUserAgentString();
-        new Thread(() -> {
-            try {
-                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-                // No redirects, the cookie would go along to wherever it pointed
-                c.setInstanceFollowRedirects(false);
-                c.setRequestProperty("User-Agent", ua);
-                String cookie = CookieManager.getInstance().getCookie(url);
-                if (cookie != null) c.setRequestProperty("Cookie", cookie);
-                c.setConnectTimeout(20000);
-                c.setReadTimeout(60000);
-                if (c.getResponseCode() != 200) throw new Exception("The server said " + c.getResponseCode());
-                long total = c.getContentLengthLong(), got = 0;
-                java.io.File dir = new java.io.File(getCacheDir(), "updates");
-                dir.mkdirs();
-                java.io.File apk = new java.io.File(dir, "kino.apk");
-                java.io.File part = new java.io.File(dir, "kino.apk.part");
-                int last = -1;
-                try (java.io.InputStream in = c.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(part)) {
-                    byte[] buf = new byte[64 * 1024];
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n);
-                        got += n;
-                        int pct = total > 0 ? (int) (got * 100 / total) : -1;
-                        if (pct != last) { last = pct; js("window.kinoUpdate && window.kinoUpdate({state:'downloading', progress:" + pct + "})"); }
-                    }
-                }
-                if (total > 0 && got != total) throw new Exception("The download got cut off, try again");
-                // Android would refuse a wrong one anyway, but say so here instead of a vague installer error
-                String bad = checkUpdate(part);
-                if (bad != null) { part.delete(); throw new Exception(bad); }
-                if (!part.renameTo(apk)) throw new Exception("Couldn't save the update");
-                runOnUiThread(() -> {
-                    Uri uri = UpdateProvider.uri(this);
-                    Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                    js("window.kinoUpdate && window.kinoUpdate({state:'installing'})");
-                    try { startActivity(i); }
-                    catch (ActivityNotFoundException e) { js("window.kinoUpdate && window.kinoUpdate({state:'error', message:'No installer on this device'})"); }
-                });
-            } catch (Exception e) {
-                String m = e.getMessage() == null ? "Download failed" : e.getMessage();
-                js("window.kinoUpdate && window.kinoUpdate({state:'error', message:" + JSONObject.quote(m) + "})");
-            } finally {
-                updating.set(false);
-            }
-        }).start();
-    }
-
-    /** Looks inside the downloaded apk, returns what is wrong with it or null when it is a newer Kino with the same signing key */
-    private String checkUpdate(java.io.File f) {
-        PackageManager pm = getPackageManager();
-        int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
-        android.content.pm.PackageInfo got = pm.getPackageArchiveInfo(f.getPath(), flags);
-        if (got == null) return "That isn't a valid app file";
-        if (!getPackageName().equals(got.packageName)) return "That isn't the Kino app";
-        long code = Build.VERSION.SDK_INT >= 28 ? got.getLongVersionCode() : got.versionCode;
-        if (code <= BuildConfig.VERSION_CODE) return "That isn't a newer version";
-        try {
-            android.content.pm.PackageInfo mine = pm.getPackageInfo(getPackageName(), flags);
-            android.content.pm.Signature[] a, b;
-            if (Build.VERSION.SDK_INT >= 28) {
-                if (got.signingInfo == null || mine.signingInfo == null) return "Couldn't check who signed the update";
-                a = got.signingInfo.getApkContentsSigners();
-                b = mine.signingInfo.getApkContentsSigners();
-            } else {
-                a = got.signatures;
-                b = mine.signatures;
-            }
-            if (a == null || b == null || a.length == 0 || !java.util.Arrays.equals(a, b)) return "The update isn't signed with the same key as this app";
-        } catch (Exception e) {
-            return "Couldn't check who signed the update";
-        }
-        return null;
-    }
-
     private void showOffline() {
         String html = "<html><head><meta name='viewport' content='width=device-width, initial-scale=1'><style>"
                 + "body{margin:0;height:100vh;display:grid;place-items:center;background:#000;color:#fff;font-family:sans-serif;text-align:center}"
@@ -448,7 +352,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void js(String code) {
+    void js(String code) {
         runOnUiThread(() -> web.evaluateJavascript(code, null));
     }
 
@@ -548,7 +452,7 @@ public class MainActivity extends Activity {
     void nativeEvent(String json) { js("window.kinoNativeEvent && window.kinoNativeEvent(" + json + ")"); }
 
     /** Lets the page go while the player is open on a low memory tv, it comes back after */
-    private void parkSoon() {
+    void parkSoon() {
         // Only while the player is still open: a player closed within those 1.5 s (Back on its loading screen, a source that failed at once) used
         // to have the page let go after it had closed, and the TV was left on a black page with nothing to bring it back
         if (lowMemory()) web.postDelayed(() -> {
@@ -586,9 +490,9 @@ public class MainActivity extends Activity {
         super.onResume();
         web.onResume();
         if (isTv) hideSystemBars();
-        if (pendingUpdate != null && Build.VERSION.SDK_INT >= 26) {
-            if (getPackageManager().canRequestPackageInstalls()) startUpdate(pendingUpdate);
-            else { pendingUpdate = null; js("window.kinoUpdate && window.kinoUpdate({state:'denied'})"); }
+        if (updater.pending != null && Build.VERSION.SDK_INT >= 26) {
+            if (getPackageManager().canRequestPackageInstalls()) updater.start(updater.pending);
+            else { updater.pending = null; js("window.kinoUpdate && window.kinoUpdate({state:'denied'})"); }
         }
     }
 
@@ -601,123 +505,5 @@ public class MainActivity extends Activity {
 
     private boolean isInPip() {
         return Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode();
-    }
-
-    /** What the web page can call as window.KinoAndroid */
-    class Bridge {
-        @JavascriptInterface public boolean isTv() { return isTv; }
-        @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
-        // The player picked in Settings: "exo" (Kino player) or "android" (the device's own), the web player is chosen on the page itself
-        @JavascriptInterface public String player() { return getSharedPreferences("kino", MODE_PRIVATE).getString("engine", "exo"); }
-        @JavascriptInterface public void setPlayer(String v) { if ("exo".equals(v) || "android".equals(v)) getSharedPreferences("kino", MODE_PRIVATE).edit().putString("engine", v).apply(); }
-        @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
-        // What this device's video decoders can do (5.4), see Caps. The page sends it to the server, which converts what this device can't show
-        @JavascriptInterface public String videoCaps() { return Caps.json(MainActivity.this); }
-        // Surround sound (5.5): the page's Settings, Playback choice (auto, off, 6 for 5.1, 8 for 7.1) is kept here for the app's player, which asks the server itself
-        @JavascriptInterface public void setSurround(String v) { if ("auto".equals(v) || "off".equals(v) || "6".equals(v) || "8".equals(v)) getSharedPreferences("kino", MODE_PRIVATE).edit().putString("surround", v).apply(); }
-        @JavascriptInterface public int audioChannels() { return Caps.wantChannels(MainActivity.this); }
-
-        // Downloads the newer app from the server and opens androids installer for it
-        @JavascriptInterface
-        public void installUpdate(String path) {
-            // Only the real app download, a page (or an embed frame) cant point it anywhere else
-            if (!"/app".equals(path)) return;
-            runOnUiThread(() -> startUpdate(path));
-        }
-
-        // Plays a video in the native player (exoplayer) instead of the web one, the page hands over everything it needs
-        @JavascriptInterface
-        public void playNative(String json) {
-            runOnUiThread(() -> {
-                boolean inPlace = false;
-                try { inPlace = new JSONObject(json).optBoolean("inPlace"); } catch (Exception ignored) { }
-                // Pressing play twice quickly would open two players. Only while one is really open: a source that failed straight away and the page
-                // moving on to the next one within 2.5 s used to be dropped here, and the page sat on its loading screen for good
-                if (playerUp && System.currentTimeMillis() - playerOpened < 2500) return;
-                playerOpened = System.currentTimeMillis();
-                playerUp = true;
-                Intent i = new Intent(MainActivity.this, PlayerActivity.class).putExtra(PlayerActivity.EXTRA, json);
-                // When the player was opened, so a crash soon after can be put down to it
-                getSharedPreferences("kino", MODE_PRIVATE).edit().putLong("playerAt", System.currentTimeMillis()).commit();
-                startActivityForResult(i, PLAYER_REQUEST);
-                // On low memory tvs the page behind the player is let go while the video plays, it's the biggest
-                // thing in memory and android kills it (or the player) when both are there. It comes back after
-                parkSoon();
-            });
-        }
-
-        // Whether the app's player is open right now (5.3). The page checks after handing a video over, a handover that never opened is not waited on
-        @JavascriptInterface
-        public boolean playerOpen() { return playerUp; }
-
-        // What crashed the app last time, once (the page tells the server), and whether the player crashed on this device: then videos use the web player
-        @JavascriptInterface
-        public String javaCrash() {
-            String c = javaCrash;
-            javaCrash = null;
-            return c;
-        }
-
-        @JavascriptInterface
-        public boolean playerBroken() {
-            return getSharedPreferences("kino", MODE_PRIVATE).getBoolean("playerBroken", false);
-        }
-
-        @JavascriptInterface
-        public void resetPlayer() {
-            getSharedPreferences("kino", MODE_PRIVATE).edit().putBoolean("playerBroken", false).apply();
-        }
-
-        @JavascriptInterface
-        public String lastCrash() {
-            String c = lastCrash;
-            lastCrash = null;
-            return c;
-        }
-
-        // The page asks for the player's result after it was reloaded, see playNative
-        @JavascriptInterface
-        public String takeResult() {
-            String r = pendingResult;
-            pendingResult = null;
-            return r;
-        }
-
-        @JavascriptInterface
-        public boolean hasVoice() {
-            return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).resolveActivity(getPackageManager()) != null;
-        }
-
-        @JavascriptInterface
-        public void startVoice() {
-            runOnUiThread(() -> {
-                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-                i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Search Kino");
-                try { startActivityForResult(i, VOICE_REQUEST); }
-                catch (ActivityNotFoundException e) { Toast.makeText(MainActivity.this, "Voice search isn't available on this device", Toast.LENGTH_SHORT).show(); }
-            });
-        }
-
-        // The player says when something is playing so the screen stays on and picture in picture knows when to kick in
-        @JavascriptInterface
-        public void setPlaying(boolean on) {
-            playing = on;
-            runOnUiThread(() -> {
-                if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            });
-        }
-
-        // Straight to the downloads page, which Kino's service worker keeps ready for when there is no connection
-        @JavascriptInterface
-        public void openDownloads() {
-            runOnUiThread(() -> { loadFailed = false; web.loadUrl(HOME + "#/downloads"); });
-        }
-
-        @JavascriptInterface
-        public void retry() {
-            runOnUiThread(() -> { loadFailed = false; web.loadUrl(HOME); });
-        }
     }
 }
