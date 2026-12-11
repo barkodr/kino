@@ -248,3 +248,24 @@ def test_source_failed_with_the_limit_and_busy_answers(play2):
     v, w = run(go())
     assert v["ready"]["fid"] == "s3"          # s2 is on the busy host, so the other host first
     assert w["state"] == "failed" and "daily bandwidth" in w["error"]
+
+
+def test_source_failed_twice_and_poll_contract_the_app_relies_on(play2):
+    """What the Android player does after a source breaks: POST source-failed {fid, pos, why}, then poll GET /api/play2/{id}?wait=8&v=N until ready. A second
+    source-failed for the same source (a double press) must not break it, and the view after it must be working (step 2) and then ready with the next source,
+    where to start from and the list for the Sources menu"""
+    play2["streams"] = [stream("s1"), stream("s2"), stream("s3")]
+
+    async def go():
+        c = await client()
+        v = await settle(c, (await c.post("/api/play2", json={"kind": "movie", "id": "tt9"})).json()["id"])
+        pid = v["id"]
+        a = (await c.post(f"/api/play2/{pid}/source-failed", json={"fid": "s1", "pos": 321.5, "why": "stalled"})).json()
+        b = (await c.post(f"/api/play2/{pid}/source-failed", json={"fid": "s1", "pos": 321.5, "why": "stalled"})).json()
+        w = await settle(c, pid)
+        await c.aclose()
+        return a, b, w
+    a, b, w = run(go())
+    assert a["state"] == "working" and a["step"] == 2 and b["state"] in ("working", "ready")
+    assert w["state"] == "ready" and w["ready"]["fid"] == "s2" and w["ready"]["from"] == 321.5
+    assert [s["id"] for s in w["ready"]["sources"]] == ["s1", "s2", "s3"] and play2["bads"].count("s1") == 1
