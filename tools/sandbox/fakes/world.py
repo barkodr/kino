@@ -205,7 +205,7 @@ def video_for(vid):
 VIDEO_SECONDS = 1500
 
 
-def streams_for(kind, vid, base):
+def streams_for(kind, vid, base, langs=(), register=None):
     """Torrentio style sources for one film or episode. The first two are cached on TorBox (instant), the last one isn't (would have to
     download first). Their addresses go through the fake addon's resolve endpoint, like Torrentio's /resolve/torbox/..."""
     t = find(vid.split(":")[0])
@@ -224,6 +224,31 @@ def streams_for(kind, vid, base):
         out.append({"name": f"Torrentio\n{tag} {q}", "title": f"{fname}.{q}.WEB-DL.x264.mp4\n👤 {seeds} 💾 {size} ⚙️ FakeTracker",
                     "url": f"{base}/resolve/torbox/{h}/0/{fname}.{q}.mp4",
                     "behaviorHints": {"bingeGroup": f"torrentio|{q}", "filename": f"{fname}.{q}.WEB-DL.x264.mp4"}})
+    # Extra sources in other languages (torrentio control: {"langs": ["GERMAN", "TRUEFRENCH", "RUS"]}): cached 1080p copies with the language in the name, the
+    # way a real release names it. register(hash, vid) lets the fake TorBox know them so they play like the others
+    for lang in langs:
+        h = h40(vid, "1080p", lang)
+        if register:
+            register(h, vid)
+        out.append({"name": "Torrentio\n[TB+] 1080p", "title": f"{fname}.{lang}.1080p.WEB-DL.x264.mp4\n👤 90 💾 2.0 GB ⚙️ FakeTracker",
+                    "url": f"{base}/resolve/torbox/{h}/0/{fname}.{lang}.1080p.mp4",
+                    "behaviorHints": {"bingeGroup": f"torrentio|{lang}", "filename": f"{fname}.{lang}.1080p.WEB-DL.x264.mp4"}})
+    return out
+
+
+# Subtitles the fake Torrentio offers for every title (the addon's "subtitles" resource): English three times (one with a long label on purpose), German,
+# French twice and Spanish, so the captions menu has rows of every kind
+SUBTITLES = [("en1", "eng", None), ("en2", "eng", "English (SDH, hearing impaired, forced narrative and a very long label)"), ("en3", "eng", None),
+             ("de1", "ger", None), ("fr1", "fre", None), ("fr2", "fre", "Fran\u00e7ais (Canada) sous-titres complets"), ("es1", "spa", None)]
+
+
+def subtitles_for(base):
+    out = []
+    for sid, lang, label in SUBTITLES:
+        row = {"id": sid, "url": f"{base}/subs/{sid}.srt", "lang": lang}
+        if label:
+            row["label"] = label
+        out.append(row)
     return out
 
 

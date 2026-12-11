@@ -97,7 +97,7 @@ episode on the same play id. There is no other screen.
 | Select, Enter, Space | Play / Pause (also while the bar is fading out), the bar comes up on Play | presses what is focused |
 | Left, Right | the bar comes up on the timeline, the first press already seeks | moves along the bar (on the timeline: seeks) |
 | Up, Down | the bar comes up on Play | moves between the timeline, the rows and the menus |
-| Back, Escape | closes the player (asks nothing) | closes an open menu first, then hides the bar, then closes |
+| Back, Escape | closes the player (asks nothing) | closes an open menu first, otherwise closes the player straight away (the bar does not hide first, one Back leaves) |
 | Media keys | Play, Pause, Fast forward, Rewind always work | same |
 
 Skip Intro and Up Next, when they are on screen, take Select. A TV never needs a touch or a mouse for anything.
@@ -122,3 +122,31 @@ report can be pasted to be looked at. It never contains passwords, tokens or add
 - The page is where the web player lives (PC, Mac, iPhone, iPad, mobile web). The Android app has its own player drawn to this spec and talks to
   the server by itself, so a page that was let go does not matter.
 - Anything added to the player is added here first.
+
+## Status (what is built where)
+
+Updated with the QA pass (`tools/sandbox/scenarios/test_j_play2.py`, `test_i_android_player.py`). "Web" is the page (PC, Mac app, iPhone, iPad, mobile web);
+"Android" is the app's own player (TV, Fire TV, phone, tablet), app 6.0 (code 51).
+
+| Part of the spec | Web | Android |
+|---|---|---|
+| The loader (artwork, logo, three steps, 15 s line, Back to cancel) | built, the player's own `#pLoad` | built, the player opens first on it, the page draws none |
+| The server's play call (`/api/play2`), the steps and notes from the server | built, `playEpisode` and `playSource` use it | built, the player calls it itself (start, poll, cancel) |
+| Back cancels once (`DELETE /api/play2/{id}`) | built (a Back after `ready` sends none, there is nothing to cancel) | built |
+| The next episode on the same player | built (`playNext`, the player element stays) | built (`/next`, the player stays open) |
+| A source that breaks moves on from the same position | built (`nextSource` -> `source-failed`) | built (`source-failed`) |
+| The control bar and its order | the reference | built to the same order and icons (no volume or mute, those are web only) |
+| Subtitles menu: one line per caption, source underneath, fixed width | built | built (no Delay, Size, Colour, Background, Position rows yet) |
+| Audio menu: Sound Output, tracks, Audio Sync | built | built |
+| Sources menu with German and French apart | built | built |
+| Select with the controls hidden is Play and Pause | built (`test_select_with_the_controls_hidden_is_play_and_pause_on_a_tv`) | built (checked on the emulator) |
+| Back: an open menu first, otherwise the player | built | built |
+| Error box: Try Again, Report Error, Back | built (`showMsg`) | built for a failed start and the other error boxes |
+| Focus ring on every button | the page's `:focus-visible` | built (3 dp blue ring, 2 dp gap) |
+| Error Reports on the Server page | built | (the same table) |
+| English Sources Only, German and French not played by themselves | built (server and page) | built (the server decides) |
+
+Checked by the sandbox scenarios on a phone, a tablet, a laptop, a desktop and two TV sizes (see `docs/playback-flow.md`, How it is tested and the table in
+the QA pull request): Back at each step, the next episode, a reload in the middle of a start, a source that breaks while playing, Report Error, the Sources
+list by language, the Sources and captions menus fit without wrapping, paging with a filter, Select. Known bugs the scenarios show are marked `xfail`
+(`known_bug` in `tools/sandbox/scenarios/helpers.py`) and listed in that pull request.

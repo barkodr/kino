@@ -29,7 +29,8 @@ import world  # noqa: E402
 DEFAULTS = {
     # mode: normal | slow | error | empty. seconds: how long slow waits. only: a list of ids it applies to (empty means all)
     "cinemeta": {"mode": "normal", "seconds": 0, "only": []},
-    "torrentio": {"mode": "normal", "seconds": 0, "only": []},
+    # langs: extra cached sources named in other languages ("GERMAN", "TRUEFRENCH", "RUS", ...), for the Sources list and English Sources Only
+    "torrentio": {"mode": "normal", "seconds": 0, "only": [], "langs": []},
     "tmdb": {"mode": "normal", "seconds": 0, "only": []},
     # mode: instant | slow | fail_once | rate_limited | never_ready. seconds: slow wait, or retry-after for rate_limited.
     # fails: how many requestdl calls fail (fail_once, sets 1 if not given) or get 429 (rate_limited, 0 = all of them) before it works.
@@ -216,8 +217,8 @@ def cinemeta_app():
 
 def torrentio_manifest():
     return {"id": "com.stremio.torrentio.addon", "version": "0.0.15", "name": "Torrentio", "description": "Fake Torrentio (TorBox) for the Kino sandbox",
-            "resources": [{"name": "stream", "types": ["movie", "series"], "idPrefixes": ["tt"]}], "types": ["movie", "series"], "catalogs": [],
-            "behaviorHints": {"configurable": True}}
+            "resources": [{"name": "stream", "types": ["movie", "series"], "idPrefixes": ["tt"]}, {"name": "subtitles", "types": ["movie", "series"], "idPrefixes": ["tt"]}],
+            "types": ["movie", "series"], "catalogs": [], "behaviorHints": {"configurable": True}}
 
 
 def tmdb_manifest():
@@ -243,7 +244,17 @@ def addon_app():
         if b == "empty":
             return {"streams": []}
         base = f"http://127.0.0.1:{PORTS['addon']}/torrentio"
-        return {"streams": world.streams_for(kind, vid, base)}
+        return {"streams": world.streams_for(kind, vid, base, W.cfg["torrentio"].get("langs") or [],
+                                             lambda h, v: ALL_HASHES.setdefault(h, {"vid": v, "q": "1080p", "cached": True}))}
+
+    @app.get("/torrentio/subtitles/{kind}/{rest:path}")
+    async def subtitles(kind: str, rest: str):
+        W.note("torrentio", "subtitles", kind=kind, id=unquote(rest).split("/")[0])
+        return {"subtitles": world.subtitles_for(f"http://127.0.0.1:{PORTS['addon']}/torrentio")}
+
+    @app.get("/torrentio/subs/{name}.srt")
+    async def sub_file(name: str):
+        return Response("1\n00:00:01,000 --> 00:00:04,000\nFake subtitle " + name + "\n\n", media_type="application/x-subrip")
 
     @app.get("/tmdb/manifest.json")
     async def m_manifest():
