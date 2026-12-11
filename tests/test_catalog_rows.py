@@ -243,3 +243,35 @@ def test_a_filter_few_titles_pass_keeps_paging_past_the_scan_limit(k, monkeypatc
         skip = r["next"]
     # 6000 titles, one in 50 is from the 90s: 120 of them, far more than one scan of 40 rounds (800 titles) finds
     assert len(seen) == 120 and len(set(seen)) == 120, (len(seen), pages)
+
+
+def test_a_catalog_page_that_fails_once_does_not_end_the_list(k, monkeypatch):
+    """One failed answer from an addon used to end that catalog for the whole scan (kept ten minutes since the paging fix), so the list stopped at the first
+    bad page. It is tried again by the next ask now, three times at most"""
+    PAGE, TOTAL = 20, 200
+    calls = {"n": 0}
+
+    async def fake_page(a, c, skip, genre=None):
+        calls["n"] += 1
+        if skip == 40 and calls["n"] < 5:
+            return None   # the page at 40 fails twice (two asks), then answers
+        return [{"id": f"tt{i:07d}", "type": "movie", "name": f"Film {i}", "poster": "https://p.example/p.jpg", "background": "https://p.example/b.jpg", "genres": ["Drama"],
+                 "releaseInfo": "2020", "imdbRating": "7.0"} for i in range(skip, min(skip + PAGE, TOTAL))]
+
+    async def banners(x):
+        return x
+    cat = ({"m": {"id": "fake", "name": "Fake"}}, {"type": "movie", "id": "top"})
+    monkeypatch.setattr(k, "catalog_page", fake_page)
+    monkeypatch.setattr(k, "home_catalogs", lambda: [cat])
+    monkeypatch.setattr(k, "catalog_genres", lambda c: [])
+    monkeypatch.setattr(k, "keep_banners", banners)
+    k.BROWSE_SCAN.clear()
+    seen, skip, rounds = [], 0, 0
+    while rounds < 30:
+        r = run(k.browse_list(PROFILE, "movie", skip, 30))
+        seen += [x["name"] for x in r["items"]]
+        rounds += 1
+        if r["next"] is None:
+            break
+        skip = r["next"]
+    assert len(seen) == TOTAL == len(set(seen)), (len(seen), rounds)
