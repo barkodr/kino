@@ -5091,6 +5091,10 @@ SEASON_WORDS = {
 }
 SEASON_GUARDED = {  # key -> [(words, genres one of which the title needs)]
     "christmas": [(re.compile(r"\bsanta(?!\s+(?:clarita|barbara|monica|fe|cruz|evita|maria|ana|rosa|sangre|lucia|muerte|teresa|clara)\b)", re.I),
+                   {"comedy", "family", "animation", "romance", "fantasy"}),
+                  # Words that mean Christmas in a name (Elf, Frosty the Snowman, Jingle All the Way, The Holiday, Noel, A Christmas Carol is already on christmas),
+                  # only with a genre that fits so Holiday Inn of the war kind or Elf Lord of the Rings don't come in
+                  (re.compile(r"\b(?:holidays?|elf|elves|snowman|frosty|rudolph|jingle|claus|noel|nativity|north pole|winter wonderland|snow angels?|candy cane|tinsel)\b", re.I),
                    {"comedy", "family", "animation", "romance", "fantasy"})],
     "halloween": [(re.compile(r"\b(?:haunted|haunting|witch|witches|vampires?|ghosts?|zombies?|werewolf|werewolves|spooky|frankenstein|dracula)\b", re.I),
                    {"horror"}),
@@ -5104,11 +5108,11 @@ SEASON_DESC = {
     "valentines": re.compile(r"\bvalentine['’]?s\s+day\b", re.I),
     "easter": re.compile(r"\beaster\s+(?:sunday|weekend|bunny|eggs?|holidays?)\b", re.I),
 }
-SEASON_SEARCH = {"christmas": ("christmas", "santa", "xmas"), "halloween": ("halloween", "haunted", "vampire", "witch"), "valentines": ("valentine",),
+SEASON_SEARCH = {"christmas": ("christmas", "santa", "xmas", "claus", "noel", "elf", "snowman", "jingle", "holiday", "reindeer", "north pole", "nativity", "winter wonderland"), "halloween": ("halloween", "haunted", "vampire", "witch"), "valentines": ("valentine",),
                  "easter": ("easter",)}
 SEASON_MIN = 8             # a season with fewer titles than this for the page's type is left out of the filter
-SEASON_SEARCH_PAGES = 5   # pages of hits (with skip) asked for each search word, so a season has more than the first page of the search
-SEASON_LOOKUPS = 250       # most names looked up for details per list, the lookups are kept for days so only the first build is slow
+SEASON_SEARCH_PAGES = 12  # pages of hits (with skip) asked for each search word, so a season has more than the first page of the search
+SEASON_LOOKUPS = 500       # most names looked up for details per list, the lookups are kept for days so only the first build is slow
 SEASON_MIN_RATING = 5.0    # titles that only fit by their words need this on IMDb (the hand picked ones don't)
 SEASON_KEEP_SECS = 12 * 3600
 SEASON_OPTIONS_WAIT = 1.5  # how long the first page waits for the season lists it doesn't have yet (they carry on in the background)
@@ -5223,7 +5227,7 @@ async def season_build(key, kind):
         if c.get("type") == kind or (kind == "series" and c.get("type") == "anime"):
             cands += [ext_preview(m, c["type"]) for m in cached_catalog(a, c) or [] if isinstance(m, dict) and m.get("id")]
     try:
-        hits = await asyncio.wait_for(asyncio.gather(*(addon_search(kind, w, pages=SEASON_SEARCH_PAGES) for w in SEASON_SEARCH[key])), 40)
+        hits = await asyncio.wait_for(asyncio.gather(*(addon_search(kind, w, pages=SEASON_SEARCH_PAGES) for w in SEASON_SEARCH[key])), 120)
     except asyncio.TimeoutError:
         hits = []
     want, asked = [], set()
