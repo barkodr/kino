@@ -5076,9 +5076,12 @@
         d.state ? `state: ${d.state}` : "", d.page ? `page: ${d.page}` : "", "steps:", ...(d.client || []).map((l) => "  " + l), "server:", ...(d.server || []).map((l) => "  " + l)].filter((l) => l !== "").join("\n"); };
     box.innerHTML = `<section class="card backups"><h2 class="set-title">Error Reports</h2>
       <p class="secondary set-hint">Sent with Report Error in a player's error box, newest first. Kept for 30 days.</p>
+      ${r.items.length ? `<button class="btn primary small" id="ercAll">Copy the Last 10</button>` : ""}
       ${r.items.length ? "" : `<div class="note">No reports yet.</div>`}
       <div class="list">${r.items.slice(0, 20).map((x, i) => `<div class="li"><span class="grow" style="white-space:normal;overflow-wrap:anywhere"><b>${esc(x.stage)}</b> ${esc(x.title || x.name || "")}${x.n > 1 ? ` <span class="secondary">×${x.n}</span>` : ""}<br><span class="secondary">${esc([x.auto ? "automatic" : "reported", x.platform, x.app && "app " + x.app, x.profile, x.message].filter(Boolean).join(" · "))}</span></span>
         <span class="r">${esc(when(x.at))}</span><button class="btn secondary small" data-erc="${i}">Copy</button></div>`).join("")}</div></section>`;
+    const all = $("#ercAll", box);
+    if (all) all.onclick = async () => { try { await navigator.clipboard.writeText(r.items.slice(0, 10).map(text).join("\n\n----\n\n")); toast("Copied the last 10"); } catch (_) { toast("Couldn't copy", 3000); } };
     $$("[data-erc]", box).forEach((b) => (b.onclick = async () => { try { await navigator.clipboard.writeText(text(r.items[Number(b.dataset.erc)])); toast("Copied"); } catch (_) { toast("Couldn't copy", 3000); } }));
   }
   // Every step of moving on to the next episode in order (the page's and the app player's), with a button that copies it as text to send on
