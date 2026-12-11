@@ -1,5 +1,6 @@
 """The Season filter on Movies and TV Shows (/api/browse?season=christmas): the hand picked lists first, then titles that fit by their own
 words, paged without copies, with the other filters, kids profiles and the banner rule applied, and the season it is now by the date"""
+import asyncio
 import datetime
 
 import pytest
@@ -310,3 +311,31 @@ def test_home_row_ends_with_cards_into_the_filter(k, stub, monkeypatch):
     # And none when neither is
     monkeypatch.setattr(k, "SEASON_MIN", 99)
     assert "ends" not in k.season_shelf([])[0]
+
+
+def test_a_season_still_being_made_shows_the_hand_picked_titles_and_carries_on(k, stub, monkeypatch):
+    """Christmas right after a restart: the full list takes a while to make. The page used to wait for all of it and time out (Couldn't load this list).
+    Now one ask waits a few seconds, shows the hand picked titles, says it is still going (next, building) and the next ask has the rest"""
+    kw = world(k, stub, monkeypatch, keyword=20)
+    real = k.season_build
+
+    async def slow(key, kind):
+        await asyncio.sleep(0.6)
+        return await real(key, kind)
+    monkeypatch.setattr(k, "season_build", slow)
+    monkeypatch.setattr(k, "SEASON_BROWSE_WAIT", 0.1)
+    k.SEASON_POOL.clear()
+    k.SEASON_BUILD.clear()
+    async def go():
+        r1 = await k.browse_list(PROFILE, "movie", 0, 60, season="christmas")
+        assert r1["building"] is True and r1["next"] == len(r1["items"]) and ids(r1)[:3] == ["tt0000001", "tt0000002", "tt0000003"]
+        got = ids(r1)
+        for _ in range(40):
+            r = await k.browse_list(PROFILE, "movie", len(got), 60, season="christmas")
+            got += ids(r)
+            if not r["next"]:
+                break
+            await asyncio.sleep(0.2)
+        return r, got
+    r, got = run(go())
+    assert r["building"] is False and len(got) == len(set(got)) and set(kw) <= set(got) and got[:3] == ["tt0000001", "tt0000002", "tt0000003"]

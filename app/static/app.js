@@ -2116,7 +2116,8 @@
     const put = (r, reset) => {
       const grid = $("#grid");
       if (reset) { grid.innerHTML = ""; shown = 0; window.scrollTo(0, 0); }
-      if (!r.items.length && reset) grid.innerHTML = val("season")
+      // Nothing yet but the server says the rest is still being made (next is set): the loading spinner stays, not "no titles"
+      if (!r.items.length && reset && !r.next) grid.innerHTML = val("season")
         ? `<div class="empty" style="grid-column:1/-1"><h2>No ${esc(seasonName(val("season")))} titles here yet</h2><p>Try another season or genre.</p></div>`
         : `<div class="empty" style="grid-column:1/-1"><h2>No matches</h2><p>Try a different filter or genre.</p></div>`;
       else grid.insertAdjacentHTML("beforeend", r.items.map(posterTile).join(""));
