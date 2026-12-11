@@ -2090,7 +2090,7 @@
       </div>
       ${genres.length ? `<div class="chips" role="group" aria-label="Genres"><button class="chip on" data-g="" aria-pressed="true">All Genres</button>${genres.map((g) => `<button class="chip" data-g="${esc(g)}" aria-pressed="false">${esc(g)}</button>`).join("")}</div>` : ""}
       <div class="grid" id="grid"></div>
-      <div class="grid-more" id="gridMore" hidden><span class="spin small"></span>Loading more</div></main>`;
+      <div class="grid-more" id="gridMore" hidden></div></main>`;
     wireTopbar();
     // Everything comes from the server a page at a time with the filters applied, and the next page loads as you get
     // near the bottom. Changing a filter starts again from the top
@@ -2112,6 +2112,19 @@
       if (h !== location.hash) try { history.replaceState(history.state, "", h); } catch (_) {}
     };
     let next = 0, seq = 0, busy = false, shown = 0;
+    // The bottom of the list says what is happening: a spinner while the next page is coming, a Load More button when there is more (the remote can
+    // press it, so more can always be asked for even when the scroll never says so), and when that is all there is, that it is all, with how many
+    const drawMore = () => {
+      const m = $("#gridMore");
+      if (!m) return;
+      const had = !!document.activeElement && document.activeElement.id === "moreBtn";
+      m.hidden = !shown && !next;
+      m.innerHTML = busy ? `<span class="spin small"></span>Loading more` : next ? `<button class="btn secondary" id="moreBtn">Load More</button>` : shown ? `<span>That's all of them, ${shown} ${shown === 1 ? noun : noun + "s"}</span>` : "";
+      const b = $("#moreBtn", m);
+      if (b) b.onclick = () => load(false);
+      // The remote was on the button when it was swapped for the spinner: it goes to the last title meanwhile, and back on the button when that is there again
+      if (had) { const t = b || $$("#grid .tile").pop(); if (t) t.focus({ preventScroll: true }); }
+    };
     const query = () => `/api/browse?kind=${kind}&genres=${encodeURIComponent(picked.join(","))}&decade=${val("decade") || 0}&minr=${val("minr") || 0}&src=${val("src")}&sort=${val("sort")}&season=${encodeURIComponent(val("season"))}&q=${encodeURIComponent(val("q").trim())}`;
     const put = (r, reset) => {
       const grid = $("#grid");
@@ -2124,7 +2137,7 @@
       shown += r.items.length;
       next = r.next;
       $("#count").textContent = `${shown}${next ? "+" : ""} ${noun}${shown === 1 ? "" : "s"}${r.library != null && val("src") !== "ext" ? ` · ${r.library} in your library` : ""}`;
-      $("#gridMore").hidden = !next;
+      drawMore();
       if (LITE) recycleSoon();
       fill();
     };
@@ -2133,6 +2146,7 @@
       if (busy && !reset) return;
       if (reset) remember();
       busy = true;
+      if (!reset) drawMore();
       // A season looked up for the first time can take a few seconds, so a slow answer shows that it is loading instead of the old list
       const slow = reset ? setTimeout(() => { const g = $("#grid"); if (g && my === seq) g.innerHTML = `<div class="grid-more" style="grid-column:1/-1" role="status"><span class="spin small"></span>Loading</div>`; }, 400) : 0;
       try {
@@ -2144,6 +2158,7 @@
       }
       clearTimeout(slow);
       busy = false;
+      if (my === seq && $("#gridMore")) drawMore();
       // The fill inside put() ran while this was still busy and did nothing: ask again now, so a short page (a filter that few titles pass) keeps
       // loading until the grid is long enough instead of waiting for a scroll that a TV remote never makes on a grid that is not tall enough
       if (my === seq && n === ROUTE_N) fill();

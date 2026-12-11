@@ -4459,16 +4459,23 @@ async def browse_list(p, kind, skip=0, limit=60, genres=(), decade=0, minr=0.0, 
             BROWSE_SCAN[skey] = st
         st["at"] = time.time()
         ext, offs, live, seen, seen_t = st["ext"], st["offs"], st["live"], st["seen"], st["seen_t"]
-        rounds = 0
+        rounds, skip_round = 0, set()   # skip_round: catalogs whose page failed during this ask, tried again by the next one
         while live and len(ext) < need and rounds < 40:
             rounds += 1
-            idx = sorted(live)
+            idx = sorted(live - skip_round)
+            if not idx:
+                break
             pages = await asyncio.gather(*(catalog_page(cats[i][0], cats[i][1], offs[i], g0) for i in idx))
             batch = []
             for i, metas in zip(idx, pages):
                 # An addon that's down is left out of this page instead of holding the whole list up
                 if metas is None:
-                    live.discard(i)
+                    # A page that failed (an addon slow or down for a moment) is tried again by the next ask, three times at most, instead of ending that catalog for the
+                    # whole scan (which the scan now keeps for ten minutes: one bad answer cut the list short for everyone after it)
+                    st.setdefault("fails", {})[i] = st.setdefault("fails", {}).get(i, 0) + 1
+                    skip_round.add(i)
+                    if st["fails"][i] >= 3:
+                        live.discard(i)
                     continue
                 if not metas:
                     live.discard(i)
