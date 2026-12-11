@@ -276,6 +276,11 @@
     if (TV) $("#handGo", card).focus({ preventScroll: true });  // a remote cannot reach a card that floats over the page, so it takes the focus
   }
 
+  // A server error or no answer at all is reported (see autoReport); the report calls themselves and the playback log never are
+  function apiFail(method, url, status, why) {
+    if (/^\/api\/(error-report|playlog|clientlog)/.test(url) || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+    autoReport("api", `${method} ${url.split("?")[0].replace(/\/(s?[0-9a-f]{8,}|tt\d+[:\d]*)/g, "/…")} ${status || "no answer"} ${String(why || "").slice(0, 100)}`);
+  }
   // Gives up after 20 seconds so a stalled connection cant leave a page on its skeleton for ever, sig is an optional abort from the caller
   async function api(url, body, method, sig) {
     const opt = { method: method || (body !== undefined ? "POST" : "GET"), headers: { "X-Kino": "1" }, credentials: "same-origin" };
@@ -290,7 +295,8 @@
       r = await fetch(url, opt);
       try { j = await r.json(); } catch (_) {}
     } catch (e) {
-      if (e.name === "AbortError" && !(sig && sig.aborted)) { const te = new Error("The server took too long to answer"); te.status = 0; throw te; }
+      if (e.name === "AbortError" && !(sig && sig.aborted)) { const te = new Error("The server took too long to answer"); te.status = 0; apiFail(opt.method, url, 0, te.message); throw te; }
+      if (e.name !== "AbortError") apiFail(opt.method, url, 0, e.message);
       throw e;
     } finally { clearTimeout(tm); }
     if (r.status === 409) { ME.profile = null; location.hash = "#/profiles"; throw new Error("pick profile"); }
@@ -298,17 +304,53 @@
       ME.admin = null;
       throw new Error((j && j.detail) || "Sign in as admin to do that");
     }
+    if (r.status >= 500) apiFail(opt.method, url, r.status, (j && j.detail) || "");
     if (!r.ok) { const e = new Error((j && j.detail) || (r.status >= 500 ? `The server couldn't open that (error ${r.status})` : `Request failed (${r.status})`)); e.status = r.status; throw e; }
     if (r.status === 202) return { ...j, _pending: true };
     return j;
   }
 
+  // Error reports. Every error the page hits is sent to the server by itself (Settings, Send Error Reports Automatically, on unless it is turned off),
+  // once per kind and message a minute and at most 30 a visit, so a loop can't flood it. The server counts the same error again instead of adding it.
+  // Report Error buttons (every error box and error page) send the same thing by hand and add the player's state. 4xx answers are not errors (a wrong
+  // code, a missing title), only broken pages, scripts and servers (5xx, no answer) are
+  const ERR_SEEN = new Map();
+  let ERR_SENT = 0;
+  const autoReportOn = () => !!(ME && ME.profile && !(ME.profile.prefs && ME.profile.prefs.auto_error_reports === false));
+  const errContext = () => {
+    const i = typeof pl !== "undefined" && pl.info ? pl.info : {};
+    return { app: typeof ANDROID !== "undefined" && ANDROID && window.KinoAndroid.version ? window.KinoAndroid.version() : "web", fid: i.id || "", page: location.hash.split("?")[0],
+      title: typeof pl !== "undefined" && pl.el && !pl.el.hidden && $("#pTitle") ? $("#pTitle").textContent : "", events: typeof EVLOG !== "undefined" ? EVLOG.slice(-40) : [],
+      state: `${TV ? "tv " : ""}${typeof pl !== "undefined" ? (pl.mode || "") : ""}`.trim() };
+  };
+  function autoReport(kind, message) {
+    try {
+      if (OFFLINE || !autoReportOn()) return;
+      const msg = String(message || "").slice(0, 300), key = kind + msg, now = Date.now();
+      if (ERR_SENT >= 30 || now - (ERR_SEEN.get(key) || 0) < 60000) return;
+      ERR_SEEN.set(key, now); ERR_SENT++;
+      fetch("/api/error-report", { method: "POST", keepalive: true, credentials: "same-origin", headers: { "X-Kino": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ auto: true, kind, stage: kind, message: msg, ...errContext() }) }).catch(() => {});
+    } catch (_) {}
+  }
+  const reportBtn = (stage, message) => `<button class="btn secondary small" data-report="${esc(String(message || "").slice(0, 300))}" data-stage="${esc(stage)}">Report Error</button>`;
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest("[data-report]");
+    if (!b) return;
+    e.preventDefault();
+    reportError(b.dataset.stage || "error", b.dataset.report, b);
+  });
   // Anything that throws without being caught ends up as a short message instead of nothing happening
   window.addEventListener("unhandledrejection", (e) => {
     const r = e.reason, m = r && r.message;
     if (!m || m === "pick profile" || (r && r.name === "AbortError")) return;
     console.warn(r);
+    if (!(r && r.status && r.status < 500)) autoReport("script", `${m} ${r && r.stack ? String(r.stack).split("\n")[1] || "" : ""}`);
     toast(m.length > 90 ? "Something went wrong" : m, 5000);
+  });
+  window.addEventListener("error", (e) => {
+    if (e.target && e.target !== window) return;   // a picture or script that didn't load, those have their own handling
+    autoReport("script", `${e.message || "error"} ${e.filename ? e.filename.split("/").pop() : ""}:${e.lineno || 0}`);
   });
 
   // Broken poster or logo images get swapped for a fallback, done here cause the csp blocks inline onerror
@@ -2092,7 +2134,7 @@
         if (my === seq && n === ROUTE_N && $("#grid")) put(r, reset);
       } catch (_) {
         const g = $("#grid");
-        if (reset && my === seq && g && $(".grid-more", g)) g.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>Couldn't load this list</h2><p>Try again in a moment.</p></div>`;
+        if (reset && my === seq && g && $(".grid-more", g)) g.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>Couldn't load this list</h2><p>Try again in a moment.</p>${reportBtn("list", "Couldn't load this list")}</div>`;
       }
       clearTimeout(slow);
       busy = false;
@@ -4072,6 +4114,7 @@
       </section>
       ${pbCard("pbSources", "Sources and Loading", "How Kino starts a video and what it does when a copy doesn't work.")}
         ${toggle("pFake", pr.auto_next_source, "Switch Sources Automatically", "When a copy turns out to be a 30 second placeholder (TorBox sends one when a download didn't really finish) or keeps buffering, the next source plays by itself instead of asking")}
+        ${toggle("pAutoErr", pr.auto_error_reports !== false, "Send Error Reports Automatically", "When something breaks on this device (a page that won't load, a video that won't start, a server error) a short report goes to the server by itself, so it can be fixed without you having to tell anyone. It holds what was playing and the last few steps, never passwords or links with keys. Turn off to send reports only with the Report Error button")}
         ${toggle("pEngSrc", pr.english_sources !== false, "English Sources Only", "Hides sources in other languages (Russian, Hindi, Italian and so on). English, German and French stay: German and French ones are listed apart, after the English ones, and only play when you pick one (or set your Audio Language to German or French). If nothing else is left they all show")}
         ${toggle("pLoadStats", pr.load_stats !== false, "Loading Details", "Shows what Kino is doing while a video starts, like the speed and audio track")}
       </section>
@@ -4119,14 +4162,14 @@
     wireSoundSettings(app);
     drawInterests();
     const saveP = async (ev) => {
-      const prefs = { audio_lang: $("#pAudioL").value, sub_lang: $("#pSubL").value, sub_size: $("#pSubS").value, sub_color: $("#pSubC").value, sub_bg: $("#pSubB").value, autoplay: $("#pAuto").checked, skip_intro: $("#pSkip").checked, share_events: $("#pShare").checked, blur_watched: $("#pBlur").checked, still_watching: Number($("#pStillAfter").value), load_stats: $("#pLoadStats").checked, previews: $("#pPrev").checked, preview_sound: $("#pPrevSnd").checked, auto_next_source: $("#pFake").checked, live_all_countries: $("#pLiveAll").checked, live_english: $("#pLiveEng").checked, english_sources: $("#pEngSrc").checked };
+      const prefs = { audio_lang: $("#pAudioL").value, sub_lang: $("#pSubL").value, sub_size: $("#pSubS").value, sub_color: $("#pSubC").value, sub_bg: $("#pSubB").value, autoplay: $("#pAuto").checked, skip_intro: $("#pSkip").checked, share_events: $("#pShare").checked, blur_watched: $("#pBlur").checked, still_watching: Number($("#pStillAfter").value), load_stats: $("#pLoadStats").checked, previews: $("#pPrev").checked, preview_sound: $("#pPrevSnd").checked, auto_next_source: $("#pFake").checked, live_all_countries: $("#pLiveAll").checked, live_english: $("#pLiveEng").checked, english_sources: $("#pEngSrc").checked, auto_error_reports: $("#pAutoErr").checked };
       const r = await api("/api/profile", { prefs }, "PUT");
       ME.profile = r.profile;
       applyPrefs();
       const said = ev && ev.target && ev.target.closest(".pb-card") ? $(".pb-saved", ev.target.closest(".pb-card")) : null;
       if (said) { said.textContent = "Saved"; clearTimeout(said._t); said._t = setTimeout(() => { said.textContent = ""; }, 1800); }
     };
-    ["pAudioL", "pSubL", "pSubS", "pSubC", "pSubB", "pAuto", "pSkip", "pBlur", "pShare", "pStillAfter", "pLoadStats", "pFake", "pPrev", "pPrevSnd", "pLiveEng", "pLiveAll", "pEngSrc"].forEach((id) => $("#" + id).addEventListener("change", saveP));
+    ["pAudioL", "pSubL", "pSubS", "pSubC", "pSubB", "pAuto", "pSkip", "pBlur", "pShare", "pStillAfter", "pLoadStats", "pFake", "pPrev", "pPrevSnd", "pLiveEng", "pLiveAll", "pEngSrc", "pAutoErr"].forEach((id) => $("#" + id).addEventListener("change", saveP));
     const su = $("#pSurr"); if (su) su.onchange = () => {
       try { localStorage.setItem(SURR_KEY, su.value); } catch (_) {}
       try { if (window.KinoAndroid && typeof window.KinoAndroid.setSurround === "function") window.KinoAndroid.setSurround(su.value); } catch (_) {}
@@ -5015,12 +5058,12 @@
     const box = $("#errorReports");
     if (!r || !box) return;
     const text = (x) => { const t = new Date(x.at * 1000), d = x.detail || {};
-      return [`${t.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${t.toLocaleTimeString()}  ${x.platform || ""}  app ${x.app || "?"}  ${x.profile || ""}`, `${x.title || x.name || ""}  ${x.media || ""}`, `${x.stage}: ${x.message}`,
-        d.state ? `state: ${d.state}` : "", "page:", ...(d.client || []).map((l) => "  " + l), "server:", ...(d.server || []).map((l) => "  " + l)].filter((l) => l !== "").join("\n"); };
+      return [`${t.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${t.toLocaleTimeString()}  ${x.auto ? "automatic" : "reported"}${x.n > 1 ? " x" + x.n : ""}  ${x.platform || ""}  app ${x.app || "?"}  ${x.profile || ""}`, `${x.title || x.name || ""}  ${x.media || ""}`, `${x.stage}: ${x.message}`,
+        d.state ? `state: ${d.state}` : "", d.page ? `page: ${d.page}` : "", "steps:", ...(d.client || []).map((l) => "  " + l), "server:", ...(d.server || []).map((l) => "  " + l)].filter((l) => l !== "").join("\n"); };
     box.innerHTML = `<section class="card backups"><h2 class="set-title">Error Reports</h2>
       <p class="secondary set-hint">Sent with Report Error in a player's error box, newest first. Kept for 30 days.</p>
       ${r.items.length ? "" : `<div class="note">No reports yet.</div>`}
-      <div class="list">${r.items.slice(0, 20).map((x, i) => `<div class="li"><span class="grow" style="white-space:normal;overflow-wrap:anywhere"><b>${esc(x.stage)}</b> ${esc(x.title || x.name || "")}<br><span class="secondary">${esc([x.platform, x.app && "app " + x.app, x.profile, x.message].filter(Boolean).join(" · "))}</span></span>
+      <div class="list">${r.items.slice(0, 20).map((x, i) => `<div class="li"><span class="grow" style="white-space:normal;overflow-wrap:anywhere"><b>${esc(x.stage)}</b> ${esc(x.title || x.name || "")}${x.n > 1 ? ` <span class="secondary">×${x.n}</span>` : ""}<br><span class="secondary">${esc([x.auto ? "automatic" : "reported", x.platform, x.app && "app " + x.app, x.profile, x.message].filter(Boolean).join(" · "))}</span></span>
         <span class="r">${esc(when(x.at))}</span><button class="btn secondary small" data-erc="${i}">Copy</button></div>`).join("")}</div></section>`;
     $$("[data-erc]", box).forEach((b) => (b.onclick = async () => { try { await navigator.clipboard.writeText(text(r.items[Number(b.dataset.erc)])); toast("Copied"); } catch (_) { toast("Couldn't copy", 3000); } }));
   }
@@ -5300,15 +5343,14 @@
   // Every message the player shows is an error, so each one has Report Error: one report to the server (Server page, Error Reports) with what was
   // playing, the message and the page's last steps. After it is sent the button says so and is switched off
   async function reportError(stage, message, btn) {
-    const i = pl.info || {};
     if (btn) btn.disabled = true;
     try {
-      await api("/api/error-report", { stage, message, fid: i.id || START.fid || "", title: [$("#pTitle") && $("#pTitle").textContent, $("#pSub") && $("#pSub").textContent].filter(Boolean).join(" "),
-        app: ANDROID && window.KinoAndroid.version ? window.KinoAndroid.version() : "web", events: EVLOG.slice(-40), state: `${pl.mode || ""} ${pl.decision || ""} ${TV ? "tv" : ""}`.trim() });
+      await api("/api/error-report", { stage, message, kind: "manual", ...errContext() });
       if (btn) btn.textContent = "Reported, thanks";
     } catch (e) { if (btn) { btn.disabled = false; btn.textContent = "Couldn't send, try again"; } }
   }
   function showMsg(title, text, actions = "") {
+    autoReport("player", `${title}: ${text}`);
     loadHide();
     const m = $("#pMsg");
     const rb_ = `<button class="btn secondary small" id="errReport">Report Error</button>`;
@@ -7854,7 +7896,7 @@
       $("#dlList").innerHTML = `<div class="empty"><h2>Downloads aren't available here</h2><p>${TV ? "Downloads are for phones, tablets and computers." : kidsMode() ? "Downloads aren't available on kids profiles." : "This browser can't keep files for offline. On an iPhone, add Kino to your Home Screen first, then open it from there."}</p></div>`;
       return;
     }
-    try { await loadOffline(); } catch (e) { $("#dlList").innerHTML = `<div class="empty"><h2>Couldn't load downloads</h2><p>${esc(e.message)}</p></div>`; return; }
+    try { await loadOffline(); } catch (e) { $("#dlList").innerHTML = `<div class="empty"><h2>Couldn't load downloads</h2><p>${esc(e.message)}</p>${reportBtn("downloads", `Couldn't load downloads: ${e.message}`)}</div>`; autoReport("downloads", e.message); return; }
     if (n !== ROUTE_N) return;
     const urls = new Map();  // the pictures keep their address between redraws, so nothing flickers while the numbers move
     const open = new Map();  // key -> open or shut, only changed when the person taps a show
@@ -8245,8 +8287,9 @@
         return;
       }
       LAST_PAGE = location.hash.split("?")[0];  // the error page is what is on screen now, going back from it is a change of page too
+      autoReport("page", `${location.hash.split("?")[0] || "#/"} ${e.message}`);
       app.innerHTML = (ME.profile ? topbar("") : "") + `<main class="page"><div class="empty"><h2>Something went wrong</h2><p>${esc(e.message)}</p>
-        <a class="btn secondary small" href="#/home">Go Home</a></div></main>`;
+        <a class="btn secondary small" href="#/home">Go Home</a> ${reportBtn("page", `${location.hash.split("?")[0] || "#/"} ${e.message}`)}</div></main>`;
       if (ME.profile) wireTopbar();
     }
   }

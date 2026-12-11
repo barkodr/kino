@@ -235,8 +235,8 @@ def test_error_report_is_kept_scrubbed_and_limited(fid):
         r = await c.post("/api/error-report", json={"stage": "start failed", "message": "The source took too long https://cdn.example.com/a/b.mkv?sig=xyz", "fid": "s123",
                                                     "title": "Dunkirk", "app": "5.8", "events": ["chain_start ep=tt1:1:2", "lookup_ok n=3 https://x.example.com/y?token=1"], "state": "native"})
         out.append(r.status_code)
-        for _ in range(25):
-            r = await c.post("/api/error-report", json={"message": "again"})
+        for i in range(25):
+            r = await c.post("/api/error-report", json={"message": f"again {i}"})   # the same message is counted on one row, so each is different
             out.append(r.status_code)
         out.append((await c.get("/api/admin/error-reports")).status_code)   # not the admin
         await c.aclose()
@@ -247,3 +247,31 @@ def test_error_report_is_kept_scrubbed_and_limited(fid):
     d = json.loads(row["detail"])
     assert "cdn.example.com" in row["message"] and "sig=xyz" not in row["message"] and "token=1" not in " ".join(d["client"])
     assert row["stage"] == "start failed" and row["app"] == "5.8" and row["media"] == "s123"
+
+
+def test_automatic_error_reports_are_counted_and_can_be_switched_off(fid):
+    async def go():
+        c = await client()
+        a = (await c.post("/api/error-report", json={"auto": True, "kind": "api", "stage": "api", "message": "GET /api/home 500 boom"})).json()
+        b = (await c.post("/api/error-report", json={"auto": True, "kind": "api", "stage": "api", "message": "GET /api/home 500 boom"})).json()
+        prof = (await c.get("/api/profile")).json() if False else None
+        await c.aclose()
+        return a, b
+    a, b = asyncio.run(go())
+    assert a == {"ok": True} and b.get("counted") is True
+    rows = kino.db().q("SELECT n, auto, kind FROM error_reports WHERE message = 'GET /api/home 500 boom'")
+    assert len(rows) == 1 and rows[0]["n"] == 2 and rows[0]["auto"] == 1 and rows[0]["kind"] == "api"
+    # Switched off for the profile: nothing is kept
+    p = kino.db().q("SELECT * FROM profiles LIMIT 1")[0]
+    prefs = json.loads(p["prefs"] or "{}")
+    kino.db().q("UPDATE profiles SET prefs = ? WHERE id = ?", (json.dumps({**prefs, "auto_error_reports": False}), p["id"]))
+    try:
+        async def off():
+            c = await client()
+            r = (await c.post("/api/error-report", json={"auto": True, "kind": "script", "stage": "script", "message": "never kept"})).json()
+            await c.aclose()
+            return r
+        assert asyncio.run(off()).get("skipped") is True
+        assert not kino.db().q("SELECT 1 FROM error_reports WHERE message = 'never kept'")
+    finally:
+        kino.db().q("UPDATE profiles SET prefs = ? WHERE id = ?", (p["prefs"], p["id"]))
