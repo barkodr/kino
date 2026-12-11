@@ -222,7 +222,6 @@ SELECT_BUG = known_bug("on the TV a Select with the controls hidden does not pau
 
 @pytest.mark.parametrize("screen", SCREENS)
 @pytest.mark.parametrize("auto", [True, False], ids=["switches-by-itself", "asks-first"])
-@BREAK_BUG
 def test_a_source_that_breaks_while_playing_moves_on(fresh_sandbox, br, record, screen, auto):
     """The source's address stops answering in the middle of the film. With Switch Sources Automatically on the next source plays by itself; with it off (the
     default) the player says so after a few seconds ("This source keeps buffering", Next Source) and Next Source moves on. Either way it ends playing from
@@ -257,7 +256,9 @@ def test_a_source_that_breaks_while_playing_moves_on(fresh_sandbox, br, record, 
                     other = m.group(1)
             if other and bad:
                 break
-            time.sleep(0.4)
+            # Not time.sleep: the sandbox's browser asks this Python code about every request (the harness' route), so while the test sleeps the page's own
+            # requests (the move to the next source included) wait for it and the start looked hung ("The server took too long to answer")
+            s.page.wait_for_timeout(400)
         msg = s.js("() => { const m = document.getElementById('pMsg'); return m && !m.hidden ? m.innerText : '' }")
         record.update(sid=sid, other=other, marked_bad=bad, asked_first=clicked, message=msg, timeline=s.loader_timeline(t0)[-10:])
         if not auto:
@@ -401,7 +402,6 @@ def test_movies_page_keeps_loading_more_on_a_tv(sandbox, br, record, screen, fil
 # ---------------------------------------------------------------- Select with the controls gone
 
 @pytest.mark.parametrize("screen", TV_SCREENS)
-@SELECT_BUG
 def test_select_with_the_controls_hidden_is_play_and_pause_on_a_tv(fresh_sandbox, br, record, screen):
     sb = fresh_sandbox
     sb.control(torbox={"mode": "instant"})
