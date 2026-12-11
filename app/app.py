@@ -9859,6 +9859,10 @@ async def play2_source_failed(pid: str, request: Request, p=Depends(current_prof
         pos = max(0.0, float(b.get("pos") or 0))
     except (TypeError, ValueError, OverflowError):
         pos = 0.0
+    # A late or repeated report for a source the play has already moved on from (a double press on Next Source, the player giving up twice) changes
+    # nothing: it used to start the whole move again and skip the source that was just got ready
+    if fid and job.get("fid") and fid != job["fid"] and job["state"] in ("working", "ready"):
+        return play2_view(job)
     lim = mark_stream_bad(fid, why) if fid.startswith("s") else {}
     kill_play2(job)
     if lim.get("limit"):

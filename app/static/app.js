@@ -495,6 +495,9 @@
     };
     document.addEventListener("click", (e) => { if (heldOpen) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
     document.addEventListener("keydown", (e) => {
+      // The player is over the page: the focus can still be on the card that started it (the web player does not take it), and a Select there was taken as
+      // "hold OK on the card", so it never reached the player (it did not pause) and the key coming up pressed the card again. Not while the player is up
+      if (!pl.el.hidden) return;
       // The key you are still holding when the sheet opens keeps repeating, it must not press a button in it
       if (e.key === "Enter" && (heldOpen || (e.repeat && Date.now() - sheetAt < 900))) { e.preventDefault(); e.stopImmediatePropagation(); return; }
       const el = !sheetClose && e.target.closest && e.target.closest("[data-cw]");
@@ -506,6 +509,7 @@
       hold = { el, fired: false, t: setTimeout(() => { hold.fired = true; cwSheet(el); }, 550) };
     }, true);
     document.addEventListener("keyup", (e) => {
+      if (!pl.el.hidden) { if (hold) { clearTimeout(hold.t); hold = null; } return; }
       if (e.key === "Enter" && heldOpen) {
         e.preventDefault(); e.stopImmediatePropagation();
         if (hold) { clearTimeout(hold.t); hold = null; }
@@ -3030,7 +3034,14 @@
     moveSource(fid, from, why);
     return true;
   }
+  let MOVING = null;
   async function moveSource(fid, from, why) {
+    // A second press on Next Source (or the player giving up on the same source twice) while the move is already going changes nothing
+    if (MOVING === fid) return;
+    MOVING = fid;
+    try { await moveSource2(fid, from, why); } finally { if (MOVING === fid) MOVING = null; }
+  }
+  async function moveSource2(fid, from, why) {
     const tok = PLAY_N, keep = SOURCES, inPlace = !!(SOURCES && SOURCES.inPlace);
     hlog("next_source", { from: fid, why: why || "" });
     // The loading screen carries it (up already when the start was still going, brought up when a source broke while playing)
