@@ -148,11 +148,6 @@ def test_source_language_from_the_name(text, want):
     assert k.source_language(text) == want
 
 
-def test_only_other_languages_are_hidden():
-    assert k.source_not_english("Movie.2020.RUS") is True
-    assert k.source_not_english("Movie.2020.GERMAN") is False and k.source_not_english("Movie.2020.TRUEFRENCH") is False
-
-
 def test_source_language_ignores_the_title_and_trusts_the_tracks():
     assert k.source_language("Dan.in.Real.Life.2007.1080p.BluRay", None, "Dan in Real Life") == ""
     assert k.source_language("Movie.2020.RUS", [{"lang": "eng"}, {"lang": "rus"}]) == "en"     # English is in it

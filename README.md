@@ -57,10 +57,6 @@ systemctl start kino
 
 It checks the backup isn't damaged first, and keeps the current database next to it as `kino-before-restore-*.db` in `/var/lib/kino`, so a restore can be undone. `app.py backup` makes one by hand.
 
-## TorBox first
-
-When a film or episode isn't on the Storage Box yet but it's already finished in your TorBox account, Kino plays it from TorBox before trying any public domain copy. It matches by title and year (or show, season and episode), goes through the same player as the library (so mkv, other audio tracks and addon subtitles all work), and saves progress like everything else. The TorBox key is read from the sync's `/root/torbox-sync/.env`, so nothing new needs setting up. Only files from your own account are used, through the TorBox api.
-
 ## Surround sound
 
 Kino spots which sources carry surround (any layout with 3 or more channels: 3.0, 4.0 or quad, 4.1, 5.0, 5.1, 6.1, 7.1, Dolby Atmos) and keeps it on a device that asks for it. Stereo is still the default, so phones, offline copies and casts are unchanged.
@@ -177,6 +173,19 @@ If you can still get in from somewhere on the list, change it under Settings > A
 | Unban an ip from fail2ban | `fail2ban-client set kino unbanip 1.2.3.4` |
 | Redeploy without a push | `kino-update` |
 | See deploys | the Actions tab on GitHub |
+
+## Project map
+
+`graphify-out/` is a map of the whole project made with graphify: every file, function, class and doc as a node, and how they call, import and describe each other as edges, grouped into communities (the Server API, the web player, the Android player, the sandbox and so on). Read `graphify-out/GRAPH_REPORT.md` first (the biggest hubs, surprising links, the communities), open `graphify-out/graph.html` in a browser to look around, or ask it questions:
+
+```
+graphify query "how does a start reach the first picture"
+graphify path "playEpisode" "play2_run"
+graphify explain "file_info"
+graphify update .            # after changes: re-reads only what changed
+```
+
+`.graphifyignore` leaves out pictures, the vendored player library and the app build. The map is rebuilt after big changes, `git log graphify-out` says when it last was.
 
 ## Whats where
 
