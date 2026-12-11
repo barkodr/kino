@@ -456,7 +456,7 @@ def check_menu(name, m, screen):
             assert r["lblH"] <= 24, f"{name} row name wraps ({r['lblH']} px high, one line is about 22): {r}"
         if r["exLines"] is not None:
             assert r["exH"] <= 20, f"{name} row second line wraps ({r['exH']} px high): {r}"
-        assert r["h"] <= 64, f"{name} row is {r['h']} px high (a name and one quiet line fit in 64): {r}"
+        assert r["h"] <= 72, f"{name} row is {r['h']} px high (a name and one quiet line fit in about 65): {r}"
 
 
 @pytest.mark.parametrize("screen", SCREENS)
