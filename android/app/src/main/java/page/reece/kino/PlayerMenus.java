@@ -176,7 +176,7 @@ abstract class PlayerMenus extends PlayerDialogs {
                             x.optString("sound").isEmpty() ? "" : "Sound " + x.optString("sound"), x.optString("addon"));
                     boolean on = id.equals(fid);
                     View v = item2(Play2Info.nice(x.optString("label")), extra, on, on ? null : () -> pickSource(id));
-                    if (on || firstOn == null) firstOn = v;
+                    if (!on && firstOn == null) firstOn = v;   // the playing source is not selectable, the focus starts on the first one that is
                 }
                 if (srcs == null || srcs.length() == 0) item("No other sources for this video", false, null);
                 break;

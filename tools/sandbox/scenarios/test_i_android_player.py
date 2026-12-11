@@ -474,11 +474,13 @@ def test_loader_controls_and_every_menu_with_screenshots(device_app, record):
         time.sleep(2.5)
         record["loader"] = shot(s, "loader")
         assert native_player_open(), "the player is not up on its loader"
+        assert wait_log("first_frame", 90), "the first picture never came\n" + app_log()   # the loader's own animation moves too, so the picture is waited for by the log
         assert wait_playing(s), "never got to a moving picture"
         time.sleep(5)
         assert not bar_is_up(), "the bar should be hidden after a few seconds of play"
         key("Up")        # the bar comes up, Play has the focus
         time.sleep(1.2)
+        record["after_up"] = shot(s, "after-up")
         assert bar_is_up(), "Up should bring the bar up"
         record["controls"] = shot(s, "controls")
         # Right along the bar: Forward 10, (Intro), Subtitles, Audio, Speed, Sources, Player. Each menu opens with Enter and closes with Back (the bar stays)
@@ -733,10 +735,18 @@ def test_one_back_leaves_the_player_with_no_loader_after_it(device_app, record, 
             for _ in range(5):
                 key("Right")         # Forward 10, Subtitles, Audio, Speed, Sources
             key("Enter")
-            time.sleep(1.2)
+            time.sleep(2)
+            record["sources_open"] = shot(s, "menu-sources-open")
             key("Down")              # another source than the one playing (the playing one is first)
+            time.sleep(0.8)
+            record["sources_down"] = shot(s, "menu-sources-down")
             key("Enter")
-            time.sleep(1.5)
+            # the player says when it has started the other source (a menu that was still open would make the Back close the menu, which is right)
+            end = time.time() + 20
+            while time.time() < end and "player_source_picked" not in handoff_stages(device_app):
+                time.sleep(1)
+            assert "player_source_picked" in handoff_stages(device_app), "no other source was picked"
+            time.sleep(3)
             assert wait_playing(s, 80), "the other source never played"
             time.sleep(2)
         else:
