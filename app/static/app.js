@@ -7151,6 +7151,9 @@
     const dirs = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
     const d = dirs[e.key];
     if (!d || e.altKey || e.ctrlKey || e.metaKey) return;
+    // Kino Wrapped moves the remote itself (wrapped.js): up reaches the close and sound buttons, down goes on to the next slide. This used to move the
+    // focus by position and scroll the slides under it, so those buttons could not be reached
+    if (document.querySelector(".kw")) return;
     let cur = document.activeElement;
     // Moving the text cursor, until it reaches the end of the text (right) or the start (left): then the remote moves on to the buttons next to the box
     if (cur && cur.matches("input[type=search], input[type=text], input:not([type])") && d[0] && cur.value) {
