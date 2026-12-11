@@ -294,8 +294,11 @@ def test_report_error_saves_a_report_the_admin_can_read(fresh_sandbox, br, recor
         items = sb.client(admin=True).get("/api/admin/error-reports").json()["items"]
         record.update(box=box, label=label, reports=[{k: x.get(k) for k in ("stage", "message", "platform", "app", "title", "media")} for x in items][:3])
         assert label == "Reported, thanks", label
-        assert len(items) == 1, f"{len(items)} reports"
-        r = items[0]
+        # The server also files its own report when a start fails (auto = 1): the one from the button is the other one, and there is exactly one of those
+        mine = [x for x in items if not x.get("auto")]
+        assert len(mine) == 1, f"{len(mine)} reports from the button ({len(items)} in all)"
+        assert len(items) <= 2, f"{len(items)} reports for one failed start"
+        r = mine[0]
         assert "didn't start" in r["stage"] and r["message"] and r["platform"], r
         assert r["detail"]["client"], "the report has none of the page's recent steps"
         assert not re.search(r"https?://|token=|sig=", " ".join(r["detail"]["client"] + r["detail"]["server"]) + r["message"]), "an address or key got into the report"
