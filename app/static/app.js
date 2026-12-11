@@ -2263,7 +2263,7 @@
       let r;
       if (kept) r = kept.r;
       else {
-        box.innerHTML = `<div class="sk sk-line" style="width:200px;margin-top:32px"></div><div class="row posters">${Array.from({ length: 8 }, () => '<div class="sk sk-poster"></div>').join("")}</div>`;
+        box.innerHTML = `<p class="secondary s-more s-wait" role="status"><span class="spin small"></span>Searching</p><div class="sk sk-line" style="width:200px;margin-top:12px"></div><div class="row posters">${Array.from({ length: 8 }, () => '<div class="sk sk-poster"></div>').join("")}</div>`;
         try { r = await api("/api/search?q=" + encodeURIComponent(q), undefined, undefined, sc.signal); }
         catch (e) {
           if (sc.signal.aborted || my !== seq || n !== ROUTE_N || !$("#sres") || e.message === "pick profile") return;
@@ -2272,7 +2272,7 @@
         }
       }
       if (my !== seq || n !== ROUTE_N || !$("#sres")) return;
-      let ext = [], extDone = false, vids = [], vidsDone = !HAS_VIDEO_ADDON, ideas = [], ideaNote = "", personFound = false;
+      let ext = [], extDone = true, vids = [], vidsDone = true, ideas = [], ideaNote = "", personFound = false;
       if (kept) ({ ext, extDone, vids, vidsDone, ideas, ideaNote, personFound } = kept);
       const draw = () => {
         SEARCH_LAST = { q, r, ext, extDone, vids, vidsDone, ideas, ideaNote, personFound, at: Date.now() };
@@ -2299,26 +2299,28 @@
         SEARCH_EMBEDS = r.embeds || [];
         const liveRow = searchRow("live", "Live TV", [...(r.channels || []), ...SEARCH_EMBEDS, ...ext.filter((x) => x.kind === "live")], "live");
         const secs = [...(peopleFirst ? [people, ...rows] : [...rows, people]), liveRow, searchRow("eps", "Episodes", r.episodes, "wide"), ...vrows].filter(Boolean);
-        const tail = (ideaNote && !idea && !named ? `<p class="secondary s-note">${esc(ideaNote)}</p>` : "") + (!extDone || !vidsDone ? `<div class="s-more"><span class="spin small"></span>${!extDone ? "Looking in your addons" : "Still looking for videos"}</div>` : "");
+        const tail = (ideaNote && !idea && !named ? `<p class="secondary s-note">${esc(ideaNote)}</p>` : "") + "";
         // A new search starts from an empty page, the same search just gets updated
         if (box.dataset.rec !== String(my)) { box.innerHTML = ""; box.dataset.rec = String(my); }
         reconcileSearch(box, secs, secs.length || tail ? tail : `<div class="empty"><h2>Nothing found for “${esc(q)}”</h2><p>Check the spelling or try an actor, director or genre.</p></div>`);
         refocus(k);
       };
-      draw();
-      // Everything had already come in last time, nothing more to ask for
-      if (kept && kept.extDone && kept.vidsDone) return;
+      // Back to a search that was already drawn: all of it was there, so it is drawn straight away
+      if (kept) { draw(); return; }
+      // Nothing is drawn until everything is in: the library, the addons, the videos and the ideas are all asked for at once and the one generic
+      // "Searching" loader stays up until the last one answers (a failed or slow one counts as having no results), then the page is drawn once
+      // in its final order, instead of rows appearing and moving as each addon replies
+      const asks = [];
       // Search by idea: words describing what you feel like (funny, a heist with a clever team) find matches by what the titles are about, next to the ones with the words in their name
-      if (!kept && q.length >= 3 && !r.titles.some((x) => nameHit(q, x.name)) && !(r.people || []).length) api("/api/search/ideas?q=" + encodeURIComponent(q)).then((x) => {
-        if (my !== seq || !$("#sres")) return;
+      if (q.length >= 3 && !r.titles.some((x) => nameHit(q, x.name)) && !(r.people || []).length) asks.push(api("/api/search/ideas?q=" + encodeURIComponent(q)).then((x) => {
         ideas = x.titles || [];
         ideaNote = !ideas.length && x.state === "indexing" ? `Still reading your library for ideas (${x.done} of ${x.total}), try again in a minute.` : "";
-        if (ideas.length || ideaNote) draw();
-      }).catch(() => {});
-      api("/api/search/addons?q=" + encodeURIComponent(q)).then((x) => { if (my !== seq || !$("#sres")) return; ext = x.external; personFound = !!x.person; extDone = true; draw(); })
-        .catch(() => { extDone = true; if (my === seq && $("#sres")) draw(); });
-      if (HAS_VIDEO_ADDON) api("/api/search/addons?videos=1&q=" + encodeURIComponent(q)).then((x) => { if (my !== seq || !$("#sres")) return; vids = x.external; vidsDone = true; if (x.none) HAS_VIDEO_ADDON = false; draw(); })
-        .catch(() => { vidsDone = true; if (my === seq && $("#sres")) draw(); });
+      }).catch(() => {}));
+      asks.push(api("/api/search/addons?q=" + encodeURIComponent(q), undefined, undefined, sc.signal).then((x) => { ext = x.external; personFound = !!x.person; }).catch(() => {}));
+      if (HAS_VIDEO_ADDON) asks.push(api("/api/search/addons?videos=1&q=" + encodeURIComponent(q), undefined, undefined, sc.signal).then((x) => { vids = x.external; if (x.none) HAS_VIDEO_ADDON = false; }).catch(() => {}));
+      await Promise.all(asks);
+      if (my !== seq || n !== ROUTE_N || !$("#sres")) return;
+      draw();
     };
     input.addEventListener("input", () => { clearTimeout(t); t = setTimeout(run, TV ? 450 : 220); });
     // Search on the keyboard (the fire tv keyboard's go button, or play pause) searches straight away and closes it
