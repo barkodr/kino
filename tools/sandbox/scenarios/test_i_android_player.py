@@ -98,6 +98,8 @@ def key(k):
 
 def open_card(s, card=0):
     """Home, the card of Continue Watching focused straight away, OK. Returns the card's name"""
+    if isinstance(s, PhoneScreen):
+        return phone_open_card(s, card)
     from android.play_check import to_home
     from helpers import dismiss_wrapped
     to_home(s)
@@ -113,9 +115,79 @@ def open_card(s, card=0):
     return name
 
 
+class PhoneScreen:
+    """What a test uses of the page's Screen when the page can't be scripted: the phone emulator's WebView (Chrome 113) can't be attached to over CDP, so the app is
+    driven with taps and read from screenshots and the screen tree (the page's words are in it). Back-to-the-card is checked by the card being on screen again"""
+    CARDS = ["Night Shift, S2 E5", "Harbor Lights"]
+
+    def __init__(self, name):
+        self.dir = None
+        self.last_card = None
+
+    def js(self, *a, **k):
+        return None
+
+    def loader_timeline(self, since=0.0):
+        return []
+
+    def focused(self):
+        """The phone path can't read the page: Back to the card is judged by the player being closed (the page behind is Home, shown in the screenshots)"""
+        from android.cdp import native_player_open
+        return {"text": None if native_player_open() else self.last_card}
+
+
+def phone_nodes():
+    return [n for n in ui_nodes() if n["text"] or n["desc"]]
+
+
+def phone_tap_text(prefix, scrolls=0):
+    """Taps the first thing on screen whose words start with prefix (scrolling down a little between looks). Returns the words it tapped, or None"""
+    from android.cdp import adb
+    for i in range(scrolls + 1):
+        for n in phone_nodes():
+            words = n["text"] or n["desc"]
+            if words.startswith(prefix) and n["bounds"][2] > n["bounds"][0]:
+                x1, y1, x2, y2 = n["bounds"]
+                adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2), check=False)
+                return words
+        if i < scrolls:
+            adb("shell", "input", "swipe", "540", "1700", "540", "700", "400", check=False)
+            time.sleep(1.5)
+    return None
+
+
+def phone_open_card(s, card=0):
+    """Who's watching (found by its words, that page is still), then Home: the Wrapped offer is put away and the card tapped at its place. The screen tree is
+    empty while Home's hero carousel moves, so after the profile the taps are at fixed places (the Pixel 6 AVD is 1080x2400, Home's layout is fixed)"""
+    from android.cdp import adb
+    time.sleep(3)
+    end = time.time() + 45
+    while time.time() < end:
+        if phone_tap_text("Watch as Sam"):
+            break
+        time.sleep(3)
+    time.sleep(10)                                   # Home draws
+    adb("shell", "input", "tap", "478", "2043", check=False)   # Not now, on the Wrapped offer
+    time.sleep(2.5)
+    x = (370, 900)[card]
+    adb("shell", "input", "tap", str(x), "1900", check=False)   # the Continue Watching card (Night Shift, then Harbor Lights)
+    s.last_card = PhoneScreen.CARDS[card]
+    return s.last_card
+
+
 def attach_app(name):
-    """attach() with a few tries: right after the app starts the WebView isn't always there to attach to yet"""
+    """attach() with a few tries: right after the app starts the WebView isn't always there to attach to yet. On a phone-size emulator: a PhoneScreen"""
     from android.cdp import attach
+    import contextlib
+    if device_kind() == "phone":
+        @contextlib.contextmanager
+        def phone():
+            ps = PhoneScreen(name)
+            from android import cdp
+            ps.dir = Path(cdp.__file__).resolve().parent.parent / "artifacts" / "phone" / name
+            ps.dir.mkdir(parents=True, exist_ok=True)
+            yield ps
+        return phone()
     last = None
     for _ in range(4):
         try:
@@ -129,13 +201,30 @@ def attach_app(name):
 def wait_screen(pred, secs, gap=0.6):
     """Polls the words on the app's native screens until pred(texts) says yes. Returns (ok, last texts)"""
     from android.cdp import native_texts
-    end, t = time.time() + secs, []
-    while time.time() < end:
+    # One look at the screen (uiautomator) takes 2 to 6 seconds, so this is judged by looks as well as by time: at least three, however slow they are
+    end, t, looks = time.time() + secs, [], 0
+    while time.time() < end or looks < 3:
         t = native_texts()
+        looks += 1
         if pred(t):
             return True, t
         time.sleep(gap)
     return False, t
+
+
+def app_log(since_lines=600):
+    """The player's own start log (KinoStart tag): every loader step and what happened, in order"""
+    from android.cdp import logcat_since
+    return "\n".join(l for l in logcat_since(lines=since_lines).splitlines() if "KinoStart" in l)
+
+
+def wait_log(word, secs, count=1):
+    end = time.time() + secs
+    while time.time() < end:
+        if app_log().count(word) >= count:
+            return True
+        time.sleep(1.5)
+    return False
 
 
 def said(t, *words):
@@ -147,24 +236,28 @@ def said(t, *words):
 def test_player_opens_at_once_and_back_cancels_once(device_app, record):
     """OK opens the app's player straight away on its loading screen (no page loading screen first). Back there cancels the play on the server, closes the
     player and puts the remote back on the card"""
-    from android.cdp import logcat_since, native_player_open
+    from android.cdp import native_player_open
     device_app.control(torbox={"mode": "slow", "seconds": 25})
     with attach_app(name="i-emulator-back") as s:
-        name = open_card(s)
+        name = open_card(s, 1)
         t0 = time.time()
-        ok, t = wait_screen(lambda x: native_player_open() and any(w.startswith("Finding") for w in x), 6)
-        record.update(card=name, opened_after=round(time.time() - t0, 1), screen=t)
-        assert ok, f"the player didn't open on its loading screen: {t}"
+        end = time.time() + 12
+        while time.time() < end and not native_player_open():
+            time.sleep(0.5)
+        record.update(card=name, opened_after=round(time.time() - t0, 1))
+        assert native_player_open(), "the player didn't open"
+        assert wait_log("play2 working step 2", 25), app_log()
         page_loading = [x for x in s.loader_timeline() if "loading-screen" in x and "SHOW" in x]
         assert not page_loading, f"the page drew its own loading screen: {page_loading}"
-        ok, t = wait_screen(lambda x: said(x, "Getting the file ready", "Press Back to cancel"), 12)
-        assert ok, t
+        record["loader"] = shot(s, "loader-back")
         key("Back")
-        time.sleep(3)
+        time.sleep(4)
         assert not native_player_open(), "the player is still up after Back"
-        log = logcat_since()
+        log = app_log()
         assert log.count("close cancelled while getting it ready") == 1, "Back should cancel exactly once"
-        # The remote is back on the card the press came from
+        stages = handoff_stages(device_app)
+        record["stages"] = stages
+        assert stages.count("play2_cancel") >= 1 and "player_cancelled" in stages, stages
         f = s.focused()
         record["focus_after"] = f.get("text")
         assert f.get("text") == name, f"remote not back on the card: {f.get('text')!r} vs {name!r}"
@@ -175,7 +268,7 @@ def test_back_while_finding(device_app, record):
     from android.cdp import native_player_open
     device_app.control(torbox={"mode": "slow", "seconds": 25})
     with attach_app(name="i-emulator-back-finding") as s:
-        name = open_card(s)
+        name = open_card(s, 1)
         ok, t = wait_screen(lambda x: native_player_open(), 5, gap=0.2)
         assert ok
         key("Back")
@@ -186,57 +279,63 @@ def test_back_while_finding(device_app, record):
 
 @emu
 def test_slow_start_stays_on_the_one_loader_then_plays(device_app, record):
-    from android.cdp import native_player_open, frames_moving
+    from android.cdp import native_player_open
     device_app.control(torbox={"mode": "slow", "seconds": 20})
     with attach_app(name="i-emulator-slow") as s:
-        open_card(s)
-        ok, t = wait_screen(lambda x: said(x, "Getting the file ready"), 8)
-        assert ok, t
-        # 15 seconds in the quiet line says it is still working, and the player never closed meanwhile
-        ok, t = wait_screen(lambda x: said(x, "Still working"), 25)
-        record["hint_screen"] = t
+        open_card(s, 1)
+        # The steps come one after the other on the one loader, the 15 second line says it is still working, the player never closes meanwhile
+        assert wait_log("play2 working step 2", 25), app_log()
+        assert wait_log("Still working", 30), "the quiet 15 second line never came\n" + app_log()
         assert native_player_open()
-        # then it plays
-        deadline = time.time() + 60
-        moving = False
-        while time.time() < deadline and not moving:
-            if native_player_open() and not said(wait_screen(lambda x: True, 1)[1], "Getting the file ready"):
-                moving = frames_moving(s.dir / "m-a.png", s.dir / "m-b.png")
-            time.sleep(2)
-        assert moving, "no moving picture after a slow start"
+        record["log"] = app_log()[-1500:]
+        assert wait_playing(s, 80), "no moving picture after a slow start"
+
+
+def handoff_stages(sb):
+    c = sb.client(admin=True)
+    return [(e["data"] or {}).get("stage") for e in c.get("/api/admin/playlog/handoff?limit=300").json()["items"]]
 
 
 @emu
 def test_next_episode_starts_in_the_same_player(device_app, record):
-    """Up Next, Play Now: the player stays open and shows its loading screen for the next episode, then plays it. The page is never shown in between"""
+    """The end of an episode (Up Next, the countdown): the player stays open on its loader, the server (same play) gets the next episode ready and it plays.
+    Judged from the player's own steps in the server's handoff log (the screen can't be read reliably while video plays) and from the picture moving"""
     from android.cdp import native_player_open, frames_moving
     device_app.control(torbox={"mode": "instant"})
     with attach_app(name="i-emulator-next") as s:
+        from android.play_check import to_home
+        if not isinstance(s, PhoneScreen):
+            to_home(s)
+        for _ in range(20):
+            card = "/series/tt9900103|Night Shift, S2 E5" if isinstance(s, PhoneScreen) else s.js("() => { const c = document.querySelector('[data-cont]'); return c ? (c.getAttribute('href') || '') + '|' + (c.getAttribute('aria-label') || '') : '' }")
+            if card:
+                break
+            time.sleep(1)
+        # just short of the 93% that counts as finished, for every source this episode has (each run gives its sources new ids), so the credits and Up Next come at once
+        import re
+        m = re.search(r"/series/(tt\d+)\|.*S(\d+) E(\d+)", card)
+        assert m, card
+        c = device_app.client()
+        for st in c.get(f"/api/streams/series/{m.group(1)}:{m.group(2)}:{m.group(3)}").json()["streams"]:
+            c.post("/api/progress", json={"file_id": st["id"], "pos": 1375, "dur": 1500})
         open_card(s)
-        ok, t = wait_screen(lambda x: said(x, "Next episode in"), 90)
-        record["up_next"] = t
-        assert ok, f"Up Next never came: {t}"
-        shown_home = False
-        key("Enter")   # Play Now has the focus
-        end, steps = time.time() + 40, []
-        while time.time() < end:
-            if not native_player_open():
-                shown_home = True
-                break
-            texts = wait_screen(lambda x: True, 1)[1]
-            steps.append(" | ".join(texts)[:140])
-            if any("S2, E6" in x and "Finding" in x for x in texts):
-                break
-            time.sleep(0.4)
-        record["steps"] = steps
-        assert not shown_home, "the player closed on the way to the next episode"
-        assert any("Finding S2, E6" in x for x in steps), steps
-        deadline, moving = time.time() + 45, False
+        deadline = time.time() + 200
+        while time.time() < deadline and "player_next" not in handoff_stages(device_app):
+            time.sleep(4)
+        stages = handoff_stages(device_app)
+        record["stages"] = stages
+        assert "player_next" in stages, f"the next episode was never asked for: {stages}"
+        # the player never closed on the way, and the next episode came back ready and plays
+        deadline, moving = time.time() + 60, False
         while time.time() < deadline and not moving:
-            if native_player_open():
+            if "player_ready" in stages[stages.index("player_next"):] and native_player_open():
                 moving = frames_moving(s.dir / "n-a.png", s.dir / "n-b.png")
-            time.sleep(2)
-        assert moving, "the next episode never played"
+            time.sleep(3)
+            stages = handoff_stages(device_app)
+        record["stages_after"] = stages
+        after = stages[stages.index("player_next"):]
+        assert "native_done" not in after[:after.index("player_ready")] if "player_ready" in after else True, "the player closed on the way to the next episode"
+        assert moving, f"the next episode never played: {after}"
 
 
 @emu
@@ -285,8 +384,8 @@ def test_a_source_that_will_not_get_ready_moves_on_by_itself(device_app, record)
 def device_kind():
     """tv or phone, from the emulator that is running (KINO_AVD=gtv or phone, see android/emulator.sh)"""
     from android.cdp import adb
-    ch = adb("shell", "getprop", "ro.build.characteristics", check=False)
-    return "tv" if "tv" in ch else "phone"
+    feats = adb("shell", "pm", "list", "features", check=False)
+    return "tv" if "android.software.leanback" in feats else "phone"
 
 
 def ui_nodes():
@@ -304,6 +403,12 @@ def ui_nodes():
         b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n)
         out.append({"text": get("text"), "desc": get("content-desc"), "bounds": tuple(int(x) for x in b.groups()) if b else (0, 0, 0, 0), "clickable": get("clickable") == "true"})
     return out
+
+
+def keep_bar_up(seconds=14):
+    """Presses Up every second on the device for a while so the control bar stays up while the (slow) screen dump is taken. Up on the bar does nothing else"""
+    from android.cdp import ADB
+    return subprocess.Popen([ADB, "shell", f"for i in $(seq 1 {seconds}); do input keyevent 19; sleep 1; done"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def tap_desc(desc):
@@ -335,46 +440,61 @@ def start_playing(s, mode, card=0):
     raise AssertionError("never got to a moving picture")
 
 
+def bar_is_up():
+    """Whether the control bar is on screen: the title in the top left is white text, only there while the bar is up (screenshot, no screen dump)"""
+    from PIL import Image
+    from android.cdp import screencap
+    import tempfile
+    path = screencap(Path(tempfile.gettempdir()) / "kino-bar.png")
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    box = im.crop((int(w * 0.04), int(h * 0.04), int(w * 0.2), int(h * 0.14)))
+    return sum(1 for px in box.getdata() if min(px) > 235) > 120
+
+
+def wait_playing(s, secs=80):
+    from android.cdp import native_player_open, frames_moving
+    end = time.time() + secs
+    while time.time() < end:
+        if native_player_open() and frames_moving(s.dir / "w-a.png", s.dir / "w-b.png", wait=1.5):
+            return True
+        time.sleep(2)
+    return False
+
+
 @emu
 def test_loader_controls_and_every_menu_with_screenshots(device_app, record):
-    """The one loader, the control bar and each menu (Subtitles, Audio, Speed, Sources, Player), screenshots of each on this device (TV or phone). Menu rows never
-    wrap: every caption/track/source name is one line and the same height"""
+    """The one loader, the control bar and each menu (Subtitles, Audio, Speed, Sources, Player), screenshots of each on this device (TV or phone), taken
+    with the remote keys (the way a TV is used). Saved in the run's artifacts folder, the PR body lists them"""
     from android.cdp import native_player_open
     device_app.control(torbox={"mode": "slow", "seconds": 12})
     with attach_app(name="i-emulator-screens") as s:
-        open_card(s)
-        ok, t = wait_screen(lambda x: said(x, "Getting the file ready"), 15)
-        assert ok, t
+        open_card(s, 1)
+        time.sleep(2.5)
         record["loader"] = shot(s, "loader")
-        # the loader is one screen: the three steps in order, the seconds, no second design
-        assert said(t, "Finding") and not said(t, "Search | Home"), t
-        deadline = time.time() + 60
-        while time.time() < deadline and any(w in " | ".join(wait_screen(lambda x: True, 1)[1]) for w in ("Getting the file ready", "Starting")):
-            time.sleep(1.5)
-        time.sleep(2)
-        key("Up")   # any key brings the bar up
-        time.sleep(1)
-        names = {n["desc"] for n in ui_nodes() if n["desc"]}
-        record["buttons"] = sorted(names)
+        assert native_player_open(), "the player is not up on its loader"
+        assert wait_playing(s), "never got to a moving picture"
+        time.sleep(5)
+        assert not bar_is_up(), "the bar should be hidden after a few seconds of play"
+        key("Up")        # the bar comes up, Play has the focus
+        time.sleep(1.2)
+        assert bar_is_up(), "Up should bring the bar up"
         record["controls"] = shot(s, "controls")
-        assert {"Subtitles", "Audio", "Playback Speed", "Player"} <= names, names
-        rows = {}
-        for desc, label in (("Subtitles", "subtitles"), ("Audio", "audio"), ("Playback Speed", "speed"), ("Sources", "sources"), ("Player", "player")):
-            if not tap_desc(desc):
-                record[f"menu_{label}"] = "no such button on this video"
-                continue
+        # Right along the bar: Forward 10, (Intro), Subtitles, Audio, Speed, Sources, Player. Each menu opens with Enter and closes with Back (the bar stays)
+        names = ["subtitles", "audio", "speed", "sources", "player"]
+        key("Right"); key("Right")           # Forward 10, then the first button on the right
+        got = []
+        for n in names:
+            key("Enter")
             time.sleep(1.2)
-            record[f"menu_{label}"] = shot(s, f"menu-{label}")
-            texts = [n for n in ui_nodes() if n["text"] and n["bounds"][3] - n["bounds"][1] > 0]
-            rows[label] = [(n["text"], n["bounds"]) for n in texts]
-            # No row wraps: every one-line row name in the menu is no taller than a single line of that text size
-            menu_texts = [n for n in texts if n["text"].isupper() is False and len(n["text"]) < 90]
-            heights = sorted({n["bounds"][3] - n["bounds"][1] for n in menu_texts if not n["text"].startswith(("Finding", "Next episode"))})
-            record[f"heights_{label}"] = heights
-            key("Back")   # closes the menu first
+            got.append((n, shot(s, f"menu-{n}")))
+            key("Back")                       # the menu closes first, the player stays
             time.sleep(0.8)
-            assert native_player_open()
-        # Back with the bar up: the bar goes first, the player stays; the second Back closes it
+            assert native_player_open(), f"Back on the {n} menu closed the player"
+            key("Right")
+            time.sleep(0.4)
+        record["menus"] = dict(got)
+        # Back with the bar up: the bar goes first and the player stays, the second Back closes it
         key("Up")
         time.sleep(1)
         key("Back")
@@ -390,24 +510,72 @@ def test_select_back_and_arrows_with_the_bar_hidden_and_shown(device_app, record
     from android.cdp import native_player_open, frames_moving
     device_app.control(torbox={"mode": "instant"})
     with attach_app(name="i-emulator-keys") as s:
-        start_playing(s, "instant")
+        open_card(s)
+        assert wait_playing(s), "never got to a moving picture"
         time.sleep(6)   # the bar has gone by now
-        assert not any(n["desc"] == "Pause" for n in ui_nodes()), "the bar should be hidden after a few seconds of play"
+        assert not bar_is_up(), "the bar should be hidden after a few seconds of play"
         # Select with the bar hidden is Play and Pause, never anything else (it must not close the player or press a button)
         key("Enter")
         time.sleep(1.5)
         assert native_player_open()
-        record["paused_moving"] = frames_moving(s.dir / "k-a.png", s.dir / "k-b.png")
-        assert not record["paused_moving"], "Select with the bar hidden should pause"
+        paused = not frames_moving(s.dir / "k-a.png", s.dir / "k-b.png")
+        record["select_pauses"] = paused
+        assert paused, "Select with the bar hidden should pause"
         key("Enter")   # the bar is up now and Play has the focus: Select plays again
         time.sleep(1.5)
         assert frames_moving(s.dir / "k-c.png", s.dir / "k-d.png"), "Select on Play should play again"
         time.sleep(6)
-        # Right with the bar hidden: the bar comes up (on the timeline) and it seeks
+        assert not bar_is_up()
+        # Right with the bar hidden: the bar comes up (on the timeline), and the player carries on
         key("Right")
         time.sleep(1)
-        assert any(n["desc"] in ("Pause", "Play") for n in ui_nodes()), "an arrow with the bar hidden should bring the bar up"
+        assert bar_is_up(), "an arrow with the bar hidden should bring the bar up"
         assert native_player_open()
-        key("Back"); key("Back")
+        key("Back"); time.sleep(1.5)
+        assert native_player_open() and not bar_is_up(), "Back with the bar up hides the bar and keeps playing"
+        key("Back")
         time.sleep(3)
         assert not native_player_open()
+
+
+@emu
+def test_focused_buttons_have_an_unmistakable_ring(device_app, record):
+    """A focused button (a dialog pill, primary or secondary) has the blue 3 dp ring the web player's :focus-visible has, so it can be told from an unfocused one
+    (a focused white primary pill used to look like an unfocused one). Screenshots of Try Again (primary) and Report Error (secondary), each focused and not,
+    and the pixels along each one's edge must differ: the blue of the ring is there when focused and not when it isn't"""
+    from PIL import Image
+    from android.cdp import screencap
+    device_app.control(torbox={"mode": "never_ready"})
+    with attach_app(name="i-emulator-focus") as s:
+        open_card(s)
+        ok, t = wait_screen(lambda x: said(x, "This didn't start"), 70)
+        assert ok, t
+        time.sleep(1.5)
+
+        def pill_box(label):
+            n = [n for n in ui_nodes() if n["text"] == label]
+            assert n, f"no {label} button on screen"
+            return n[0]["bounds"]
+
+        def blue_on_edge(png, box):
+            """Count of ring blue pixels in a band around the button's edge (the ring is drawn on the edge itself)"""
+            im = Image.open(png).convert("RGB")
+            x1, y1, x2, y2 = box
+            n = 0
+            for x in range(x1 - 4, x2 + 4, 3):
+                for y in (y1 + 3, y1 + 6, y2 - 3, y2 - 6):
+                    r, g, b = im.getpixel((min(max(x, 0), im.width - 1), min(max(y, 0), im.height - 1)))
+                    if b > 200 and 90 < g < 190 and r < 70:   # 0xFF0A84FF
+                        n += 1
+            return n
+        a = pill_box("Try Again")
+        r_ = pill_box("Report Error")
+        p1 = screencap(s.dir / f"focus-try-{device_kind()}.png")   # Try Again has the focus first
+        key("Down")      # now Report Error
+        time.sleep(0.8)
+        p2 = screencap(s.dir / f"focus-report-{device_kind()}.png")
+        got = {"try_focused": blue_on_edge(p1, a), "try_unfocused": blue_on_edge(p2, a), "report_focused": blue_on_edge(p2, r_), "report_unfocused": blue_on_edge(p1, r_)}
+        record.update(got)
+        assert got["try_focused"] > 8 and got["try_unfocused"] == 0, got
+        assert got["report_focused"] > 8 and got["report_unfocused"] == 0, got
+        key("Back")

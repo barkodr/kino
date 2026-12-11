@@ -237,6 +237,27 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         return t;
     }
 
+    /**
+     * The focus look of every button in the player, the same as the web player's :focus-visible (a 3 dp ring in the page's blue with a gap inside it): the ring
+     * sits on the button's edge, a 2 dp gap, then the filled button. The fill changes too (white), so a focused button is unmistakable on primary and secondary
+     * alike (a focused white primary pill used to look like an unfocused one). oval: the round icon buttons, else a rounded rectangle of this radius
+     */
+    static final int FOCUS_RING = 0xFF0A84FF;
+
+    private android.graphics.drawable.Drawable focusRing(int fill, boolean oval, float radius) {
+        GradientDrawable ring = new GradientDrawable();
+        GradientDrawable body = new GradientDrawable();
+        if (oval) { ring.setShape(GradientDrawable.OVAL); body.setShape(GradientDrawable.OVAL); }
+        else { ring.setCornerRadius(radius); body.setCornerRadius(Math.max(0, radius - dp(4))); }
+        ring.setColor(0x00000000);
+        ring.setStroke(dp(3), FOCUS_RING);
+        body.setColor(fill);
+        android.graphics.drawable.LayerDrawable ld = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{ring, body});
+        int inset = dp(5);   // 3 dp ring and 2 dp gap
+        ld.setLayerInset(1, inset, inset, inset, inset);
+        return ld;
+    }
+
     private static GradientDrawable rounded(int color, float radius) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
@@ -253,7 +274,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
             int pad = dp(sizeDp * 0.24f);
             setPadding(pad, pad, pad, pad);
             StateListDrawable bg = new StateListDrawable();
-            GradientDrawable on = new GradientDrawable(); on.setShape(GradientDrawable.OVAL); on.setColor(Color.WHITE);
+            android.graphics.drawable.Drawable on = focusRing(Color.WHITE, true, 0);
             GradientDrawable press = new GradientDrawable(); press.setShape(GradientDrawable.OVAL); press.setColor(0x66FFFFFF);
             GradientDrawable off = new GradientDrawable(); off.setShape(GradientDrawable.OVAL); off.setColor(0x00000000);
             bg.addState(new int[]{android.R.attr.state_focused}, on);
@@ -275,9 +296,9 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         TextView b = text(16, primary ? Color.BLACK : Color.WHITE, true);
         b.setText(label);
         b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(20), dp(11), dp(20), dp(11));
+        b.setPadding(dp(24), dp(14), dp(24), dp(14));   // room for the focus ring and its gap inside the edge
         StateListDrawable bg = new StateListDrawable();
-        bg.addState(new int[]{android.R.attr.state_focused}, rounded(Color.WHITE, dp(12)));
+        bg.addState(new int[]{android.R.attr.state_focused}, focusRing(Color.WHITE, false, dp(12)));
         bg.addState(new int[]{}, rounded(primary ? 0xEBFFFFFF : 0x40767680, dp(12)));
         b.setBackground(bg);
         if (!primary) b.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{Color.BLACK, Color.WHITE}));
@@ -1636,7 +1657,7 @@ public class PlayerActivity extends Activity implements Engine.Listener {
         row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (run != null) {
             StateListDrawable bg = new StateListDrawable();
-            bg.addState(new int[]{android.R.attr.state_focused}, rounded(Color.WHITE, dp(10)));
+            bg.addState(new int[]{android.R.attr.state_focused}, focusRing(Color.WHITE, false, dp(10)));
             bg.addState(new int[]{android.R.attr.state_pressed}, rounded(0x33FFFFFF, dp(10)));
             bg.addState(new int[]{}, rounded(0x00000000, dp(10)));
             row.setBackground(bg);
