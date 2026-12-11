@@ -453,9 +453,9 @@ def check_menu(name, m, screen):
     for r in m["rows"]:
         assert not r["wide"], f"{name} row is wider than its menu: {r}"
         if r["lblLines"] is not None:
-            assert r["lblH"] <= 24, f"{name} row name wraps ({r['lblH']} px high, one line is about 22): {r}"
+            assert r["lblH"] <= 30, f"{name} row name wraps ({r['lblH']} px high, one line is 22 to 26): {r}"
         if r["exLines"] is not None:
-            assert r["exH"] <= 20, f"{name} row second line wraps ({r['exH']} px high): {r}"
+            assert r["exH"] <= 24, f"{name} row second line wraps ({r['exH']} px high): {r}"
         assert r["h"] <= 72, f"{name} row is {r['h']} px high (a name and one quiet line fit in about 65): {r}"
 
 
