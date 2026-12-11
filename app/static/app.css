@@ -976,6 +976,9 @@ body.tv .admin-tabs a:focus-visible { outline: none; box-shadow: 0 0 0 3px #fff;
 .al-art img { width: 100%; height: 100%; object-fit: cover; }
 .side-badge { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--label-2); padding-right: 6px; }
 .side-item[aria-current="page"] .side-badge { color: rgba(0, 0, 0, 0.5); }
+/* Soon on the item you are on (a white pill): the orange text went half black and could not be read, so it is its own orange tag with black text, whatever
+   the pill is */
+.side-item[aria-current="page"] .side-badge.soon .txt, body.tv .side-item:focus-visible .side-badge.soon .txt { background: var(--orange, #ff9f0a); color: #000; padding: 1px 7px; border-radius: 6px; }
 .side-badge .dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; }
 .side-badge.running .dot { background: var(--green); box-shadow: 0 0 0 3px rgba(48, 209, 88, 0.22); animation: pulse 2s ease-in-out infinite; }
 .side-badge.paused .dot { background: var(--orange); }

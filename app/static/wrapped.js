@@ -333,6 +333,16 @@
       if (kw.querySelector(".kw-gate") && !["Escape", "BrowserBack", "GoBack", "Backspace", "Enter", " "].includes(e.key)) { e.preventDefault(); return; }
       const k = e.key, act = document.activeElement, inBtn = act && act.matches && act.matches("button, input, a") && !act.matches(".kw-next, .kw-seg");
       if (["Escape", "BrowserBack", "GoBack", "Backspace"].includes(k)) { if (o.onClose) { e.preventDefault(); e.stopPropagation(); o.onClose(); } return; }
+      // On a TV the buttons at the top (close, sound) have to be reachable: Up goes to them (it used to go to the slide before, so they could never be reached),
+      // Left and Right move between them, Down goes back into the slide, and the slides are moved with Down, Left and Right
+      if (o.tv) {
+        const topBs = [...kw.querySelectorAll(".kw-top .kw-close, .kw-top .kw-mute")];
+        const inTop = !!act && topBs.includes(act);
+        if (k === "ArrowUp" && topBs.length) { e.preventDefault(); e.stopPropagation(); if (!inTop) topBs[0].focus({ preventScroll: true }); return; }
+        if (inTop && (k === "ArrowLeft" || k === "ArrowRight")) { e.preventDefault(); e.stopPropagation(); topBs[(topBs.indexOf(act) + (k === "ArrowRight" ? 1 : topBs.length - 1)) % topBs.length].focus({ preventScroll: true }); return; }
+        if (inTop && k === "ArrowDown") { e.preventDefault(); e.stopPropagation(); (secs[cur].querySelector("button.kw-btn, .kw-periods button") || secs[cur].querySelector("button, input") || next).focus({ preventScroll: true }); return; }
+        if (inTop && (k === "Enter" || k === " ")) return;   // the focused button is pressed
+      }
       if (k === "ArrowDown" || k === "PageDown" || (k === " " && !inBtn)) { e.preventDefault(); e.stopPropagation(); go(cur + 1); }
       else if (k === "ArrowUp" || k === "PageUp") { e.preventDefault(); e.stopPropagation(); go(cur - 1); }
       else if (k === "ArrowRight" || k === "ArrowLeft") {
