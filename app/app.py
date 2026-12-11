@@ -126,7 +126,7 @@ def hours_env(name, default, lo, hi):
 ADMIN_IDLE_HOURS = hours_env("ADMIN_IDLE_HOURS", 12, 0.25, 720)  # an admin sign in ends this long after it was last used for something
 ADMIN_MAX_HOURS = hours_env("ADMIN_MAX_HOURS", 168, 1, 720)  # and never lasts longer than this in total, however much it is used
 AVATAR_COUNT = 36  # Has to match the AVATARS list in app.js
-DEFAULT_PREFS = {"audio_lang": "English", "still_watching": 0, "load_stats": True, "sub_lang": "", "sub_size": "m", "sub_color": "white", "sub_bg": "box", "sub_pos": "low", "autoplay": True, "skip_intro": False, "share_events": False, "blur_watched": False, "auto_next_source": False, "live_all_countries": False, "live_english": True, "english_sources": True, "previews": True, "preview_sound": True}
+DEFAULT_PREFS = {"audio_lang": "English", "still_watching": 0, "load_stats": True, "sub_lang": "", "sub_size": "m", "sub_color": "white", "sub_bg": "box", "sub_pos": "low", "autoplay": True, "skip_intro": False, "share_events": False, "blur_watched": False, "auto_next_source": False, "live_all_countries": False, "live_english": True, "english_sources": True, "auto_error_reports": True, "previews": True, "preview_sound": True}
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("kino")
@@ -292,6 +292,10 @@ def migrate():
             d.q(f"ALTER TABLE embed_sources ADD COLUMN {c} TEXT")  # where the list is in the JSON and which fields to use
     if "direct" not in [r["name"] for r in d.q("PRAGMA table_info(addons)")]:
         d.q("ALTER TABLE addons ADD COLUMN direct INTEGER DEFAULT 0")  # 1 = viewers' own devices fetch this addon's videos (web player)
+    ercols = [r["name"] for r in d.q("PRAGMA table_info(error_reports)")]
+    for c, t in (("kind", "TEXT"), ("auto", "INTEGER DEFAULT 0"), ("n", "INTEGER DEFAULT 1")):
+        if c not in ercols:
+            d.q(f"ALTER TABLE error_reports ADD COLUMN {c} {t}")  # what kind of error, sent by the client itself (Send Error Reports Automatically), how many times
     if "lang" not in [r["name"] for r in d.q("PRAGMA table_info(channels)")]:
         d.q("ALTER TABLE channels ADD COLUMN lang TEXT")  # the languages a channel is in, like "eng" or "eng,fra" (iptv-org's database, or a guess from the name)
     if "relay" not in [r["name"] for r in d.q("PRAGMA table_info(iptv_lists)")]:
@@ -2507,7 +2511,7 @@ async def profile_update(request: Request, p=Depends(current_profile)):
             prefs[k] = v
         elif k == "sub_pos" and v in ("low", "high"):
             prefs[k] = v
-        elif k in ("autoplay", "skip_intro", "share_events", "blur_watched", "load_stats", "auto_next_source", "live_all_countries", "live_english", "english_sources", "previews", "preview_sound"):
+        elif k in ("autoplay", "skip_intro", "share_events", "blur_watched", "load_stats", "auto_next_source", "live_all_countries", "live_english", "english_sources", "auto_error_reports", "previews", "preview_sound"):
             prefs[k] = bool(v)
         elif k == "still_watching":
             # Minutes without touching anything before the player asks if anyones still there, 0 is off
@@ -10756,6 +10760,7 @@ async def clientlog_get(admin=Depends(require_admin)):
 # events and this profile's last playback log rows). Source addresses are cut down to their host and anything that looks like a key is removed
 ERROR_REPORT_DAYS = 30
 ERROR_REPORT_PER_HOUR = 20
+ERROR_AUTO_PER_HOUR = 60
 URL_RX = re.compile(r"https?://([^/\s?#]+)[^\s]*", re.I)
 SECRET_RX = re.compile(r"(?i)\b(token|key|apikey|api_key|password|pass|sig|auth|authorization|bearer|secret)\b\s*[=:]\s*\S+")
 
@@ -10768,18 +10773,31 @@ def scrub(text, limit=300):
 
 @app.post("/api/error-report")
 async def error_report_post(request: Request, p=Depends(current_profile)):
+    """One error report. Manual (the Report Error button) or automatic (the client sends every error it hits by itself, unless the profile turned Send
+    Error Reports Automatically off). The same error from the same profile within 10 minutes is counted on its row instead of added again"""
     b = await json_obj(request)
     now = time.time()
-    if db().q("SELECT COUNT(*) n FROM error_reports WHERE profile_id = ? AND at > ?", (p["id"], now - 3600))[0]["n"] >= ERROR_REPORT_PER_HOUR:
+    auto = bool(b.get("auto"))
+    if auto and (p.get("prefs") or {}).get("auto_error_reports") is False:
+        return {"ok": True, "skipped": True}   # switched off for this profile, nothing is kept
+    limit = ERROR_AUTO_PER_HOUR if auto else ERROR_REPORT_PER_HOUR
+    if db().q("SELECT COUNT(*) n FROM error_reports WHERE profile_id = ? AND auto = ? AND at > ?", (p["id"], 1 if auto else 0, now - 3600))[0]["n"] >= limit:
+        if auto:
+            return {"ok": True, "skipped": True}   # an automatic report never fails the client's request
         raise HTTPException(429, "That's a lot of reports, try again in a while")
+    stage, message, kind = scrub(b.get("stage"), 80), scrub(b.get("message"), 400), scrub(b.get("kind"), 20) or ("player" if not auto else "client")
+    same = db().q("SELECT id FROM error_reports WHERE profile_id = ? AND stage = ? AND message = ? AND at > ? ORDER BY id DESC LIMIT 1", (p["id"], stage, message, now - 600))
+    if same:
+        db().q("UPDATE error_reports SET n = COALESCE(n, 1) + 1, at = ? WHERE id = ?", (now, same[0]["id"]))
+        return {"ok": True, "counted": True}
     events = [scrub(x, 240) for x in (b.get("events") if isinstance(b.get("events"), list) else [])[-40:]]
     since = now - 15 * 60
     server = [f"{time.strftime('%H:%M:%S', time.localtime(r['at']))} {r['kind']} {scrub(r['data'] or '', 200)}"
               for r in reversed(db().q("SELECT at, kind, data FROM playlog WHERE profile_id = ? AND at > ? ORDER BY id DESC LIMIT 25", (p["id"], since)))]
-    detail = {"client": events, "server": server, "state": scrub(b.get("state"), 400) or None}
-    db().q("INSERT INTO error_reports (at, profile_id, platform, app, media, title, stage, message, detail) VALUES (?,?,?,?,?,?,?,?,?)",
+    detail = {"client": events, "server": server, "state": scrub(b.get("state"), 400) or None, "page": scrub(b.get("page"), 120) or None}
+    db().q("INSERT INTO error_reports (at, profile_id, platform, app, media, title, stage, message, detail, kind, auto, n) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)",
            (now, p["id"], ua_platform(request.headers.get("user-agent")), scrub(b.get("app"), 40), scrub(b.get("fid"), 80), scrub(b.get("title"), 120),
-            scrub(b.get("stage"), 80), scrub(b.get("message"), 400), json.dumps(detail)[:12000]))
+            stage, message, json.dumps(detail)[:12000], kind, 1 if auto else 0))
     db().q("DELETE FROM error_reports WHERE at < ?", (now - ERROR_REPORT_DAYS * 86400,))
     return {"ok": True}
 
