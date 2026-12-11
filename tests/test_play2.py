@@ -36,9 +36,11 @@ def play2(monkeypatch):
     monkeypatch.setattr(kino, "streams_for", fake_streams)
     monkeypatch.setattr(kino, "file_info", fake_info)
     monkeypatch.setattr(kino, "play2_prepare", fake_prepare)
-    monkeypatch.setattr(kino, "mark_stream_bad", lambda sid, why="": st["bads"].append(sid))
+    monkeypatch.setattr(kino, "mark_stream_bad", lambda sid, why="": (st["bads"].append(sid), st.get("bad_result", {}))[1])
     monkeypatch.setattr(kino, "stream_row", lambda sid: {"id": sid, "url": "https://x.test/" + sid})
+    monkeypatch.setattr(kino, "stream_row_or_none", lambda sid: {"kind": "movie", "video_id": "tt9", "name": "x"} if sid.startswith("s") else None)
     kino.PLAYS.clear()
+    monkeypatch.setattr(kino, "PLAY2_GAP", 0)
     return st
 
 
@@ -168,3 +170,81 @@ def test_cancel_stops_it_and_only_the_owner_can_see_it(play2):
         return v, miss.status_code
     v, miss = run(go())
     assert v["state"] == "cancelled" and miss == 404
+
+
+def test_a_picked_source_plays_first_and_the_rest_are_there_for_when_it_breaks(play2):
+    """The Sources list and every card that knows its stream start with {file: sid}: that source first, the others as fallbacks (a German or French pick only
+    falls back to its own language), the whole list for the player's Sources menu"""
+    play2["streams"] = [stream("s1"), stream("s2"), stream("sg", "de", alt=True), stream("sg2", "de", alt=True)]
+    play2["bad_prepare"] = {"sg": ("gone", True, 0)}
+
+    async def go():
+        c = await client()
+        a = await settle(c, (await c.post("/api/play2", json={"file": "s2"})).json()["id"])
+        b = await settle(c, (await c.post("/api/play2", json={"file": "sg"})).json()["id"])
+        await c.aclose()
+        return a, b
+    a, b = run(go())
+    assert a["ready"]["fid"] == "s2" and [s["id"] for s in a["ready"]["sources"]] == ["s1", "s2", "sg", "sg2"] and a["ready"]["play"] == {"kind": "movie", "id": "tt9"}
+    assert b["ready"]["fid"] == "sg2"          # sg would not get ready, the other German one is next and never an English one
+
+
+def test_exclude_skips_sources_already_tried(play2):
+    play2["streams"] = [stream("s1"), stream("s2"), stream("s3")]
+
+    async def go():
+        c = await client()
+        v = await settle(c, (await c.post("/api/play2", json={"kind": "movie", "id": "tt9", "exclude": ["s1", "s2"]})).json()["id"])
+        await c.aclose()
+        return v
+    assert run(go())["ready"]["fid"] == "s3" and play2["prepared"] == ["s3"]
+
+
+def test_a_busy_host_goes_last_and_the_note_says_what_is_happening(play2):
+    play2["streams"] = [stream("s1", host="busy.test"), stream("s2", host="busy.test"), stream("s3", host="other.test")]
+    play2["bad_prepare"] = {"s1": ("the source is busy (too many requests)", True, 5)}
+    seen = []
+
+    async def go():
+        c = await client()
+        pid = (await c.post("/api/play2", json={"kind": "movie", "id": "tt9"})).json()["id"]
+        v = await settle(c, pid)
+        await c.aclose()
+        return v
+    v = run(go())
+    # s1 was busy, so s2 (same host) is behind s3 (another host)
+    assert play2["prepared"] == ["s1", "s3"] and v["ready"]["fid"] == "s3" and play2["bads"] == []
+
+
+def test_the_daily_bandwidth_limit_stops_it_with_one_message(play2):
+    play2["streams"] = [stream("s1"), stream("s2")]
+    play2["bad_prepare"] = {"s1": ("something", True, 0)}
+    play2["bad_result"] = {"busy": True, "limit": "TorBox's daily bandwidth limit is used up"}
+
+    async def go():
+        c = await client()
+        v = await settle(c, (await c.post("/api/play2", json={"kind": "movie", "id": "tt9"})).json()["id"])
+        await c.aclose()
+        return v
+    v = run(go())
+    assert v["state"] == "failed" and "daily bandwidth" in v["error"] and v["retry"] is False and play2["prepared"] == ["s1"]
+
+
+def test_source_failed_with_the_limit_and_busy_answers(play2):
+    play2["streams"] = [stream("s1", host="h.test"), stream("s2", host="h.test"), stream("s3", host="o.test")]
+
+    async def go():
+        c = await client()
+        pid = (await c.post("/api/play2", json={"kind": "movie", "id": "tt9"})).json()["id"]
+        await settle(c, pid)
+        play2["bad_result"] = {"busy": True, "host": "h.test"}
+        await c.post(f"/api/play2/{pid}/source-failed", json={"fid": "s1", "pos": 10, "why": "429"})
+        v = await settle(c, pid)
+        play2["bad_result"] = {"busy": True, "limit": "daily bandwidth"}
+        await c.post(f"/api/play2/{pid}/source-failed", json={"fid": "s3", "pos": 10, "why": "x"})
+        w = await settle(c, pid)
+        await c.aclose()
+        return v, w
+    v, w = run(go())
+    assert v["ready"]["fid"] == "s3"          # s2 is on the busy host, so the other host first
+    assert w["state"] == "failed" and "daily bandwidth" in w["error"]
