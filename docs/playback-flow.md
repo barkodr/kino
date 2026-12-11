@@ -81,15 +81,16 @@ server cannot rebuild: a reload loses the page's state, the job just finishes or
 
 ### When a source breaks while playing
 
-The page still moves to the next source itself (`nextSource` over `SOURCES`, built from `ready.sources`, German and French excluded unless picked).
-The server's `source-failed` call (mark, next source, same position) exists and is tested; the clients move to it as part of the rebuild.
+The player says which source broke and where (`POST /api/play2/{id}/source-failed {fid, pos, why}`), the server marks it, gets the next source ready
+(German and French excluded unless picked, a German or French pick falls back only to its own language) and the player opens it from the same position
+under the one loader. A source can also be picked by hand in the Sources menu (`{file: "<stream id>"}`).
 
 ## Status of each device
 
 | Device | Start | Next episode | Loader | Controls |
 |---|---|---|---|---|
-| Web (PC, Mac app, iPhone, iPad, mobile web) | `/api/play2` | `/api/play2` on the same player | the player's own loader | the web layout (the reference) |
-| Android app (TV, Fire TV, phone, tablet) | the page asks `/api/play2` and hands `ready.info` to the app's player (`playNative`); the rebuild moves this to the player itself | the old relay (`startChain`, `kinoNativeDone`, `nextFrom`) until the rebuild lands | the page's loader, then the app's own: two screens until the rebuild | the app's own controls, being rebuilt to the web layout |
+| Web (PC, Mac app, iPhone, iPad, mobile web) | `/api/play2` | `/api/play2/{id}/next` on the same player | the player's own `#pLoad` | the web layout (the reference) |
+| Android app 6.0+ (TV, Fire TV, phone, tablet) | the page hands over only WHAT to play (a spec for `/api/play2` and the title's pictures); the app's player asks the server itself, so a page that was let go does not matter | `/api/play2/{id}/next`, the player stays open | the app's player opens at once on its loader; the page draws none on Android | the app's own bar, drawn to the same order, icons, menus and focus ring |
 
 See `player-spec.md` (Status) for what is built where.
 
@@ -119,9 +120,9 @@ See `player-spec.md` (Status) for what is built where.
 
 - The page and the server come together (the server serves the page), so the page needs no fallback to the old calls. `/api/streams`,
   `/api/file`, `/api/prepare` and `/api/play` are still there, `/api/play2` is built on them.
-- **Older Android apps** (before the rebuilt player) keep working with the new page for now (they take `ready.info` through `playNative` like
-  they took `/api/file` before). They have to be updated when the rebuilt player ships: the server will answer their play calls with a message and
-  the download link instead of failing silently.
+- **Older Android apps** (version code under 51, before app 6.0) cannot start anything through the new page: they get "Update Kino to Keep Watching" with
+  the install button instead of a start they can't do. Everything before the rebuild (the page handing the file to the player, the relay for the next
+  episode through `startChain`, `kinoNativeDone`, `nextFrom`, `CHAIN`, `kino-next`) is gone from both sides.
 
 ## How it is tested
 
@@ -131,5 +132,6 @@ See `player-spec.md` (Status) for what is built where.
 - `tools/sandbox/scenarios/test_g_start.py` and `test_b_play.py`: the whole start in the browser for every TorBox behaviour (instant, slow, fail
   once, 429, never ready, deep resume, long lists, Back at each step). `test_j_play2.py`: Back cancels once at every step on a phone, a laptop and
   a TV, the next episode keeps the player open, a reload in the middle of a start, a source that breaks while playing, Report Error, the Sources
-  list by language, paging with a filter on a TV, Select with the controls hidden. The same cases run on the emulator (the real app) with
-  `KINO_SANDBOX_EMULATOR=1`.
+  list by language, paging with a filter on a TV, Select with the controls hidden. The same start cases run on the Google TV emulator (the real app) with
+  `KINO_SANDBOX_EMULATOR=1` (`test_e_emulator.py`, `test_g_start.py`, `test_i_android_player.py`). `tools/sandbox/screen_matrix.sh` runs the web scenarios on every screen
+  (tv, tv1080, iphone, ipad, laptop, desktop) and writes the scenario x screen table.

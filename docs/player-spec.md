@@ -125,23 +125,28 @@ report can be pasted to be looked at. It never contains passwords, tokens or add
 
 ## Status (what is built where)
 
-Updated with the QA pass (see `tools/sandbox/scenarios/test_j_play2.py`). "Web" is the page (PC, Mac app, iPhone, iPad, mobile web); "Android" is the
-app's own player (TV, Fire TV, phone, tablet).
+Updated with the QA pass (`tools/sandbox/scenarios/test_j_play2.py`, `test_i_android_player.py`). "Web" is the page (PC, Mac app, iPhone, iPad, mobile web);
+"Android" is the app's own player (TV, Fire TV, phone, tablet), app 6.0 (code 51).
 
 | Part of the spec | Web | Android |
 |---|---|---|
-| The loader (artwork, logo, three steps, 15 s line, Back to cancel) | built, the player's own `#pLoad` | built, but the page draws its own loader first and the app's player a second one (the rebuild removes the page's) |
-| The server's play call (`/api/play2`), the steps and notes from the server | built, `playEpisode` uses it | the page asks it and hands `ready.info` to the player; the player does not call it yet |
-| Back cancels once (`DELETE /api/play2/{id}`) | built (a Back after `ready` sends none, there is nothing to cancel) | the old cancel through the bridge |
-| The next episode on the same player | built (`playNext` -> `playEpisode`, the player element stays) | the old relay (`startChain`, `nextFrom`) |
-| The control bar and its order | the reference | the app's own bar, to be rebuilt to match (Sources, Sound Output, VLC link, mark intro are missing) |
-| Subtitles menu: one line per caption, source underneath, fixed width | built | the app's own menu, to match |
-| Audio menu: Sound Output, tracks, Audio Sync | built | tracks and Audio Sync, no Sound Output (the Surround Sound setting applies) |
-| Sources menu with German and French apart | built | not in the app's player menu |
-| Select with the controls hidden is Play and Pause | built on the web TV player (checked by `test_select_with_the_controls_hidden_is_play_and_pause_on_a_tv`) | built (app 5.8, fading controls count as hidden) |
-| Error box: Try Again, Report Error, Back | built (`showMsg` adds Report Error to every message) | built for "This won't play here" only |
+| The loader (artwork, logo, three steps, 15 s line, Back to cancel) | built, the player's own `#pLoad` | built, the player opens first on it, the page draws none |
+| The server's play call (`/api/play2`), the steps and notes from the server | built, `playEpisode` and `playSource` use it | built, the player calls it itself (start, poll, cancel) |
+| Back cancels once (`DELETE /api/play2/{id}`) | built (a Back after `ready` sends none, there is nothing to cancel) | built |
+| The next episode on the same player | built (`playNext`, the player element stays) | built (`/next`, the player stays open) |
+| A source that breaks moves on from the same position | built (`nextSource` -> `source-failed`) | built (`source-failed`) |
+| The control bar and its order | the reference | built to the same order and icons (no volume or mute, those are web only) |
+| Subtitles menu: one line per caption, source underneath, fixed width | built | built (no Delay, Size, Colour, Background, Position rows yet) |
+| Audio menu: Sound Output, tracks, Audio Sync | built | built |
+| Sources menu with German and French apart | built | built |
+| Select with the controls hidden is Play and Pause | built (`test_select_with_the_controls_hidden_is_play_and_pause_on_a_tv`) | built (checked on the emulator) |
+| Back: an open menu first, otherwise the player | built | built |
+| Error box: Try Again, Report Error, Back | built (`showMsg`) | built for a failed start and the other error boxes |
+| Focus ring on every button | the page's `:focus-visible` | built (3 dp blue ring, 2 dp gap) |
 | Error Reports on the Server page | built | (the same table) |
-| English Sources Only, German and French not played by themselves | built (server and page) | the page's source list drives it |
+| English Sources Only, German and French not played by themselves | built (server and page) | built (the server decides) |
 
-Checked by the sandbox scenarios on a phone, a laptop and a TV (see `docs/playback-flow.md`, How it is tested): Back at each step, the next episode,
-a reload in the middle of a start, a source that breaks while playing, Report Error, the Sources list by language, paging with a filter, Select.
+Checked by the sandbox scenarios on a phone, a tablet, a laptop, a desktop and two TV sizes (see `docs/playback-flow.md`, How it is tested and the table in
+the QA pull request): Back at each step, the next episode, a reload in the middle of a start, a source that breaks while playing, Report Error, the Sources
+list by language, the Sources and captions menus fit without wrapping, paging with a filter, Select. Known bugs the scenarios show are marked `xfail`
+(`known_bug` in `tools/sandbox/scenarios/helpers.py`) and listed in that pull request.
