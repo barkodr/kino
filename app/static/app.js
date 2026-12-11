@@ -287,7 +287,7 @@
     const opt = { method: method || (body !== undefined ? "POST" : "GET"), headers: { "X-Kino": "1" }, credentials: "same-origin" };
     if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
     // Starting a stream, asking addons and making a backup can take a while, so those get longer
-    const slow = /^\/api\/(play\/|streams\/|file\/|prepare\/|admin\/(backups|stress))/.test(url);
+    const slow = /^\/api\/(play\/|streams\/|file\/|prepare\/|browse\?[^#]*season=|admin\/(backups|stress))/.test(url);
     const ac = new AbortController(), tm = setTimeout(() => ac.abort(), slow ? 90000 : 20000);
     if (sig) { if (sig.aborted) ac.abort(); else sig.addEventListener("abort", () => ac.abort(), { once: true }); }
     opt.signal = ac.signal;
