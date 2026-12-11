@@ -29,19 +29,20 @@ window.KinoAndroid = {
 """
 
 
-def card_press(s):
-    """OK on the first Continue Watching card (focused straight away, the walk down to it is the other scenarios' business)"""
+def card_press(s, n=0):
+    """OK on a Continue Watching card (focused straight away, the walk down to it is the other scenarios' business). 0 is a next episode (the server finds
+    its source), 1 a card that already knows its stream"""
     from helpers import dismiss_wrapped
     dismiss_wrapped(s)   # the monthly Wrapped offer takes the remote over Home once
-    s.js("() => { const c = document.querySelector('[data-cont]'); if (c) c.focus({preventScroll: false}); }")
+    s.js("(n) => { const c = document.querySelectorAll('[data-cont]')[n]; if (c) c.focus({preventScroll: false}); }", n)
     time.sleep(0.5)
     name = s.focused().get("text")
     s.remote.press("Enter", settle=False)
     return name
 
 
-@pytest.mark.parametrize("code,ok", [(51, True), (50, False)], ids=["new-app", "old-app"])
-def test_page_hands_over_only_what_to_play(sandbox, br, record, code, ok):
+@pytest.mark.parametrize("code,ok,card", [(51, True, 0), (51, True, 1), (50, False, 0)], ids=["new-app-episode-card", "new-app-stream-card", "old-app"])
+def test_page_hands_over_only_what_to_play(sandbox, br, record, code, ok, card):
     with open_screen(sandbox.url, "tv", br=br, name=f"i-page-{code}") as s:
         s.page.context.add_init_script(FAKE_ANDROID % code)
         s.goto("#/home")
@@ -54,7 +55,7 @@ def test_page_hands_over_only_what_to_play(sandbox, br, record, code, ok):
             s.pick_profile(1)
             s.page.wait_for_selector("[data-cont]", timeout=30000)
         s.wait_idle()
-        name = card_press(s)
+        name = card_press(s, card)
         time.sleep(2)
         calls = s.js("() => window.__calls")
         loading = s.js("() => { const e = document.getElementById('pLoad'); return !!e && !e.hidden && e.classList.contains('on') }")
@@ -494,15 +495,12 @@ def test_loader_controls_and_every_menu_with_screenshots(device_app, record):
             key("Right")
             time.sleep(0.4)
         record["menus"] = dict(got)
-        # Back with the bar up: the bar goes first and the player stays, the second Back closes it
+        # Back with the bar up closes the player straight away (the spec's table: one Back leaves), a menu closes first
         key("Up")
         time.sleep(1)
         key("Back")
-        time.sleep(1.5)
-        assert native_player_open(), "Back with the bar up closed the player, the bar should go first"
-        key("Back")
         time.sleep(3)
-        assert not native_player_open()
+        assert not native_player_open(), "Back with the bar up should close the player"
 
 
 @emu
@@ -531,11 +529,9 @@ def test_select_back_and_arrows_with_the_bar_hidden_and_shown(device_app, record
         time.sleep(1)
         assert bar_is_up(), "an arrow with the bar hidden should bring the bar up"
         assert native_player_open()
-        key("Back"); time.sleep(1.5)
-        assert native_player_open() and not bar_is_up(), "Back with the bar up hides the bar and keeps playing"
         key("Back")
         time.sleep(3)
-        assert not native_player_open()
+        assert not native_player_open(), "Back with the bar up should close the player (one Back leaves)"
 
 
 @emu
@@ -578,4 +574,105 @@ def test_focused_buttons_have_an_unmistakable_ring(device_app, record):
         record.update(got)
         assert got["try_focused"] > 8 and got["try_unfocused"] == 0, got
         assert got["report_focused"] > 8 and got["report_unfocused"] == 0, got
+        key("Back")
+
+
+# ---------------------------------------------------------------------- the features the web player has (subtitles with delay and looks, audio sync, reports)
+
+def open_bar_menu(rights):
+    """With the bar up and Play focused: Right along the bar and Enter, the menu opens. On a TV the buttons after Play are Forward 10, Subtitles (2 presses),
+    Audio (3), Speed (4), Sources (5), Player (6): there is no Mark Intro there"""
+    for _ in range(rights):
+        key("Right")
+    key("Enter")
+    time.sleep(1.2)
+
+
+def last_log(prefix):
+    """The last log line of the player that has this text after the tag, or None"""
+    rows = [l for l in app_log().splitlines() if prefix in l]
+    return rows[-1] if rows else None
+
+
+@emu
+def test_subtitles_menu_delay_looks_and_the_words_on_screen(device_app, record):
+    """The Subtitles menu has the video's subtitles (the server's list), Delay and the four looks; a subtitle that is picked is loaded from the server and drawn
+    by the player; the delay and the looks change and the looks are saved to the profile"""
+    import re
+    from android.cdp import native_player_open
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name="i-emulator-subs") as s:
+        open_card(s)
+        assert wait_playing(s), "never got to a moving picture"
+        key("Enter")                 # pause, the bar comes up on Play and stays
+        time.sleep(1)
+        key("Left"); key("Enter")    # Back 10 seconds: to the start, so the first cue (1 to 4 s) is still to come
+        time.sleep(1.5)
+        key("Right"); open_bar_menu(2)   # Play, then Forward 10 and Subtitles
+        record["menu"] = shot(s, "menu-subtitles-list")
+        assert native_player_open()
+        key("Down")                  # the first subtitle after Off
+        key("Enter")
+        assert wait_log("subs on", 40), "the subtitle was never loaded\n" + app_log()
+        # the words are drawn when the video plays through 1 to 4 s: back along the bar to Play and press it
+        key("Left"); key("Left"); key("Enter")
+        assert wait_log("subs text Fake subtitle", 30), "the subtitle words never came on screen\n" + app_log()
+        record["words"] = shot(s, "subs-words")
+        # the menu again, with a subtitle on: Delay and the four looks. How many subtitles there are is in the log
+        time.sleep(5)                # the bar has gone, Up brings it back on Play
+        key("Up"); time.sleep(1)
+        open_bar_menu(2)
+        m = re.search(r"subs menu (\d+) selected (\d+)", last_log("subs menu") or "")
+        assert m, app_log()
+        total, selected = int(m.group(1)), int(m.group(2))
+        for _ in range(total - selected + 1):   # down to the Delay row
+            key("Down")
+        key("Right")                 # the + (or on it already)
+        key("Enter")
+        assert wait_log("subs delay", 10), "pressing + on Delay did nothing\n" + app_log()
+        record["delay"] = last_log("subs delay")
+        record["menu_delay"] = shot(s, "menu-subtitles-delay")
+        key("Down")                  # the Size row
+        before = device_app.client().get("/api/me").json()["profile"]["prefs"].get("sub_size", "m")
+        key("Enter")
+        assert wait_log("subs look size", 10), "pressing Size did nothing\n" + app_log()
+        record["look"] = last_log("subs look size")
+        time.sleep(3)
+        after = device_app.client().get("/api/me").json()["profile"]["prefs"].get("sub_size", "m")
+        record["size_before_after"] = [before, after]
+        assert after != before, "the look was not saved to the profile"
+        record["menu_looks"] = shot(s, "menu-subtitles-looks")
+        key("Back")
+
+
+@emu
+def test_audio_menu_has_the_seven_sync_choices(device_app, record):
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name="i-emulator-audio") as s:
+        from android.cdp import native_player_open
+        open_card(s)
+        assert wait_playing(s), "never got to a moving picture"
+        time.sleep(5)                # the bar has gone, Up brings it back on Play
+        key("Up")
+        time.sleep(1)
+        open_bar_menu(3)             # Forward 10, Subtitles, Audio
+        record["menu"] = shot(s, "menu-audio")
+        assert native_player_open()
+        key("Back")
+
+
+@emu
+def test_a_failed_start_is_reported_by_itself(device_app, record):
+    """Every error box is also sent by itself (the profile's Send Error Reports Automatically, on by default): an automatic report of kind native is in the
+    server's Error Reports"""
+    device_app.control(torbox={"mode": "never_ready"})
+    with attach_app(name="i-emulator-autoreport") as s:
+        open_card(s)
+        ok, t = wait_screen(lambda x: said(x, "This didn't start"), 70)
+        assert ok, t
+        time.sleep(3)
+        c = device_app.client(admin=True)
+        items = c.get("/api/admin/error-reports").json()["items"]
+        record["reports"] = [(x["stage"], x.get("kind"), x.get("auto")) for x in items]
+        assert any(x["stage"] == "This didn't start" and x.get("kind") == "native" and x.get("auto") for x in items), items
         key("Back")

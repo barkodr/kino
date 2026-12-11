@@ -45,6 +45,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -257,7 +258,24 @@ abstract class PlayerControls extends PlayerLoader {
         bSources = new RoundButton(R.drawable.ic_sources, 46, "Sources");
         bPlayer = new RoundButton(R.drawable.ic_player, 46, "Player");
         bLink = new RoundButton(R.drawable.ic_link, 46, "Copy link for VLC");
-        for (View v : new View[]{bIntro, bSubs, bAudio, bSpeed, bSources, bPlayer, bLink}) { right.addView(v); right.addView(space(6)); }
+        bPip = new RoundButton(R.drawable.ic_pip, 46, "Picture in Picture");
+        for (View v : new View[]{bIntro, bSubs, bAudio, bSpeed, bSources, bPlayer, bLink, bPip}) { right.addView(v); right.addView(space(6)); }
+        // Mute and the volume slider, left, on phones and tablets (a TV has the remote's volume keys)
+        if (!tv && !live) {
+            LinearLayout left = new LinearLayout(this);
+            left.setGravity(Gravity.CENTER_VERTICAL);
+            bMute = new RoundButton(R.drawable.ic_vol, 46, "Mute");
+            SeekBar vol = new SeekBar(this);
+            left.addView(bMute);
+            left.addView(vol, VolumeControl.sliderParams(dp(110)));
+            volume = new VolumeControl(this, vol, muted -> {
+                bMute.setImageResource(muted ? R.drawable.ic_mute : R.drawable.ic_vol);
+                VolumeControl.describe(bMute, muted);
+            });
+            bMute.setOnClickListener(v -> { volume.toggleMute(); bump(); });
+            vol.setOnTouchListener((v, e) -> { bump(); return false; });
+            row.addView(left, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL));
+        }
         row.addView(right, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rl.topMargin = dp(8);
@@ -277,6 +295,7 @@ abstract class PlayerControls extends PlayerLoader {
             bIntro.setVisibility(View.GONE);
             bSources.setVisibility(View.GONE);
             bLink.setVisibility(View.GONE);
+            bPip.setVisibility(View.GONE);
             tlRow.setVisibility(View.GONE);
             bBack.setImageResource(R.drawable.ic_chev_l);
             bBack.setContentDescription("Previous channel");
@@ -290,6 +309,7 @@ abstract class PlayerControls extends PlayerLoader {
         bSources.setOnClickListener(v -> openMenu("sources"));
         bIntro.setOnClickListener(v -> openMenu("intro"));
         bLink.setOnClickListener(v -> copyLink());
+        bPip.setOnClickListener(v -> enterPip());
         refreshButtons();
 
         // Up from the buttons goes to the timeline, down from the timeline goes to play
@@ -297,7 +317,7 @@ abstract class PlayerControls extends PlayerLoader {
         bPlay.setId(View.generateViewId());
         line.setId(View.generateViewId());
         line.setNextFocusDownId(bPlay.getId());
-        for (View v : new View[]{bBack, bPlay, bFwd, bIntro, bSubs, bAudio, bSpeed, bSources, bPlayer, bLink}) v.setNextFocusUpId(line.getId());
+        for (View v : new View[]{bBack, bPlay, bFwd, bIntro, bSubs, bAudio, bSpeed, bSources, bPlayer, bLink, bPip}) v.setNextFocusUpId(line.getId());
 
         // A tap on the video shows or hides the controls on phones
         video.setOnClickListener(v -> { if (controls.getVisibility() == View.VISIBLE) hideControls(); else showControls(bPlay); });
@@ -308,6 +328,22 @@ abstract class PlayerControls extends PlayerLoader {
 
 
     // ---------------------------------------------------------------- position, controls
+
+    /** Picture in picture is for phones and tablets that have it (not a TV, not a live channel that is not playing) */
+    boolean canPip() {
+        return !tv && android.os.Build.VERSION.SDK_INT >= 26 && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    /** The video in a small window over the other apps, like the web player's button */
+    void enterPip() {
+        if (!canPip()) return;
+        hideControls();
+        try {
+            enterPictureInPictureMode(new android.app.PictureInPictureParams.Builder().setAspectRatio(new android.util.Rational(16, 9)).build());
+        } catch (IllegalStateException e) {
+            toast("Picture in picture isn't available right now");
+        }
+    }
 
     double pos() { return eng == null ? 0 : (hls ? offset : 0) + eng.pos() / 1000.0; }
 
@@ -407,6 +443,7 @@ abstract class PlayerControls extends PlayerLoader {
                 double shown = line.shown() / 1000.0;
                 tNow.setText(clock(shown));
                 tLeft.setText("-" + clock(Math.max(0, d - shown)));
+                if (subs != null) subs.tick();
                 checkIntro(p);
                 checkUpNext(p, d);
                 checkFake(d);
@@ -427,6 +464,7 @@ abstract class PlayerControls extends PlayerLoader {
         JSONArray srcs = info.optJSONArray("sources");
         bSources.setVisibility(info.optBoolean("isStream") && srcs != null && srcs.length() > 1 ? View.VISIBLE : View.GONE);
         bLink.setVisibility(tv || fid == null || fid.isEmpty() ? View.GONE : View.VISIBLE);
+        bPip.setVisibility(canPip() ? View.VISIBLE : View.GONE);
     }
 
 

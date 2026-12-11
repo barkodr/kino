@@ -142,20 +142,26 @@ final class Play2Info {
 
         int audioN = pickAudio(info, prefs.optString("audio_lang", "English"), wantCh);
         int def = info.optInt("default_audio", 0);
+        // All the subtitles of the video, the list the web player's menu shows: the file's own and the embedded ones (the server's info), then the addons' (the
+        // ones in the profile's language first)
         JSONArray subs = new JSONArray();
         JSONArray is = info.optJSONArray("subs");
         for (int i = 0; is != null && i < is.length(); i++) {
             JSONObject s = is.optJSONObject(i);
-            if (s == null || !"file".equals(s.optString("kind"))) continue;
-            subs.put(new JSONObject().put("url", "/api/subs/" + fid + "/" + s.optString("id")).put("label", s.optString("label"))
-                    .put("lang", langCode(s.optString("lang").isEmpty() ? s.optString("label") : s.optString("lang"))));
-        }
-        for (int i = 0; extraSubs != null && i < extraSubs.length() && i < 12; i++) {
-            JSONObject s = extraSubs.optJSONObject(i);
             if (s == null) continue;
-            String src = s.optString("source");
-            subs.put(new JSONObject().put("url", "/api/subs/" + fid + "/" + s.optString("id")).put("label", s.optString("label") + (src.isEmpty() ? "" : " (" + src + ")"))
-                    .put("lang", langCode(s.optString("lang"))));
+            subs.put(new JSONObject().put("id", s.optString("id")).put("label", s.optString("label")).put("lang", s.optString("lang")).put("kind", s.optString("kind"))
+                    .put("ready", s.optBoolean("ready")).put("forced", s.optBoolean("forced")).put("source", s.isNull("source") ? "" : s.optString("source")));
+        }
+        String want = langCode(prefs.optString("sub_lang", ""));
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; extraSubs != null && i < extraSubs.length() && i < 12; i++) {
+                JSONObject s = extraSubs.optJSONObject(i);
+                if (s == null) continue;
+                boolean mine = !want.isEmpty() && langCode(s.optString("lang")).equals(want);
+                if (mine != (pass == 0)) continue;
+                subs.put(new JSONObject().put("id", s.optString("id")).put("label", s.optString("label")).put("lang", s.optString("lang")).put("kind", "addon")
+                        .put("ready", true).put("forced", false).put("source", s.optString("source")));
+            }
         }
 
         JSONObject video = info.optJSONObject("video") != null ? info.optJSONObject("video") : new JSONObject();
@@ -171,11 +177,11 @@ final class Play2Info {
                 .put("titleId", info.isNull("title_id") ? JSONObject.NULL : info.opt("title_id")).put("ua", launch != null ? launch.optString("ua") : "")
                 .put("fid", fid).put("url", url).put("title", title).put("sub", sub).put("inPlace", false)
                 .put("start", from).put("duration", info.optDouble("duration", 0)).put("audioN", audioN).put("audioChosen", audioN != def)
-                .put("audioLang", langCode(prefs.optString("audio_lang", "English"))).put("subLang", langCode(prefs.optString("sub_lang", ""))).put("subs", subs)
+                .put("audioLang", langCode(prefs.optString("audio_lang", "English"))).put("subLang", langCode(prefs.optString("sub_lang", ""))).put("subtitles", subs)
                 .put("checkFake", stream && ("movie".equals(info.optString("kind")) || "series".equals(info.optString("kind")))).put("expect", info.optDouble("expect", 0))
                 .put("autoNextSource", prefs.optBoolean("auto_next_source", false)).put("intro", info.isNull("intro") ? JSONObject.NULL : info.opt("intro"))
                 .put("autoSkip", prefs.optBoolean("skip_intro", false)).put("stillMins", prefs.optInt("still_watching", 0)).put("dovi", video.optBoolean("dovi"))
-                .put("forceHls", forceHls(video)).put("play2Id", play2Id).put("isAdmin", info.optBoolean("is_admin"));
+                .put("autoErrors", prefs.optBoolean("auto_error_reports", true)).put("forceHls", forceHls(video)).put("play2Id", play2Id).put("isAdmin", info.optBoolean("is_admin"));
         if (n != null) {
             o.put("next", new JSONObject().put("id", n.isNull("id") ? JSONObject.NULL : n.opt("id")).put("video_id", n.isNull("video_id") ? JSONObject.NULL : n.opt("video_id"))
                     .put("name", n.isNull("name") ? JSONObject.NULL : nice(n.optString("name"))).put("season", n.isNull("season") ? JSONObject.NULL : n.opt("season"))
@@ -186,7 +192,7 @@ final class Play2Info {
         for (int i = 0; i < sources.length() && i < 40; i++) {
             JSONObject s = sources.optJSONObject(i);
             src.put(new JSONObject().put("id", s.optString("id")).put("label", s.optString("label")).put("quality", s.optString("quality")).put("addon", s.optString("addon"))
-                    .put("sound", s.optString("sound")).put("lang", s.isNull("lang") ? "" : s.optString("lang")).put("alt", s.optBoolean("alt")).put("health", s.optString("health")));
+                    .put("sound", s.optString("sound")).put("bytes", s.optLong("bytes")).put("lang", s.isNull("lang") ? "" : s.optString("lang")).put("alt", s.optBoolean("alt")).put("health", s.optString("health")));
         }
         o.put("sources", src);
         // The tracks (channels, for the Sound Output choices) and the episode (for the admin's Mark Intro)

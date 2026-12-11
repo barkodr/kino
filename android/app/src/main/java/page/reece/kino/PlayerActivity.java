@@ -91,6 +91,7 @@ public class PlayerActivity extends PlayerSession {
         // Opened by the page with only what to play (a spec for /api/play2) and what the loading screen shows: the start happens here, behind the loader
         launchMode = info.optJSONObject("play2") != null && !info.has("fid");
         if (launchMode) launch = info;
+        autoErrors = info.optBoolean("autoErrors", true);
         fid = info.optString("fid");
         play2Id = info.optString("play2Id", "").isEmpty() ? null : info.optString("play2Id");
         if (!launchMode && !fid.matches("[\\w.:-]{1,120}")) { finish(); return; }
@@ -147,10 +148,9 @@ public class PlayerActivity extends PlayerSession {
             if (down) { if (e.getRepeatCount() == 0) backDown = true; return true; }
             if (backDown && !e.isCanceled()) {
                 backDown = false;
-                // The spec's order: an open menu closes first, then the bar goes (while it plays), then the player closes
+                // The spec's table: an open menu closes first, otherwise the player closes straight away (the bar does not hide first, one Back leaves)
                 if (menuWrap.getVisibility() == View.VISIBLE) closeMenu();
                 else if (card != null && !errorShown) { closeDialog(); if (eng != null) eng.play(); }
-                else if (controls.getVisibility() == View.VISIBLE && !controlsHiding && eng != null && eng.playing() && !live && !loading) hideControls();
                 else done();
             }
             return true;
@@ -210,6 +210,27 @@ public class PlayerActivity extends PlayerSession {
         return super.dispatchKeyEvent(e);
     }
 
+
+    /** Leaving the app while a video plays shrinks it to picture in picture on phones and tablets (not a TV) */
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (eng != null && eng.playing() && !loading && !errorShown && card == null && !leaving) enterPip();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean in, android.content.res.Configuration cfg) {
+        super.onPictureInPictureModeChanged(in, cfg);
+        inPip = in;
+        if (in) {
+            // Nothing but the picture in the small window
+            closeMenu();
+            controls.setVisibility(View.GONE);
+            upNext.setVisibility(View.GONE);
+            skip.setVisibility(View.GONE);
+        }
+        slog("pip " + in);
+    }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {

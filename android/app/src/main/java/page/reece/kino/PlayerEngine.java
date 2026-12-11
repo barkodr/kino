@@ -81,6 +81,7 @@ abstract class PlayerEngine extends PlayerMenus {
     /** What is left of starting once the info is known: the loading screen's last step, then the engine */
     void beginMedia() {
         resolving = false;
+        initSubtitles();
         if (!live) {
             // The same lines the loading screen had, then Starting
             if (statLines.isEmpty() || !STARTING.equals(statLines.get(statLines.size() - 1).text)) step(STARTING, null);
@@ -168,15 +169,32 @@ abstract class PlayerEngine extends PlayerMenus {
     }
 
 
+    /** The subtitles of this video: the server's list (Play2Info made it), the profile's looks and language, this file's delay */
+    void initSubtitles() {
+        if (live) return;
+        JSONObject profile = info.optJSONObject("prefs") != null ? info.optJSONObject("prefs") : new JSONObject();
+        subs = new SubtitleController(new SubtitleController.Host() {
+            @Override public String fid() { return fid; }
+            @Override public double posSeconds() { return pos(); }
+            @Override public void toast(String t) { PlayerEngine.this.toast(t); }
+            @Override public void log(String l) { slog(l); }
+            @Override public Resp fetch(String path) throws Exception { return PlayerEngine.this.fetch(path); }
+            @Override public void saveProfilePrefs(JSONObject p) {
+                new Thread(() -> { try { put("/api/profile", new JSONObject().put("prefs", p).toString()); } catch (Exception ignored) { } }).start();
+            }
+            @Override public void runOnUi(Runnable r) { runOnUiThread(r); }
+            @Override public void changed() { runOnUiThread(PlayerEngine.this::subtitlesChanged); }
+            @Override public float density() { return getResources().getDisplayMetrics().density; }
+            @Override public int screenWidthPx() { return getResources().getDisplayMetrics().widthPixels; }
+            @Override public int screenHeightPx() { return getResources().getDisplayMetrics().heightPixels; }
+        }, subText, prefs);
+        subs.start(info.optJSONArray("subtitles"), profile, info.optString("subLang"));
+    }
+
     void startDirect(double at) {
         hls = false;
         offset = 0;
-        List<Engine.Sub> subs = new ArrayList<>();
-        JSONArray js = info.optJSONArray("subs");
-        for (int i = 0; js != null && i < js.length(); i++) {
-            JSONObject s = js.optJSONObject(i);
-            if (s != null) subs.add(new Engine.Sub(base + rel(s.optString("url")), s.optString("label"), s.optString("lang")));
-        }
+        List<Engine.Sub> subs = new ArrayList<>();   // none: the subtitles are drawn by the player itself (SubtitleController)
         JSONObject v = info.optJSONObject("video");
         String codec = v == null || v.isNull("codec") ? "" : v.optString("codec");
         String what = v == null ? "" : (codec.toUpperCase(Locale.ROOT) + (v.optInt("height") >= 2000 ? " 4K" : v.optInt("height") >= 1000 ? " 1080p" : ""));

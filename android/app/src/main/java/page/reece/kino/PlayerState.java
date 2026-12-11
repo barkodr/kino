@@ -122,6 +122,25 @@ abstract class PlayerState extends Activity implements Engine.Listener {
 
     LinearLayout menu, stats, upNext, card;
 
+    /** One answer of the server (the code, the text), for calls where 202 and 4xx are answers and not failures */
+    static final class Resp {
+        final int code;
+        final String body;
+
+        Resp(int code, String body) {
+            this.code = code;
+            this.body = body;
+        }
+    }
+
+    String openMenuName;                           // which menu is open ("subs", "audio"...), null when none
+    String refocusTag;                             // the row a menu puts the focus back on after it redraws itself (the delay buttons, a look)
+    RoundButton bPip, bMute;                       // picture in picture and mute (phones and tablets)
+    VolumeControl volume;                          // the media volume slider and mute, on phones and tablets
+    boolean inPip;                                 // the player is in the small picture in picture window
+    SubtitleController subs;                       // the subtitles of this video (list, delay, looks, drawing)
+    final ErrorLimiter reports = new ErrorLimiter();   // which automatic error reports are sent
+    boolean autoErrors = true;                     // the profile's Send Error Reports Automatically
     TextView title, sub, tNow, tLeft, tTip, subText, toastView, unLeft, plName;
 
     ImageView logo, plLogo, plBg;
@@ -208,6 +227,29 @@ abstract class PlayerState extends Activity implements Engine.Listener {
 
     /** The round icon buttons. Focused on a tv they go white with a dark icon, like the web player's tv mode */
     class RoundButton extends ImageView {
+        private String badge;
+        private final android.graphics.Paint badgePaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        /** A short text in the corner (null clears it): the playback rate on the speed button */
+        void setBadge(String text) {
+            badge = text;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas c) {
+            super.onDraw(c);
+            if (badge == null || badge.isEmpty()) return;
+            float r = getWidth() * 0.2f;
+            badgePaint.setColor(FOCUS_RING);
+            c.drawCircle(getWidth() - r - dp(1), r + dp(1), r + dp(2), badgePaint);
+            badgePaint.setColor(Color.WHITE);
+            badgePaint.setTextAlign(android.graphics.Paint.Align.CENTER);
+            badgePaint.setTextSize(r * 1.1f);
+            badgePaint.setFakeBoldText(true);
+            c.drawText(badge, getWidth() - r - dp(1), r + dp(1) + r * 0.38f, badgePaint);
+        }
+
         RoundButton(int icon, int sizeDp, String label) {
             super(PlayerState.this);
             setImageResource(icon);

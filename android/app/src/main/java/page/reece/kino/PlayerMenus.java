@@ -86,6 +86,7 @@ abstract class PlayerMenus extends PlayerDialogs {
     // ---------------------------------------------------------------- menus
 
     void openMenu(String which) {
+        openMenuName = which;
         focusBeforeMenu = getCurrentFocus();
         menuWrap.removeAllViews();
         menu = new LinearLayout(this);
@@ -99,19 +100,7 @@ abstract class PlayerMenus extends PlayerDialogs {
         switch (which) {
             case "subs": {
                 head.setText("SUBTITLES");
-                List<Engine.Track> ts = eng.text();
-                boolean any = false;
-                for (Engine.Track t : ts) any |= t.selected;
-                firstOn = item("Off", !any, () -> eng.pickText(-1));
-                // One line for the caption's name; what used to follow it in brackets (the addon it came from) is a quiet line under it, so a row never wraps
-                for (Engine.Track t : ts) {
-                    String name = t.label, extra = "";
-                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(.*\\S)\\s+\\(([^()]+)\\)$").matcher(t.label);
-                    if (m.matches()) { name = m.group(1); extra = m.group(2); }
-                    View v = item2(name, extra, t.selected, () -> eng.pickText(t.id));
-                    if (t.selected) firstOn = v;
-                }
-                if (ts.isEmpty()) item("No subtitles in this video", false, null);
+                firstOn = buildSubtitleMenu();
                 break;
             }
             case "audio": {
@@ -149,8 +138,11 @@ abstract class PlayerMenus extends PlayerDialogs {
                 });
                 boolean canShift = !live && (!info.optBoolean("isStream") || info.optBoolean("torbox"));
                 if (canShift) {
-                    for (double d : new double[]{-0.5, -0.25, 0, 0.25, 0.5}) {
-                        String l = d == 0 ? "Sound In Sync" : "Sound " + Math.abs(d) + "s " + (d < 0 ? "Earlier" : "Later");
+                    // The same seven choices as the web player's Audio Sync: a second, half a second and a quarter of a second, earlier or later
+                    for (double d : new double[]{-1, -0.5, -0.25, 0, 0.25, 0.5, 1}) {
+                        double a = Math.abs(d);
+                        String secs = a == Math.rint(a) ? String.valueOf((int) a) : String.valueOf(a);
+                        String l = d == 0 ? "Sound In Sync" : "Sound " + secs + "s " + (d < 0 ? "Earlier" : "Later");
                         item(l, audioDelay == d, () -> { audioDelay = d; relaunchLoading("Shifting the sound"); startHls(pos()); });
                     }
                 }
@@ -159,7 +151,7 @@ abstract class PlayerMenus extends PlayerDialogs {
             case "speed": {
                 head.setText("SPEED");
                 for (float s : new float[]{0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f}) {
-                    View v = item(s == 1f ? "Normal" : (s == (int) s ? String.valueOf((int) s) : String.valueOf(s)) + "×", s == speed, () -> { speed = s; eng.speed(s); });
+                    View v = item(s == 1f ? "Normal" : (s == (int) s ? String.valueOf((int) s) : String.valueOf(s)) + "×", s == speed, () -> { speed = s; eng.speed(s); bSpeed.setBadge(s == 1f ? null : (s == (int) s ? String.valueOf((int) s) : String.valueOf(s)) + "\u00d7"); });
                     if (s == speed) firstOn = v;
                 }
                 break;
@@ -180,7 +172,7 @@ abstract class PlayerMenus extends PlayerDialogs {
                     }
                     final String id = x.optString("id");
                     String lang = x.optString("lang");
-                    String extra = join(" · ", "en".equals(lang) || lang.isEmpty() ? "" : ("de".equals(lang) ? "German" : "fr".equals(lang) ? "French" : lang), x.optString("quality"),
+                    String extra = join(" · ", "en".equals(lang) || lang.isEmpty() ? "" : ("de".equals(lang) ? "German" : "fr".equals(lang) ? "French" : lang), x.optString("quality"), sizeText(x.optLong("bytes")), "dead".equals(x.optString("health")) ? "Not answering right now" : "",
                             x.optString("sound").isEmpty() ? "" : "Sound " + x.optString("sound"), x.optString("addon"));
                     boolean on = id.equals(fid);
                     View v = item2(Play2Info.nice(x.optString("label")), extra, on, on ? null : () -> pickSource(id));
@@ -233,11 +225,86 @@ abstract class PlayerMenus extends PlayerDialogs {
         sc.animate().alpha(1f).translationY(0).setDuration(200).start();
         h.removeCallbacks(hideLater);
         View f = firstOn;
+        if (refocusTag != null) {
+            View again = menu.findViewWithTag(refocusTag);
+            if (again != null) f = again;
+            refocusTag = null;
+        }
         if (f != null) f.post(f::requestFocus);
     }
 
 
     /** The channels of the audio track in use (what Sound Output can offer), 0 when the tracks are not known */
+    /** What the menu shows again after a change to the subtitles (the one picked, the delay, a look), if it is open */
+    void subtitlesChanged() {
+        if (menuWrap != null && menuWrap.getVisibility() == View.VISIBLE && "subs".equals(openMenuName)) {
+            openMenu("subs");   // the click that changed it said which row to be on (refocusTag)
+        }
+    }
+
+    /** The Subtitles menu, the same as the web player's: Off, the video's subtitles (one line for the name, the source as a quiet line under it), then the
+     *  delay (earlier, later, reset) and the four looks, each press on a look goes to its next value. Returns the row to start on */
+    View buildSubtitleMenu() {
+        View firstOn;
+        String sel = subs == null ? null : subs.selected();
+        firstOn = item("Off", sel == null, () -> { if (subs != null) subs.select(null, true); });
+        JSONArray list = subs == null ? new JSONArray() : subs.list();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject s = list.optJSONObject(i);
+            if (s == null) continue;
+            final String id = s.optString("id");
+            String extra = join(" \u00b7 ", s.optString("source"), "embedded".equals(s.optString("kind")) && !s.optBoolean("ready") ? "prepares first" : "");
+            View v = item2(s.optString("label"), extra, id.equals(sel), () -> { if (subs != null) subs.select(id, false); });
+            if (id.equals(sel)) firstOn = v;
+        }
+        int at = 0;
+        for (int i = 0; i < list.length(); i++) if (sel != null && sel.equals(list.optJSONObject(i).optString("id"))) at = i + 1;
+        slog("subs menu " + list.length() + " selected " + at);
+        if (list.length() == 0) item("No subtitles for this video", false, null);
+        if (subs != null && sel != null) {
+            addSubtitleDelayRow();
+            for (int k = 0; k < SubLook.KEYS.length; k++) {
+                final String key = SubLook.KEYS[k];
+                View row = item(SubLook.LABELS[k] + ": " + SubLook.name(key, subs.lookValue(key)), false, null, true);
+                row.setTag(key);
+                row.setOnClickListener(v -> { refocusTag = key; subs.cycleLook(key); });
+            }
+        }
+        return firstOn;
+    }
+
+    /** Delay: the words and three small buttons, earlier by half a second, later by half a second and back to none (shown when there is a delay) */
+    void addSubtitleDelayRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(6), dp(10), dp(6));
+        TextView t = text(16, Color.WHITE, false);
+        t.setText("Delay  " + Vtt.delayLabel(subs.delay()));
+        t.setSingleLine(true);
+        row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        String[] names = subs.delay() != 0 ? new String[]{"\u2212", "+", "Reset"} : new String[]{"\u2212", "+"};
+        double[] steps = subs.delay() != 0 ? new double[]{-0.5, 0.5, 0} : new double[]{-0.5, 0.5};
+        for (int i = 0; i < names.length; i++) {
+            final double d = steps[i];
+            final String tag = "delay" + i;
+            TextView b = pill(names[i], false);
+            b.setTag(tag);
+            b.setContentDescription(d < 0 ? "Show subtitles 0.5 seconds earlier" : d > 0 ? "Show subtitles 0.5 seconds later" : "Reset the subtitle delay");
+            b.setOnClickListener(v -> { refocusTag = tag; subs.changeDelay(d); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = dp(6);
+            row.addView(b, lp);
+        }
+        menu.addView(row);
+    }
+
+    /** "1.4 GB", "700 MB", "" when it isn't known */
+    static String sizeText(long bytes) {
+        if (bytes <= 0) return "";
+        double gb = bytes / 1073741824.0;
+        return gb >= 1 ? String.format(Locale.ROOT, "%.1f GB", gb) : Math.round(bytes / 1048576.0) + " MB";
+    }
+
     int trackChannels() {
         JSONArray tr = info.optJSONArray("tracks");
         if (tr == null || tr.length() == 0) return 0;
@@ -315,6 +382,7 @@ abstract class PlayerMenus extends PlayerDialogs {
 
     void closeMenu() {
         if (menuWrap.getVisibility() != View.VISIBLE) return;
+        openMenuName = null;
         menuWrap.setVisibility(View.GONE);
         menuWrap.removeAllViews();
         if (focusBeforeMenu != null) focusBeforeMenu.requestFocus();

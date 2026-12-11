@@ -87,21 +87,44 @@ abstract class PlayerDialogs extends PlayerUpNext {
     /** Report Error in an error box: one report to the server (Server page, Error Reports) with what was playing, the message and the last steps */
     void reportError(String stage, String message, TextView btn) {
         btn.setEnabled(false);
-        final JSONArray ev = new JSONArray();
-        synchronized (recent) { for (String l : recent) ev.put(l); }
-        final String f = fid;
-        final String ttl = title != null ? title.getText().toString() : "";
+        final JSONObject b = reportBody(stage, message, false);
         new Thread(() -> {
             boolean ok = false;
             try {
-                JSONObject b = new JSONObject().put("stage", stage).put("message", message).put("fid", f).put("title", ttl).put("app", BuildConfig.VERSION_NAME)
-                        .put("events", ev).put("state", (eng != null ? eng.name() : ""));
                 post("/api/error-report", b.toString());
                 ok = true;
             } catch (Exception ignored) { }
             final boolean sent = ok;
             runOnUiThread(() -> { btn.setText(sent ? "Reported, thanks" : "Couldn't send, try again"); btn.setEnabled(!sent); });
         }).start();
+    }
+
+    /** What an error report holds: the stage and message, what was playing, the app, the player's last steps. auto: sent by itself (no button pressed) */
+    JSONObject reportBody(String stage, String message, boolean auto) {
+        JSONArray ev = new JSONArray();
+        synchronized (recent) { for (String l : recent) ev.put(l); }
+        JSONObject b = new JSONObject();
+        try {
+            b.put("stage", stage).put("message", message).put("fid", fid).put("title", title != null ? title.getText().toString() : "").put("app", BuildConfig.VERSION_NAME)
+                    .put("events", ev).put("state", (eng != null ? eng.name() : "") + (tv ? " tv" : " phone"));
+            if (auto) b.put("auto", true).put("kind", "native");
+        } catch (Exception ignored) { }
+        return b;
+    }
+
+    /** Every error the player shows is also sent to the server by itself (the setting Send Error Reports Automatically on the profile, on unless turned off):
+     *  the same error once a minute, thirty at most. No button, nothing the viewer waits for */
+    void autoReport(String stage, String message) {
+        if (!autoErrors || !reports.allow("native", stage + message, System.currentTimeMillis())) return;
+        final JSONObject b = reportBody(stage, message, true);
+        slog("auto report " + stage);
+        new Thread(() -> { try { post("/api/error-report", b.toString()); } catch (Exception ignored) { } }).start();
+    }
+
+    /** A box for an error: reported by itself, then the same box as any other */
+    LinearLayout errorDialog(String heading, String body) {
+        autoReport(heading, body);
+        return dialog(heading, body);
     }
 
 
@@ -180,7 +203,7 @@ abstract class PlayerDialogs extends PlayerUpNext {
         errorShown = true;
         loading = false;
         loadLayer.setVisibility(View.GONE);
-        LinearLayout c = dialog("This won't play here", msg + ". Another player might manage it.");
+        LinearLayout c = errorDialog("This won't play here", msg + ". Another player might manage it.");
         String other = eng.name().equals("exo") ? "android" : "exo";
         TextView tryOther = pill(other.equals("android") ? "Try Android Player" : "Try Kino Player", true);
         String vlc = vlcPackage();
@@ -206,7 +229,7 @@ abstract class PlayerDialogs extends PlayerUpNext {
         if (hintView != null) hintView.setText("");
         slog("start_failed_box " + why);
         hev("start_failed", why);
-        LinearLayout c = dialog("This didn't start", why);
+        LinearLayout c = errorDialog("This didn't start", why);
         TextView again = pill("Try Again", true), report = pill("Report Error", false), back = pill("Back", false);
         report.setOnClickListener(v -> reportError("This didn't start", why, report));
         back.setOnClickListener(v -> { closeDialog(); done(); });
@@ -218,7 +241,7 @@ abstract class PlayerDialogs extends PlayerUpNext {
     void liveDown(String why, String playerSaid) {
         String body = why.isEmpty() ? "It might be off air right now, or the link stopped working." : why;
         if (playerSaid != null && !playerSaid.isEmpty()) body += "\n(" + playerSaid + ")";
-        LinearLayout c = dialog("This channel isn't working", body);
+        LinearLayout c = errorDialog("This channel isn't working", body);
         TextView next = pill("Next Channel", true), again = pill("Try Again", false), web = pill("Web Player", false), close = pill("Close", false), reportL = pill("Report Error", false);
         final String reportBody = body;
         reportL.setOnClickListener(v -> reportError("This channel isn't working", reportBody, reportL));

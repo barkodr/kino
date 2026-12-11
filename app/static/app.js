@@ -5609,6 +5609,9 @@
   // The loading screen on its own, before there is anything to play: a source still being found, the file being looked up, or the app's
   // player about to open (and behind it while it is open). Gives back the press number, a close in the meantime changes it
   function splashUp(art, name, step, phase) {
+    // In the app the app's own player is the player and has the one loading screen: the page draws none (a press on a card used to put this one up first,
+    // and Back then went through it to the player's)
+    if (ANDROID && useNative()) return PLAY_N;
     stopPreviews(); closeTrailer(); clearInterval(HERO_T);
     if (pl.el.hidden) { pl.el.hidden = false; document.body.style.overflow = "hidden"; }
     if (!LOAD.on) loadShow(art, name || ""); else loadArt(art, name);
@@ -5710,7 +5713,7 @@
     const fk = START.focus;
     try { sessionStorage.setItem("kino-native", JSON.stringify({ at: Date.now(), titleId: (t && t.id) || null, focus: fk ? { tag: fk.tag, text: (fk.text || "").slice(0, 80), sel: fk.sel || null, sec: fk.sec || null, idx: fk.idx ?? -1 } : null })); } catch (_) {}
     hlog("native_launch", { spec: spec.file || spec.id, from: opts.from || 0 });
-    window.KinoAndroid.playNative(JSON.stringify({ play2: spec, from: opts.from != null ? opts.from : 0, title: name, art, ua: navigator.userAgent }));
+    window.KinoAndroid.playNative(JSON.stringify({ play2: spec, from: opts.from != null ? opts.from : 0, title: name, art, ua: navigator.userAgent, autoErrors: autoReportOn() }));
     setTimeout(() => (NATIVE_BUSY = 0), 2500);
     return true;
   }

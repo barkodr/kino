@@ -120,7 +120,7 @@ abstract class PlayerWatch extends PlayerEvents {
         if (!loading && card == null && !errorShown && !live && !sourceCanMoveOn() && bufStart > 0 && now - bufStart > 40000 && now - stallAskedAt > 180000) {
             stallAskedAt = now;
             plog("stall_long", "stuck loading for 40 s");
-            LinearLayout c = dialog("This keeps loading", "Nothing has come in for 40 seconds. The source or the line may be slow right now.");
+            LinearLayout c = errorDialog("This keeps loading", "Nothing has come in for 40 seconds. The source or the line may be slow right now.");
             TextView again = pill("Try Again", true), conv = pill("Convert It", false), back = pill("Back", false), reportK = pill("Report Error", false);
             reportK.setOnClickListener(v -> reportError("This keeps loading", "Nothing has come in for 40 seconds", reportK));
             again.setOnClickListener(v -> { closeDialog(); double at = pos(); relaunchLoading("Reconnecting"); if (hls) startHls(at); else startEngine(eng.name(), at); });
@@ -141,11 +141,13 @@ abstract class PlayerWatch extends PlayerEvents {
         if (cur < 10000 && total + cur < 15000 && stalls.size() + (cur >= 1200 ? 1 : 0) < 3) return;
         stallAskedAt = now;
         if (info.optBoolean("autoNextSource")) { moveOn("That source kept buffering", pos(), false); return; }
-        LinearLayout c = dialog("This source keeps buffering", "Another source might play smoother. Kino can switch and carry on from " + clock(pos()) + ".");
-        TextView next = pill("Next Source", true), keep = pill("Keep Waiting", false);
+        final String stallWhy = "Another source might play smoother. Kino can switch and carry on from " + clock(pos()) + ".";
+        LinearLayout c = errorDialog("This source keeps buffering", stallWhy);
+        TextView next = pill("Next Source", true), keep = pill("Keep Waiting", false), reportS = pill("Report Error", false);
         next.setOnClickListener(v -> { closeDialog(); moveOn("Switched sources", pos(), false); });
         keep.setOnClickListener(v -> { closeDialog(); stalls.clear(); stallDismissed = true; });
-        buttons(c, next, keep);
+        reportS.setOnClickListener(v -> reportError("This source keeps buffering", stallWhy, reportS));
+        buttons(c, next, keep, reportS);
     }
 
 
@@ -165,12 +167,14 @@ abstract class PlayerWatch extends PlayerEvents {
         boolean more = sourceCanMoveOn();
         if (more && info.optBoolean("autoNextSource")) { moveOn("That copy was a " + how + " placeholder", 0, true); return; }
         eng.pause();
-        LinearLayout c = dialog("This copy is only " + (shortClip ? "30 seconds" : mins + (mins == 1 ? " minute" : " minutes")) + " long", "It's probably a placeholder, the download didn't really finish on TorBox."
-                + (more ? "" : " There aren't any other sources to try right now."));
-        TextView next = pill("Next Source", true), keep = pill(more ? "Keep Watching" : "OK", !more);
+        final String fakeHead = "This copy is only " + (shortClip ? "30 seconds" : mins + (mins == 1 ? " minute" : " minutes")) + " long";
+        final String fakeWhy = "It's probably a placeholder, the download didn't really finish on TorBox." + (more ? "" : " There aren't any other sources to try right now.");
+        LinearLayout c = errorDialog(fakeHead, fakeWhy);
+        TextView next = pill("Next Source", true), keep = pill(more ? "Keep Watching" : "OK", !more), reportF = pill("Report Error", false);
         next.setOnClickListener(v -> { closeDialog(); moveOn("Skipped the placeholder", 0, true); });
         keep.setOnClickListener(v -> { closeDialog(); eng.play(); });
-        if (more) buttons(c, next, keep);
-        else buttons(c, keep);
+        reportF.setOnClickListener(v -> reportError(fakeHead, fakeWhy, reportF));
+        if (more) buttons(c, next, keep, reportF);
+        else buttons(c, keep, reportF);
     }
 }

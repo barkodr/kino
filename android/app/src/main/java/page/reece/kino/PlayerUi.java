@@ -169,7 +169,10 @@ abstract class PlayerUi extends PlayerState {
     }
 
 
-    View item(String label, boolean on, Runnable run) {
+    View item(String label, boolean on, Runnable run) { return item(label, on, run, false); }
+
+    /** keepOpen: a row that stays focusable and does not close the menu when pressed (the caller sets what it does), for the subtitle looks */
+    View item(String label, boolean on, Runnable run, boolean keepOpen) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(14), 0, dp(14), 0);
@@ -185,9 +188,9 @@ abstract class PlayerUi extends PlayerState {
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setPadding(dp(12), 0, 0, 0);
         t.setDuplicateParentStateEnabled(true);
-        t.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{Color.BLACK, run == null ? 0x80FFFFFF : Color.WHITE}));
+        t.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{Color.BLACK, run == null && !keepOpen ? 0x80FFFFFF : Color.WHITE}));
         row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        if (run != null) {
+        if (run != null || keepOpen) {
             StateListDrawable bg = new StateListDrawable();
             bg.addState(new int[]{android.R.attr.state_focused}, focusRing(Color.WHITE, false, dp(10)));
             bg.addState(new int[]{android.R.attr.state_pressed}, rounded(0x33FFFFFF, dp(10)));
@@ -196,7 +199,7 @@ abstract class PlayerUi extends PlayerState {
             row.setFocusable(true);
             row.setClickable(true);
             row.setSoundEffectsEnabled(false);
-            row.setOnClickListener(v -> { closeMenu(); run.run(); });
+            if (run != null) row.setOnClickListener(v -> { if (!keepOpen) closeMenu(); run.run(); });
         }
         menu.addView(row);
         return row;
@@ -305,6 +308,36 @@ abstract class PlayerUi extends PlayerState {
         c.disconnect();
     }
 
+
+    /** A GET that says what the server answered (code and text) instead of failing on 202 and 4xx */
+    Resp fetch(String path) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(30000);
+        c.setRequestProperty("User-Agent", ua);
+        for (Map.Entry<String, String> e : headers.entrySet()) c.setRequestProperty(e.getKey(), e.getValue());
+        int code = c.getResponseCode();
+        InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+        return new Resp(code, in == null ? "" : new String(readAll(in), StandardCharsets.UTF_8));
+    }
+
+    /** A PUT with a JSON body (the profile's settings) */
+    String put(String path, String json) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();
+        c.setRequestMethod("PUT");
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(30000);
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", "application/json");
+        c.setRequestProperty("User-Agent", ua);
+        for (Map.Entry<String, String> e : headers.entrySet()) c.setRequestProperty(e.getKey(), e.getValue());
+        try (OutputStream o = c.getOutputStream()) { o.write(json.getBytes(StandardCharsets.UTF_8)); }
+        int code = c.getResponseCode();
+        InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+        String txt = in == null ? "" : new String(readAll(in), StandardCharsets.UTF_8);
+        if (code >= 400) throw new Exception(txt.isEmpty() ? "The server said " + code : txt);
+        return txt;
+    }
 
     String post(String path, String json) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();

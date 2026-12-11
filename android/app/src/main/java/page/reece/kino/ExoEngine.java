@@ -53,7 +53,9 @@ class ExoEngine implements Engine {
         DefaultTrackSelector ts = new DefaultTrackSelector(c);
         DefaultTrackSelector.Parameters.Builder pb = ts.buildUponParameters();
         if (!audioLang.isEmpty()) pb.setPreferredAudioLanguage(audioLang);
-        if (!subLang.isEmpty()) pb.setPreferredTextLanguage(subLang).setSelectUndeterminedTextLanguage(false);
+        // The subtitles are the player's own (SubtitleController: the server's list, the delay and the looks work the same for every engine), so no text
+        // track is picked here
+        pb.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true);
         ts.setParameters(pb.build());
         http = new DefaultHttpDataSource.Factory().setUserAgent(ua).setDefaultRequestProperties(headers)
                 .setConnectTimeoutMs(20000).setReadTimeoutMs(30000).setAllowCrossProtocolRedirects(true);
@@ -83,6 +85,7 @@ class ExoEngine implements Engine {
         subSize = "s".equals(subSizePref) ? 0.045f : "l".equals(subSizePref) ? 0.068f : 0.055f;
         SubtitleView sv = view.getSubtitleView();
         if (sv != null) {
+            sv.setVisibility(android.view.View.GONE);
             sv.setStyle(new CaptionStyleCompat(Color.WHITE, 0x8C000000, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, 0x99000000, Typeface.DEFAULT_BOLD));
             sv.setFractionalTextSize(subSize);
             sv.setBottomPaddingFraction(0.08f);

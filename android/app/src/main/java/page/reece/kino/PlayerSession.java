@@ -205,6 +205,7 @@ abstract class PlayerSession extends PlayerWatch {
     /** The first start: the title, pictures and Up Next card for what the server picked, then the engine */
     void applyInfo(JSONObject n) {
         info = n;
+        autoErrors = n.optBoolean("autoErrors", autoErrors);
         fid = n.optString("fid");
         launch = null;
         launchMode = false;
