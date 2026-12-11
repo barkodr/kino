@@ -1,0 +1,9 @@
+# Not part of how Kino works: the vendored player library, pictures and icons, licence and version files
+app/static/hls.min.js
+app/static/hls.LICENSE.txt
+app/static/kino-version.json
+app/static/kino.apk
+*.png
+*.svg
+**/requirements.txt
+ios/Kino/Assets.xcassets/

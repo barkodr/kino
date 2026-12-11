@@ -162,6 +162,19 @@ If you can still get in from somewhere on the list, change it under Settings > A
 | Redeploy without a push | `kino-update` |
 | See deploys | the Actions tab on GitHub |
 
+## Project map
+
+`graphify-out/` is a map of the whole project made with graphify: every file, function, class and doc as a node, and how they call, import and describe each other as edges, grouped into communities (the Server API, the web player, the Android player, the sandbox and so on). Read `graphify-out/GRAPH_REPORT.md` first (the biggest hubs, surprising links, the communities), open `graphify-out/graph.html` in a browser to look around, or ask it questions:
+
+```
+graphify query "how does a start reach the first picture"
+graphify path "playEpisode" "play2_run"
+graphify explain "file_info"
+graphify update .            # after changes: re-reads only what changed
+```
+
+`.graphifyignore` leaves out pictures, the vendored player library and the app build. The map is rebuilt after big changes, `git log graphify-out` says when it last was.
+
 ## Whats where
 
 - App: `/opt/kino`, config: `/etc/kino/kino.env`, database and caches: `/var/lib/kino`
