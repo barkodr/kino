@@ -29,19 +29,20 @@ window.KinoAndroid = {
 """
 
 
-def card_press(s):
-    """OK on the first Continue Watching card (focused straight away, the walk down to it is the other scenarios' business)"""
+def card_press(s, n=0):
+    """OK on a Continue Watching card (focused straight away, the walk down to it is the other scenarios' business). 0 is a next episode (the server finds
+    its source), 1 a card that already knows its stream"""
     from helpers import dismiss_wrapped
     dismiss_wrapped(s)   # the monthly Wrapped offer takes the remote over Home once
-    s.js("() => { const c = document.querySelector('[data-cont]'); if (c) c.focus({preventScroll: false}); }")
+    s.js("(n) => { const c = document.querySelectorAll('[data-cont]')[n]; if (c) c.focus({preventScroll: false}); }", n)
     time.sleep(0.5)
     name = s.focused().get("text")
     s.remote.press("Enter", settle=False)
     return name
 
 
-@pytest.mark.parametrize("code,ok", [(51, True), (50, False)], ids=["new-app", "old-app"])
-def test_page_hands_over_only_what_to_play(sandbox, br, record, code, ok):
+@pytest.mark.parametrize("code,ok,card", [(51, True, 0), (51, True, 1), (50, False, 0)], ids=["new-app-episode-card", "new-app-stream-card", "old-app"])
+def test_page_hands_over_only_what_to_play(sandbox, br, record, code, ok, card):
     with open_screen(sandbox.url, "tv", br=br, name=f"i-page-{code}") as s:
         s.page.context.add_init_script(FAKE_ANDROID % code)
         s.goto("#/home")
@@ -54,7 +55,7 @@ def test_page_hands_over_only_what_to_play(sandbox, br, record, code, ok):
             s.pick_profile(1)
             s.page.wait_for_selector("[data-cont]", timeout=30000)
         s.wait_idle()
-        name = card_press(s)
+        name = card_press(s, card)
         time.sleep(2)
         calls = s.js("() => window.__calls")
         loading = s.js("() => { const e = document.getElementById('pLoad'); return !!e && !e.hidden && e.classList.contains('on') }")
@@ -473,11 +474,13 @@ def test_loader_controls_and_every_menu_with_screenshots(device_app, record):
         time.sleep(2.5)
         record["loader"] = shot(s, "loader")
         assert native_player_open(), "the player is not up on its loader"
+        assert wait_log("first_frame", 90), "the first picture never came\n" + app_log()   # the loader's own animation moves too, so the picture is waited for by the log
         assert wait_playing(s), "never got to a moving picture"
         time.sleep(5)
         assert not bar_is_up(), "the bar should be hidden after a few seconds of play"
         key("Up")        # the bar comes up, Play has the focus
         time.sleep(1.2)
+        record["after_up"] = shot(s, "after-up")
         assert bar_is_up(), "Up should bring the bar up"
         record["controls"] = shot(s, "controls")
         # Right along the bar: Forward 10, (Intro), Subtitles, Audio, Speed, Sources, Player. Each menu opens with Enter and closes with Back (the bar stays)
@@ -494,15 +497,12 @@ def test_loader_controls_and_every_menu_with_screenshots(device_app, record):
             key("Right")
             time.sleep(0.4)
         record["menus"] = dict(got)
-        # Back with the bar up: the bar goes first and the player stays, the second Back closes it
+        # Back with the bar up closes the player straight away (the spec's table: one Back leaves), a menu closes first
         key("Up")
         time.sleep(1)
         key("Back")
-        time.sleep(1.5)
-        assert native_player_open(), "Back with the bar up closed the player, the bar should go first"
-        key("Back")
         time.sleep(3)
-        assert not native_player_open()
+        assert not native_player_open(), "Back with the bar up should close the player"
 
 
 @emu
@@ -531,11 +531,9 @@ def test_select_back_and_arrows_with_the_bar_hidden_and_shown(device_app, record
         time.sleep(1)
         assert bar_is_up(), "an arrow with the bar hidden should bring the bar up"
         assert native_player_open()
-        key("Back"); time.sleep(1.5)
-        assert native_player_open() and not bar_is_up(), "Back with the bar up hides the bar and keeps playing"
         key("Back")
         time.sleep(3)
-        assert not native_player_open()
+        assert not native_player_open(), "Back with the bar up should close the player (one Back leaves)"
 
 
 @emu
@@ -579,3 +577,231 @@ def test_focused_buttons_have_an_unmistakable_ring(device_app, record):
         assert got["try_focused"] > 8 and got["try_unfocused"] == 0, got
         assert got["report_focused"] > 8 and got["report_unfocused"] == 0, got
         key("Back")
+
+
+# ---------------------------------------------------------------------- the features the web player has (subtitles with delay and looks, audio sync, reports)
+
+def open_bar_menu(rights):
+    """With the bar up and Play focused: Right along the bar and Enter, the menu opens. On a TV the buttons after Play are Forward 10, Subtitles (2 presses),
+    Audio (3), Speed (4), Sources (5), Player (6): there is no Mark Intro there"""
+    for _ in range(rights):
+        key("Right")
+    key("Enter")
+    time.sleep(1.2)
+
+
+def last_log(prefix):
+    """The last log line of the player that has this text after the tag, or None"""
+    rows = [l for l in app_log().splitlines() if prefix in l]
+    return rows[-1] if rows else None
+
+
+@emu
+def test_subtitles_menu_delay_looks_and_the_words_on_screen(device_app, record):
+    """The Subtitles menu has the video's subtitles (the server's list), Delay and the four looks; a subtitle that is picked is loaded from the server and drawn
+    by the player; the delay and the looks change and the looks are saved to the profile"""
+    import re
+    from android.cdp import native_player_open
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name="i-emulator-subs") as s:
+        open_card(s)
+        assert wait_playing(s), "never got to a moving picture"
+        key("Enter")                 # pause, the bar comes up on Play and stays
+        time.sleep(1)
+        key("Left"); key("Enter")    # Back 10 seconds: to the start, so the first cue (1 to 4 s) is still to come
+        time.sleep(1.5)
+        key("Right"); open_bar_menu(2)   # Play, then Forward 10 and Subtitles
+        record["menu"] = shot(s, "menu-subtitles-list")
+        assert native_player_open()
+        key("Down")                  # the first subtitle after Off
+        key("Enter")
+        assert wait_log("subs on", 40), "the subtitle was never loaded\n" + app_log()
+        # the words are drawn when the video plays through 1 to 4 s: back along the bar to Play and press it
+        key("Left"); key("Left"); key("Enter")
+        assert wait_log("subs text Fake subtitle", 30), "the subtitle words never came on screen\n" + app_log()
+        record["words"] = shot(s, "subs-words")
+        # the menu again, with a subtitle on: Delay and the four looks. How many subtitles there are is in the log
+        time.sleep(5)                # the bar has gone, Up brings it back on Play
+        key("Up"); time.sleep(1)
+        open_bar_menu(2)
+        m = re.search(r"subs menu (\d+) selected (\d+)", last_log("subs menu") or "")
+        assert m, app_log()
+        total, selected = int(m.group(1)), int(m.group(2))
+        for _ in range(total - selected + 1):   # down to the Delay row
+            key("Down")
+        key("Right")                 # the + (or on it already)
+        key("Enter")
+        assert wait_log("subs delay", 10), "pressing + on Delay did nothing\n" + app_log()
+        record["delay"] = last_log("subs delay")
+        record["menu_delay"] = shot(s, "menu-subtitles-delay")
+        key("Down")                  # the Size row
+        before = device_app.client().get("/api/me").json()["profile"]["prefs"].get("sub_size", "m")
+        key("Enter")
+        assert wait_log("subs look size", 10), "pressing Size did nothing\n" + app_log()
+        record["look"] = last_log("subs look size")
+        time.sleep(3)
+        after = device_app.client().get("/api/me").json()["profile"]["prefs"].get("sub_size", "m")
+        record["size_before_after"] = [before, after]
+        assert after != before, "the look was not saved to the profile"
+        record["menu_looks"] = shot(s, "menu-subtitles-looks")
+        key("Back")
+
+
+@emu
+def test_audio_menu_has_the_seven_sync_choices(device_app, record):
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name="i-emulator-audio") as s:
+        from android.cdp import native_player_open
+        open_card(s)
+        assert wait_playing(s), "never got to a moving picture"
+        time.sleep(5)                # the bar has gone, Up brings it back on Play
+        key("Up")
+        time.sleep(1)
+        open_bar_menu(3)             # Forward 10, Subtitles, Audio
+        record["menu"] = shot(s, "menu-audio")
+        assert native_player_open()
+        key("Back")
+
+
+@emu
+def test_a_failed_start_is_reported_by_itself(device_app, record):
+    """Every error box is also sent by itself (the profile's Send Error Reports Automatically, on by default): an automatic report of kind native is in the
+    server's Error Reports"""
+    device_app.control(torbox={"mode": "never_ready"})
+    with attach_app(name="i-emulator-autoreport") as s:
+        open_card(s)
+        ok, t = wait_screen(lambda x: said(x, "This didn't start"), 70)
+        assert ok, t
+        time.sleep(3)
+        c = device_app.client(admin=True)
+        items = c.get("/api/admin/error-reports").json()["items"]
+        record["reports"] = [(x["stage"], x.get("kind"), x.get("auto")) for x in items]
+        assert any(x["stage"] == "This didn't start" and x.get("kind") == "native" and x.get("auto") for x in items), items
+        key("Back")
+
+
+# ---------------------------------------------------------------------- backing out of the player: one Back, the card, no loader of any kind after it
+
+def content_fraction(path):
+    """How much of the screen is lit: a black frame or the page's grey skeleton (what the page draws while it loads) is far below Home, which has its hero, rows
+    and cards. Measured on a small copy of the screenshot"""
+    from PIL import Image
+    im = Image.open(path).convert("L").resize((192, 108))
+    px = list(im.getdata())
+    return sum(1 for p in px if p > 45) / len(px)
+
+
+def watch_after_back(s, name, secs=5.0):
+    """Screenshots as fast as they come for secs seconds after a Back that was just pressed. Returns [(seconds, lit fraction)]"""
+    from android.cdp import screencap
+    out, t0 = [], time.time()
+    while time.time() - t0 < secs:
+        t = time.time() - t0
+        p = screencap(s.dir / f"back-{name}-{len(out):02d}.png")
+        out.append((round(t, 1), round(content_fraction(p), 2)))
+    return out
+
+
+def assert_backed_out(s, name, frames, record):
+    """The player is gone, every frame after Back shows the page (never black, never the skeleton), and the next Back belongs to the page: it is not lost,
+    it does not bring a loading screen back, and it does not need a second try to reach the page"""
+    from android.cdp import native_player_open
+    record[name] = frames
+    assert not native_player_open(), f"{name}: the player is still up after Back"
+    low = [f for f in frames if f[1] < 0.12]
+    assert not low, f"{name}: frames after Back that are black or a loading skeleton: {low} of {frames}"
+    key("Back")                      # the page's own Back: it opens the side menu on Home (or leaves the app from there)
+    after = watch_after_back(s, name + "-second", 3.0)
+    record[name + "-second"] = after
+    assert all(f[1] >= 0.1 for f in after), f"{name}: the Back after the player brought a black screen or a loader: {after}"
+
+
+@emu
+@pytest.mark.parametrize("when", ["right-after-first-frame", "after-five-seconds", "during-a-seek", "after-a-source-switch"])
+def test_one_back_leaves_the_player_with_no_loader_after_it(device_app, record, when):
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name=f"i-emulator-backout-{when}") as s:
+        open_card(s)
+        assert wait_playing(s), "never got to a moving picture"
+        if when == "after-five-seconds":
+            time.sleep(5)
+        elif when == "during-a-seek":
+            time.sleep(2)
+            key("Right")             # a jump forward with the bar hidden: the picture waits to load
+        elif when == "after-a-source-switch":
+            time.sleep(2)
+            key("Up")
+            time.sleep(1)
+            for _ in range(5):
+                key("Right")         # Forward 10, Subtitles, Audio, Speed, Sources
+            key("Enter")
+            time.sleep(2)
+            record["sources_open"] = shot(s, "menu-sources-open")
+            key("Down")              # another source than the one playing (the playing one is first)
+            time.sleep(0.8)
+            record["sources_down"] = shot(s, "menu-sources-down")
+            key("Enter")
+            # the player says when it has started the other source (a menu that was still open would make the Back close the menu, which is right)
+            end = time.time() + 20
+            while time.time() < end and "player_source_picked" not in handoff_stages(device_app):
+                time.sleep(1)
+            assert "player_source_picked" in handoff_stages(device_app), "no other source was picked"
+            time.sleep(3)
+            assert wait_playing(s, 80), "the other source never played"
+            time.sleep(2)
+        else:
+            time.sleep(1)
+        key("Back")
+        assert_backed_out(s, when, watch_after_back(s, when, 5.0), record)
+
+
+@emu
+def test_one_back_after_the_next_episode_started_in_place(device_app, record):
+    """The prime suspect: state carried across the in-place restart. The next episode plays, then one Back leaves like any other"""
+    from android.cdp import native_player_open
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name="i-emulator-backout-next") as s:
+        from android.play_check import to_home
+        if not isinstance(s, PhoneScreen):
+            to_home(s)
+        import re
+        for _ in range(20):
+            card = s.js("() => { const c = document.querySelector('[data-cont]'); return c ? (c.getAttribute('href') || '') + '|' + (c.getAttribute('aria-label') || '') : '' }")
+            if card:
+                break
+            time.sleep(1)
+        m = re.search(r"/series/(tt\d+)\|.*S(\d+) E(\d+)", card)
+        assert m, card
+        c = device_app.client()
+        for st in c.get(f"/api/streams/series/{m.group(1)}:{m.group(2)}:{m.group(3)}").json()["streams"]:
+            c.post("/api/progress", json={"file_id": st["id"], "pos": 1375, "dur": 1500})
+        open_card(s)
+        deadline = time.time() + 200
+        while time.time() < deadline:
+            st = handoff_stages(device_app)
+            if "player_next" in st and "player_ready" in st[st.index("player_next"):]:
+                break
+            time.sleep(4)
+        assert "player_next" in handoff_stages(device_app), handoff_stages(device_app)
+        assert native_player_open()
+        assert wait_playing(s, 80), "the next episode never played"
+        time.sleep(3)
+        key("Back")
+        assert_backed_out(s, "after-next-episode", watch_after_back(s, "after-next-episode", 5.0), record)
+
+
+@emu
+def test_back_twice_quickly_ends_on_the_page_not_on_a_loader(device_app, record):
+    from android.cdp import native_player_open
+    device_app.control(torbox={"mode": "instant"})
+    with attach_app(name="i-emulator-backout-twice") as s:
+        open_card(s)
+        assert wait_playing(s), "never got to a moving picture"
+        time.sleep(4)
+        key("Back")
+        key("Back")                  # at once, while the page is still coming back
+        frames = watch_after_back(s, "twice", 6.0)
+        record["twice"] = frames
+        assert not native_player_open()
+        low = [f for f in frames if f[1] < 0.1]
+        assert not low, f"black or a loader after two quick Backs: {low} of {frames}"

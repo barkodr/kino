@@ -36,8 +36,8 @@ Row 2, left to right:
 
 | Group | Control | Icon | Notes |
 |---|---|---|---|
-| Left | Mute | speaker | |
-| Left | Volume | slider | web only (phones use the hardware keys, a TV the remote) |
+| Left | Mute | speaker | web, and the app on phones and tablets (the device's media volume, so the volume keys move the slider too); a TV has the remote's volume keys |
+| Left | Volume | slider | same as Mute |
 | Centre | Back 10 seconds | back10 | |
 | Centre | Play / Pause | play, pause | the big one, 64 |
 | Centre | Forward 10 seconds | fwd10 | |
@@ -50,7 +50,7 @@ Row 2, left to right:
 | Right | Copy link for VLC | link | not on a TV, not for kids profiles |
 | Right | Cast | cast | where there is a screen to cast to |
 | Right | AirPlay | airplay | Apple only |
-| Right | Picture in picture | pip | where the platform has it |
+| Right | Picture in picture | pip | where the platform has it (the app: phones and tablets, also by itself when you leave the app while a video plays) |
 | Right | Full screen | fullscreen | web only |
 
 Above the bar, top left: the title (the logo when there is one) and under it the episode line (`S2, E4  Name`) and the sound badge (`5.1`,
@@ -99,6 +99,7 @@ episode on the same play id. There is no other screen.
 | Up, Down | the bar comes up on Play | moves between the timeline, the rows and the menus |
 | Back, Escape | closes the player (asks nothing) | closes an open menu first, otherwise closes the player straight away (the bar does not hide first, one Back leaves) |
 | Media keys | Play, Pause, Fast forward, Rewind always work | same |
+| Volume keys | the device's volume (the app's slider follows) | same |
 
 Skip Intro and Up Next, when they are on screen, take Select. A TV never needs a touch or a mouse for anything.
 
@@ -135,9 +136,18 @@ Updated with the QA pass (`tools/sandbox/scenarios/test_j_play2.py`, `test_i_and
 | Back cancels once (`DELETE /api/play2/{id}`) | built (a Back after `ready` sends none, there is nothing to cancel) | built |
 | The next episode on the same player | built (`playNext`, the player element stays) | built (`/next`, the player stays open) |
 | A source that breaks moves on from the same position | built (`nextSource` -> `source-failed`) | built (`source-failed`) |
-| The control bar and its order | the reference | built to the same order and icons (no volume or mute, those are web only) |
-| Subtitles menu: one line per caption, source underneath, fixed width | built | built (no Delay, Size, Colour, Background, Position rows yet) |
-| Audio menu: Sound Output, tracks, Audio Sync | built | built |
+| The control bar and its order | the reference | built to the same order and icons |
+| Mute and volume | built | built on phones and tablets (the device's media volume); a TV has the remote |
+| Picture in picture | built where the browser has it | built on phones and tablets, by the button and when leaving the app while a video plays |
+| Cast | built where Chrome's Cast is there | not in the app: it needs Google's Cast SDK, which the app doesn't include |
+| Copy link for VLC | built | built (not on a TV) |
+| Mark Intro (admin) | built | built (admin, Library episode, not on a TV) |
+| Subtitles menu: one line per caption, source underneath, fixed width | built | built |
+| Subtitles from the server (the file's, embedded, the addons'), drawn by the player, Delay (earlier, later, reset, per file) and Size, Colour, Background, Position (saved to the profile) | built | built (`SubtitleController`, the same list, options and values) |
+| Audio menu: Sound Output, tracks, Audio Sync (1 s, 0.5 s, 0.25 s earlier or later) | built | built |
+| Playback speed, the rate on the button when it is not 1x | built | built |
+| Are you still watching, closes by itself after 10 minutes | built | built |
+| Error boxes are also reported by themselves (Send Error Reports Automatically) | built | built (kind `native`, every error box) |
 | Sources menu with German and French apart | built | built |
 | Select with the controls hidden is Play and Pause | built (`test_select_with_the_controls_hidden_is_play_and_pause_on_a_tv`) | built (checked on the emulator) |
 | Back: an open menu first, otherwise the player | built | built |
