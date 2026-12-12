@@ -258,15 +258,15 @@ def test_every_focused_row_of_the_subtitles_menu_is_readable(device_app, record)
         assert wait_playing(s), "never got to a moving picture"
         key("Enter")                              # pause: the bar comes up on Play and stays
         time.sleep(1)
-        key("Right"); open_bar_menu(2)            # Forward 10 -> Subtitles
+        open_bar_menu(2)                          # from Play: Forward 10, Subtitles, Enter
         walk(s, "subs-list", seen, dp)
-        for _ in range(12):
-            key("Up")
+        key("Back")                               # the menu closes, the focus is on the Subtitles button again
+        time.sleep(0.8)
+        key("Enter"); time.sleep(1.2)           # reopened: the first row (Off) has the focus
         key("Down"); key("Enter")                 # the first subtitle: the menu closes, the subtitle loads
         assert wait_log("subs on", 40), app_log()
         time.sleep(1)
-        key("Left"); key("Left")                  # back to Subtitles on the bar
-        key("Enter"); time.sleep(1.2)
+        key("Enter"); time.sleep(1.2)           # the menu again, now with the Delay buttons and the four looks
         for i in range(24):                       # the whole menu: rows, then the delay buttons (Right) and the looks
             r = look(s, f"subs-with-one-{i}", seen, dp)
             key("Right")
