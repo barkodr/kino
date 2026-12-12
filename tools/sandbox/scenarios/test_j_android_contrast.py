@@ -247,6 +247,13 @@ def test_every_focused_row_and_button_in_the_menus_is_readable(device_app, recor
     assert len(seen) >= 18, f"too few things were looked at: {[x['name'] for x in seen]}"
 
 
+def open_at(idx):
+    """Along the bar to its first button (Back 10), then idx buttons right, Enter: the menu of that button opens"""
+    for _ in range(10):
+        key("Left")
+    open_bar_menu(idx)
+
+
 @emu
 def test_every_focused_row_of_the_subtitles_menu_is_readable(device_app, record):
     """The Subtitles menu: Off, each subtitle with its second line, then (with one on) the Delay buttons and the four looks, each focused and measured"""
@@ -257,20 +264,30 @@ def test_every_focused_row_of_the_subtitles_menu_is_readable(device_app, record)
         open_card(s)
         assert wait_playing(s), "never got to a moving picture"
         key("Enter")                              # pause: the bar comes up on Play and stays
-        time.sleep(1)
-        open_bar_menu(2)                          # from Play: Forward 10, Subtitles, Enter
+        time.sleep(1.5)
+        open_at(3)                                # Subtitles: three buttons right of Back 10
         walk(s, "subs-list", seen, dp)
-        key("Back")                               # the menu closes, the focus is on the Subtitles button again
+        key("Back")                               # the menu closes
         time.sleep(0.8)
-        key("Enter"); time.sleep(1.2)           # reopened: the first row (Off) has the focus
+        open_at(3)                                # reopened: the first row (Off) has the focus
         key("Down"); key("Enter")                 # the first subtitle: the menu closes, the subtitle loads
         assert wait_log("subs on", 40), app_log()
         time.sleep(1)
-        key("Enter"); time.sleep(1.2)           # the menu again, now with the Delay buttons and the four looks
-        for i in range(24):                       # the whole menu: rows, then the delay buttons (Right) and the looks
+        open_at(3)                                # the menu again, now with the Delay buttons and the four looks
+        last_y = None
+        for i in range(16):                       # the whole menu: each row, and the buttons to the right of it (the Delay buttons)
             r = look(s, f"subs-with-one-{i}", seen, dp)
+            if r["ring"] is None and i > 0:      # Down from the last row leaves the menu
+                seen.pop()
+                break
+            if r["ring"] and r["ring"][1] == last_y:
+                seen.pop()
+                break
+            last_y = r["ring"][1] if r["ring"] else None
             key("Right")
-            look(s, f"subs-with-one-{i}-right", seen, dp)
+            r2 = look(s, f"subs-with-one-{i}-right", seen, dp)
+            if r2["ring"] is None:
+                seen.pop()
             key("Left")
             key("Down")
     record["looked_at"] = [(x["name"], x["fill"], x["lines"]) for x in seen]
