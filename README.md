@@ -174,6 +174,10 @@ If you can still get in from somewhere on the list, change it under Settings > A
 | Redeploy without a push | `kino-update` |
 | See deploys | the Actions tab on GitHub |
 
+## The page's code
+
+The web page (the site, the app's WebView, the Mac and iPhone apps) is ES modules: `app/static/app.js` is a small entry that starts about 50 modules in `app/static/js/` (one job each, none over 600 lines, the biggest pieces are `player/`, the pages `home`, `browse`, `search`, `title`, `live`, `settings`, and `router`). They are loaded from `/static/v/<version>/...` so a deploy is never mixed with old code, and the service worker caches them for offline use. `docs/page-modules.md` has the module map and how it fits together, `python3 tools/check_js_layers.py` (also in CI) keeps the rules: size, no import cycles, nothing importing upward.
+
 ## Project map
 
 `graphify-out/` is a map of the whole project made with graphify: every file, function, class and doc as a node, and how they call, import and describe each other as edges, grouped into communities (the Server API, the web player, the Android player, the sandbox and so on). Read `graphify-out/GRAPH_REPORT.md` first (the biggest hubs, surprising links, the communities), open `graphify-out/graph.html` in a browser to look around, or ask it questions:

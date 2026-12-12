@@ -1978,6 +1978,15 @@ async def session_reaper():
 STATIC_VERSION = {"v": "1"}
 
 
+def compute_static_version():
+    """Changes whenever a static file changes. Every file under static counts (the page's modules are in static/js), not only the top ones"""
+    h = hashlib.sha1()
+    for p in sorted(STATIC.rglob("*")):
+        if p.is_file():
+            h.update(p.relative_to(STATIC).as_posix().encode() + str(p.stat().st_mtime_ns).encode())
+    return h.hexdigest()[:10]
+
+
 @asynccontextmanager
 async def lifespan(app):
     db()
@@ -1994,11 +2003,7 @@ async def lifespan(app):
     FF_INFO["burst"] = await asyncio.to_thread(ffmpeg_supports_burst)
     FF_INFO["tonemap"] = await asyncio.to_thread(ffmpeg_supports_tonemap)
     # Changes whenever a static file changes so browsers and the app install pick up new versions
-    h = hashlib.sha1()
-    for p in sorted(STATIC.glob("*")):
-        if p.is_file():
-            h.update(p.name.encode() + str(p.stat().st_mtime_ns).encode())
-    STATIC_VERSION["v"] = h.hexdigest()[:10]
+    STATIC_VERSION["v"] = compute_static_version()
 
     async def scanner():
         await asyncio.to_thread(purge_notices)
@@ -11874,8 +11879,24 @@ async def healthz():
 
 @app.get("/")
 async def index():
-    page = (STATIC / "index.html").read_text().replace("__V__", STATIC_VERSION["v"])
+    v = STATIC_VERSION["v"]
+    # The page's code is ES modules (static/js, started by static/app.js) loaded from /static/v/<version>/..., so the version in the address reaches every
+    # import (they are relative) and a new deploy is never mixed with old modules. They are all preloaded at once, otherwise the browser finds them one
+    # import after the other, which is slow on a TV
+    mods = sorted(p.relative_to(STATIC).as_posix() for p in (STATIC / "js").rglob("*.js")) if (STATIC / "js").is_dir() else []
+    preload = "".join(f'<link rel="modulepreload" href="/static/v/{v}/{m}">' for m in ["app.js", *mods])
+    page = (STATIC / "index.html").read_text().replace("__V__", v).replace("<!--MODULEPRELOAD-->", preload)
     return Response(page, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/static/v/{ver}/{path:path}")
+async def static_versioned(ver: str, path: str):
+    """A static file under a version in its address (see index): the same files as /static, the address changes with every deploy so the browser may keep
+    them. Whatever version is asked for gets the current file, a tab that was opened before a deploy and loads late gets the new code, not an error"""
+    f = (STATIC / path).resolve()
+    if not f.is_file() or STATIC.resolve() not in f.parents:
+        raise HTTPException(404, "No such file")
+    return FileResponse(f, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 @app.api_route("/app", methods=["GET", "HEAD"])
