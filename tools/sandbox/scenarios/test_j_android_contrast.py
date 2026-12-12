@@ -226,9 +226,8 @@ def test_every_focused_row_and_button_in_the_menus_is_readable(device_app, recor
         open_card(s, 1)
         assert wait_log("first_frame", 90), "the first picture never came\n" + app_log()
         assert wait_playing(s), "never got to a moving picture"
-        time.sleep(5)
-        key("Up")                                  # the bar comes up with Play focused
-        time.sleep(1)
+        key("Enter")                               # pause: the bar comes up on Play and stays up, so the key presses below land where they should
+        time.sleep(1.5)
         key("Left")                              # Back 10 seconds, the first button of the bar
         for i, n in enumerate(["back10", "play", "fwd10", "subtitles", "audio", "speed", "sources", "player"]):
             look(s, f"bar-{i}-{n}", seen, dp)
