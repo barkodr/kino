@@ -62,3 +62,8 @@ Done with the Android feature work (the Android agent): the player's activity ke
 - `tools/check_layers.py` passes in CI (file size and import direction).
 - Unit suite, sandbox scenarios (all six screens) and emulator suite green on the last commit, same count as before the split or more.
 - The project map rebuilt (`graphify update .`), README's layout section updated.
+
+## Status
+
+- **Page: done.** `app/static/app.js` is now a 60 line entry and 51 modules in `app/static/js/` (none over 600 lines), see `docs/page-modules.md`. Method: the split was made by a script that reads the old file with a JavaScript parser, resolves every name to the thing it refers to, and writes the modules (imports, exports, `S.` for state changed from more than one module, `hooks.` for the few calls that go up). It was checked by name (every name in every module resolves, every import exists, nothing imported and unused), by inventory (all 535 declarations and 133 start-up statements of the old file are in the new modules exactly once) and by the browser scenarios. `tools/check_js_layers.py` keeps the rules in CI.
+- **Server and Android:** see their own PRs.
