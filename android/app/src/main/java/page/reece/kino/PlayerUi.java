@@ -179,7 +179,8 @@ abstract class PlayerUi extends PlayerState {
         row.setMinimumHeight(dp(50));
         ImageView ck = new ImageView(this);
         ck.setImageResource(R.drawable.ic_check);
-        ck.setImageTintList(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{0xFF0A84FF, 0xFF0A84FF}));
+        ck.setImageTintList(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{0xFF0050B3, 0xFF0A84FF}));   // focused: a deeper blue, the bright one is 3.7 : 1 on the white fill
+        ck.setDuplicateParentStateEnabled(true);   // the row has the focus, not the picture in it
         ck.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
         row.addView(ck, new LinearLayout.LayoutParams(dp(18), dp(18)));
         TextView t = text(16, Color.WHITE, on);
@@ -216,6 +217,8 @@ abstract class PlayerUi extends PlayerState {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(12), dp(6), 0, dp(6));
+        // The row is what has the focus: without this the two lines get the container's own state (never focused), keep their white and vanish on the white fill
+        col.setDuplicateParentStateEnabled(true);
         t.setPadding(0, 0, 0, 0);
         col.addView(t);
         TextView ex = text(12, 0x80FFFFFF, false);
